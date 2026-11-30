@@ -877,6 +877,8 @@ An interactive Claude told to "wait for web instructions" (`devtrack inbox --wai
 4. Within 30 seconds to a minute devtrack records it and the assigned AI starts. The issue gets a reply such as `✅ T-0045 로 등록했습니다` ("registered as T-0045" — replies are in Korean) with a link to the web.
 
 - It works the same on a phone — it opens in a browser signed in to GitHub or in the GitHub app.
+  On **Android** the button splits in two: **Send in the GitHub app** opens the GitHub app directly, whatever the browser settings
+  (GitHub on the web in the same tab when the app is missing), and **Send on the web** opens the web page in a new tab. If the app opens the issue empty, update the app or send on the web.
 - **If the instruction is very long** it does not fit in the address, so the body is copied to the clipboard and an empty issue opens. Paste it into the body and Submit.
   If you submit without pasting, devtrack does not take it and replies that the body is empty.
 - **Delete task** has no such button. It cannot be undone, so it is only done from the live web or the terminal.

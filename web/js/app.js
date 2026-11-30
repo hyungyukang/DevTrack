@@ -3034,6 +3034,12 @@ function ghIssueUrl(repo, title, body, labels) {
   if (labels) q.set('labels', labels);
   return `https://github.com/${repo}/issues/new?${q}`;
 }
+// 안드로이드: github.com 주소를 새 탭으로 열면 브라우저 · 설정에 따라 GitHub 앱으로 넘어가지 않는다 (삼성 인터넷 · Firefox 는
+// '링크를 다른 앱에서 열기' 가 기본으로 꺼짐, 앱의 '지원되는 링크 열기' 를 끈 경우 등). 그래서 앱을 직접 정한 intent 주소로 열고,
+// 앱이 없거나 그 주소를 받지 못하면 브라우저가 같은 웹 주소를 연다 (S.browser_fallback_url — Chrome · 삼성 인터넷 · Firefox).
+const IS_ANDROID = /Android/i.test(navigator.userAgent || '');
+const GH_ANDROID_APP = 'com.github.android';
+const ghAppUrl = (url) => `intent://${url.replace(/^https:\/\//, '')}#Intent;scheme=https;package=${GH_ANDROID_APP};S.browser_fallback_url=${encodeURIComponent(url)};end`;
 /** 파일 올리기 폴더 — 지시마다 따로 (inbox/<날짜>-<무작위>, mailbox.FOLDER_RE 와 같은 모양) */
 function ghFolderId() {
   const d = new Date();
@@ -3055,9 +3061,11 @@ function ghIssueBlock({ title, body, ai, files = false }) {
   return html`<div class="gh-send">
     <div class="gh-send-btns">
       ${folder ? html`<button class="btn" data-action="gh-upload" data-url="${upload}">${icon('upload')} ${L('파일 올리기')}</button>` : ''}
-      <button class="btn btn-primary" data-action="gh-issue" data-title="${title}" data-body="${body}" data-marks="${marks}" data-labels="${label}">${icon('github')} ${L('GitHub 이슈로 보내기')}</button>
+      <button class="btn btn-primary" data-action="gh-issue" data-title="${title}" data-body="${body}" data-marks="${marks}" data-labels="${label}">${icon('github')} ${IS_ANDROID ? L('GitHub 앱으로 보내기') : L('GitHub 이슈로 보내기')}</button>
+      ${IS_ANDROID ? html`<button class="btn" data-action="gh-issue" data-web="1" data-title="${title}" data-body="${body}" data-marks="${marks}" data-labels="${label}">${L('웹으로 보내기')}</button>` : ''}
     </div>
     <p class="hint">${LH('<b>{repo}</b> 에 내용이 채워진 새 이슈가 열립니다. 확인하고 <b>Submit</b> 하면 devtrack 이 1분 안에 받아 {ai}에게 넘깁니다 (devtrack watch 나 대기 모드가 켜져 있어야 함).', { repo, ai })}</p>
+    ${IS_ANDROID ? html`<p class="hint">${LH('<b>GitHub 앱으로 보내기</b> 는 GitHub 앱에서 새 이슈를 엽니다 (앱이 없으면 이 탭에서 GitHub 웹). 앱에 내용이 비어 있으면 앱을 업데이트하거나 <b>웹으로 보내기</b> 를 쓰세요.')}</p>` : ''}
     ${folder ? html`<p class="hint">${LH('파일도 보내려면 먼저 <b>파일 올리기</b> 로 연 GitHub 화면에 파일을 끌어다 놓고 <b>Commit changes</b> 를 누른 뒤 이슈를 보내세요. 이 지시 전용 폴더(<code>{folder}</code>)에 올라가고, DevTrack 이 받아 작업의 보낸 파일로 올립니다.', { folder })}</p>` : ''}
   </div>`;
 }
@@ -3408,7 +3416,7 @@ async function onAction(el, ev) {
     case 'rel-remove': return removeRelated(el);
     case 'gh-upload': return void window.open(el.dataset.url, '_blank', 'noopener');
     case 'gh-issue': {
-      const { title, body, labels, marks = '' } = el.dataset;
+      const { title, body, labels, marks = '', web } = el.dataset;
       const repo = ghRepo();
       if (!repo) return;
       let url = ghIssueUrl(repo, title, body + marks, labels);
@@ -3418,7 +3426,8 @@ async function onAction(el, ev) {
         toast(ok ? { title: L('본문이 길어 클립보드에 복사했습니다'), meta: L('열린 이슈의 본문에 붙여 넣고 Submit 하세요'), tone: 'blue', sticky: true }
           : { title: L('본문을 복사하지 못했습니다'), meta: L('보내기 창의 메시지를 직접 복사해 이슈 본문에 붙여 넣으세요'), tone: 'orange', sticky: true });
       }
-      window.open(url, '_blank', 'noopener');
+      if (IS_ANDROID && !web) location.href = ghAppUrl(url); // GitHub 앱으로 (없으면 같은 주소의 웹)
+      else window.open(url, '_blank', 'noopener');
       return;
     }
     case 'copy': {
