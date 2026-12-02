@@ -45,6 +45,8 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   cli `_parse` 가 `run` 의 `--` 뒤를 명령으로 떼어 낸다. 웹 `runsCard` · `runsBadge`, 서버 `api/tasks/<T>/runs/<R>/stop`
 - `devtrack/store.py` 데이터 모델과 모든 쓰기 (잠금 + 원자적 쓰기, 저장 시 `index.json` 재생성, `DEVTRACK_PUBLISH_DIR` 동기화 —
   기록 폴더가 곧 공개 폴더의 `data/` 이면(`publish_is_root`, 심볼릭 링크 · 다른 경로 이름도 `same_dir` 로 판단) 복사 · 정리를 건너뜀)
+  잠금(`Store.locked` → `_flock`)은 블로킹 flock 대신 비차단 시도를 되풀이한다 — OLCF ~/www(wwwusers, NFS v3)는 잠금이 풀렸다는
+  서버 콜백(NLM)이 닿지 않아 블로킹 대기가 매번 30초씩 걸렸다(watch 둘이 서로 막아 우편함 확인 · 모든 기록 명령이 느려짐). 블로킹으로 되돌리지 말 것
 - 오류 문구: `DevTrackError(한국어, en=영어)` — `str(e)` 는 한국어(CLI · AI 용), `e.en` 은 영어 작업의 우편함 답글(`mailbox._err`)과
   영어 웹 화면(서버 `_error` 의 `error_en` → app.js `api()`)이 쓴다. 우편함 · 서버 API 에서 닿는 Store · models 오류에는 `en=` 을 함께 적을 것
   (새 오류를 더하거나 문구를 고칠 때 두 쪽 모두)

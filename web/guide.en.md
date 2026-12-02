@@ -889,7 +889,7 @@ DevTrack checks the account, that the repository is private, and the permissions
 The token is never stored in the records folder (which is published on the web). With a publish folder set, the button appears on the static web right away (otherwise after `devtrack publish`).
 **If you are turning it on for the first time after updating DevTrack,** run `devtrack publish` once so the web page files are copied again ([10-1](#/guide/s10-1)).
 
-**④ Keep the receiving AI running** — the waiting processes check the mailbox every 30 seconds. Keep them in tmux ([10-4](#/guide/s10-4)).
+**④ Keep the receiving AI running** — the waiting processes check the mailbox every 30 seconds (`watch` also while the AI is running a task). Keep them in tmux ([10-4](#/guide/s10-4)).
 
 ```bash
 devtrack watch --claude      # handles instructions for Claude
@@ -1001,6 +1001,7 @@ devtrack mailbox --off            # turn off (add --forget-token to delete the s
 
 - **Issues are not taken:** check that ④'s `watch` or wait mode is running and look at the last error in `devtrack mailbox`.
   `401 Bad credentials` means the token expired or was deleted — make a new one (②) and run ③ again (the handling records stay).
+  If you updated DevTrack, stop and restart the running `watch` and wait mode — a process that is already running keeps the old code.
 - **No button in the send window:** you are in the live mode (not needed), the mailbox is off, or the static web has old files — run `devtrack publish` once.
 - Change the check interval with `devtrack mailbox <repo> --interval 60` (default 30 seconds).
 

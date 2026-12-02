@@ -2372,7 +2372,7 @@ def cmd_watch(store, args):
     listening = _Listening(store, "watch", agent, task=only, seen=seen_name, model="*" if runner else None).__enter__()
     box_tick = _with_mailbox(store, listening.tick, _stamp)
     if mailbox.load_config(store.root):
-        _info("GitHub 우편함: {} — 기다리는 동안 확인합니다 (devtrack mailbox)".format(
+        _info("GitHub 우편함: {} — 기다리는 동안과 AI 가 일하는 동안 확인합니다 (devtrack mailbox)".format(
             mailbox.load_config(store.root)["github"]))
     try:
         while True:
@@ -2396,7 +2396,8 @@ def cmd_watch(store, args):
                 if pending:
                     listening.set("running", tid)
                     try:
-                        _watch_run(store, args, agent, tid, pending, runner, extra, default_cwd, tick=listening.tick)
+                        # AI 가 일하는 동안에도 우편함을 본다 — 안 보면 이 watch 하나만 켠 때 실행이 끝날 때까지 이슈가 쌓인다
+                        _watch_run(store, args, agent, tid, pending, runner, extra, default_cwd, tick=box_tick)
                     finally:
                         listening.set("waiting")
             if args.once:

@@ -12,6 +12,7 @@
 
 import contextlib
 import datetime as _dt
+import errno
 import glob
 import hashlib
 import json
@@ -30,6 +31,39 @@ except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
 from . import DevTrackError, lang as _lang, access, gitops, mailbox, manuscript, models, svgcheck
+
+# 다른 프로세스가 잠금을 쥐고 있을 때 다시 시도하는 간격 (초, 처음 → 최대)과, 그렇게 기다릴 최대 시간 (초 — 넘으면 블로킹 대기)
+_LOCK_RETRY = (0.01, 0.25)
+_LOCK_SPIN = 15
+
+
+def _flock(fh):
+    """fh 에 배타 잠금을 건다 → 잠갔으면 True, 이 파일시스템이 잠금을 지원하지 않으면 False (잠금 없이 진행).
+    기다릴 때 블로킹 flock 대신 비차단 시도를 되풀이한다: NFS v3 에서 flock 은 서버 잠금(NLM)이 되는데, 서버가
+    잠금이 풀렸다고 알려 주는 콜백이 이 컴퓨터에 닿지 않으면 블로킹 대기는 클라이언트가 30초마다 다시 물을 때까지
+    풀리지 않는다 (OLCF 의 ~/www = wwwusers 에서 확인 — 쥔 쪽이 1.5초 만에 놓아도 33초 대기). 그 사이 서버는 잠금을
+    기다리던 쪽에 넘겨 두므로 다른 프로세스도 못 잡아, 함께 켠 watch 들이 돌아가며 30초씩 막혔다.
+    _LOCK_SPIN 초가 지나도 못 잡으면 블로킹으로 줄을 선다: 블로킹으로 기다리는 프로세스(예전 버전으로 켜 둔 watch 등)가 있으면
+    서버가 풀린 잠금을 늘 그쪽에 넘겨, 비차단 시도만으로는 끝없이 못 잡는다 (예전 watch 둘이 켜진 채로 10분 넘게 못 잡음)."""
+    if not fcntl:
+        return False
+    delay, most = _LOCK_RETRY
+    give_up = time.time() + _LOCK_SPIN
+    while time.time() < give_up:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+                return False  # 일부 병렬 파일시스템(Lustre 등)은 flock 미지원 — 잠금 없이 진행
+        time.sleep(delay)
+        delay = min(delay * 1.5, most)
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        return True
+    except OSError:
+        return False
+
 
 # 데모 데이터 생성 시 시간을 조작하기 위한 훅 (callable -> datetime)
 _clock = None
@@ -602,14 +636,7 @@ class Store:
     def locked(self):
         os.makedirs(self.root, exist_ok=True)
         with open(os.path.join(self.root, ".lock"), "a+") as fh:
-            got = False
-            if fcntl:
-                try:
-                    fcntl.flock(fh, fcntl.LOCK_EX)
-                    got = True
-                except OSError:
-                    # 일부 병렬 파일시스템(Lustre 등)은 flock 미지원 — 잠금 없이 진행
-                    pass
+            got = _flock(fh)
             try:
                 yield
             finally:

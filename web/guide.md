@@ -883,7 +883,7 @@ devtrack mailbox hyungyukang/devtrack-inbox    # 토큰을 붙여 넣고 Enter (
 토큰은 기록 폴더(웹에 공개되는 곳)에는 두지 않습니다. 공개 폴더가 정해져 있으면 정적 웹에 바로 버튼이 생깁니다 (아니면 `devtrack publish` 뒤).
 **DevTrack 을 업데이트한 뒤** 처음 켜는 경우라면 `devtrack publish` 를 한 번 실행해 웹 화면 파일도 새로 복사하세요 ([10-1](#/guide/s10-1)).
 
-**④ 받을 AI 를 켜 두기** — 우편함은 기다리는 프로세스가 30초마다 확인합니다. tmux([10-4](#/guide/s10-4)) 안에 켜 두세요.
+**④ 받을 AI 를 켜 두기** — 우편함은 기다리는 프로세스가 30초마다 확인합니다 (`watch` 는 AI 가 작업을 실행하는 동안에도). tmux([10-4](#/guide/s10-4)) 안에 켜 두세요.
 
 ```bash
 devtrack watch --claude      # Claude 담당 지시를 처리
@@ -995,6 +995,7 @@ devtrack mailbox --off            # 끄기 (--forget-token 을 붙이면 저장�
 
 - **이슈를 받지 않으면:** ④의 `watch` · 대기 모드가 켜져 있는지, `devtrack mailbox` 의 마지막 오류를 보세요.
   `401 Bad credentials` 는 토큰 만료 · 삭제입니다 — ②로 새로 만들어 ③을 다시 실행하세요 (처리 기록은 그대로 남습니다).
+  DevTrack 을 업데이트했다면 켜 둔 `watch` · 대기 모드를 껐다가 다시 켜세요 — 이미 실행 중인 프로세스는 예전 코드로 돕니다.
 - **보내기 창에 버튼이 없으면:** 실시간 방식이거나(필요 없음), 우편함이 꺼져 있거나, 정적 웹이 예전 파일입니다 — `devtrack publish` 를 한 번 실행하세요.
 - 확인 간격은 `devtrack mailbox <저장소> --interval 60` 처럼 바꿉니다 (기본 30초).
 
