@@ -17,6 +17,7 @@
   글 속 저장소 파일 링크(…/blob/<브랜치>/<경로>)도 받는다. 토큰에 Contents: Read 필요.
 """
 
+import calendar
 import json
 import os
 import re
@@ -48,6 +49,11 @@ ATTACH_COUNT = 10                        # 이슈 · 댓글 하나에서 받는 
 MD_LINK_RE = re.compile(r"!?\[([^\]\n]*)\]\(\s*<?(https?://[^\s)>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"'`]+")
 FOLDER_RE = re.compile(r"<!--\s*devtrack-files:\s*(inbox/[A-Za-z0-9._-]+)\s*-->")
+# GitHub 의 이슈 · 댓글 목록은 늦게 반영될 때가 있다 (2026-12-02: 새 이슈 둘이 1시간 반 넘게 목록에 안 나옴 — 번호로는 바로 보임).
+# 그래서 목록에 없는 이슈 번호는 직접 보고, 댓글 목록은 지난번 시각보다 LIST_LAG 만큼 앞에서부터 다시 읽는다 (ID 로 중복을 거름).
+LIST_LAG = 6 * 3600                      # 초
+GAP_WINDOW = 50                          # 아는 가장 큰 번호 아래로 빠진 번호를 찾아볼 범위
+PROBE_MAX = 10                           # 한 번 확인할 때 가장 큰 번호 다음으로 직접 볼 번호 수
 FOLDER_WAIT = 2 * 3600                   # 메시지 이슈의 파일 폴더를 더 지켜보는 시간 (초) — 이슈를 먼저 보내고 파일을 나중에 올려도 받게
 FOLDER_MAX = 20                          # 폴더 하나에서 한 번에 받는 파일 수
 GH_ATTACH_RE = re.compile(r"^https://github\.com/(?:user-attachments/(?:files|assets)/|[^/]+/[^/]+/(?:files|assets)/\d+/)",
@@ -298,6 +304,9 @@ class GitHub(object):
     def comments_since(self, since):
         return self._pages("/repos/{}/issues/comments".format(self.repo),
                            {"since": since, "sort": "updated", "direction": "asc"})
+
+    def issue(self, number):
+        return self._req("GET", "/repos/{}/issues/{}".format(self.repo, number))[0]
 
     def comment(self, number, body):
         return self._req("POST", "/repos/{}/issues/{}/comments".format(self.repo, number),
@@ -1179,13 +1188,60 @@ def _linked(msg, link):
     return first + link + sep + rest
 
 
+def _earlier(iso, seconds, floor=None):
+    """ISO 시각(…Z)에서 seconds 만큼 앞 (floor 보다 앞으로는 가지 않음). 읽지 못하는 값이면 그대로."""
+    try:
+        t = calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ")) - seconds
+    except (TypeError, ValueError):
+        return iso
+    out = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+    return max(out, floor) if floor else out
+
+
+def _missed_issues(gh, cfg, st, listed):
+    """목록에 안 나온 이슈를 번호로 직접 본다: 아는 가장 큰 번호 아래의 빠진 번호(GAP_WINDOW 안)와 그다음 번호들(없을 때까지).
+    처음 켠 우편함(아는 번호가 없음)은 건너뛴다 — 예전 이슈를 훑지 않게. 볼 필요가 없는 번호(지워짐 · 옮겨짐 · PR ·
+    우편함을 켜기 전 이슈)는 ignored 에 적어 다시 보지 않는다."""
+    known = {int(k) for k in st["issues"] if str(k).isdigit()} | {n for n in st["ignored"] if isinstance(n, int)}
+    listed_n = {i.get("number") for i in listed}
+    if not known and not listed_n:
+        return []
+    top = max(known | listed_n)
+    out = []
+
+    def take(n, missing_ok):
+        try:
+            it = gh.issue(n)
+        except GitHubError as e:
+            if e.status == 404 and not missing_ok:
+                return False  # 아직 없는 번호
+            if e.status in (404, 410):  # 지워진 이슈
+                st["ignored"].append(n)
+                return True
+            raise
+        if (it or {}).get("number") != n or "pull_request" in it or (it.get("created_at") or "") < (cfg.get("since") or ""):
+            st["ignored"].append(n)  # 다른 저장소로 옮겨짐 · PR · 우편함을 켜기 전 이슈
+        else:
+            out.append(it)
+        return True
+
+    for n in range(max(1, top - GAP_WINDOW), top):
+        if n not in known and n not in listed_n:
+            take(n, True)
+    for n in range(top + 1, top + 1 + PROBE_MAX):
+        if not take(n, False):
+            break
+    return out
+
+
 def _poll(store, cfg, st, gh, user, done):
     from .store import TASK_TYPES
     login = cfg.get("login") or ""
     since_i = st.get("since_issues") or cfg.get("since") or iso_now()
     since_c = st.get("since_comments") or cfg.get("since") or iso_now()
-    issues = [i for i in gh.issues_since(since_i) if "pull_request" not in i]
-    comments = gh.comments_since(since_c)
+    listed = gh.issues_since(since_i)
+    issues = [i for i in listed + _missed_issues(gh, cfg, st, listed) if "pull_request" not in i]
+    comments = gh.comments_since(_earlier(since_c, LIST_LAG, cfg.get("since")))
     ignored = set(st["ignored"])
     for it in sorted(issues, key=lambda i: i.get("number", 0)):
         key = str(it["number"])

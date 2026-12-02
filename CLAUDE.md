@@ -123,6 +123,9 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   안드로이드는 브라우저 설정에 따라 github.com 링크가 앱으로 안 넘어가므로 **GitHub 앱으로 보내기**(`ghAppUrl` — `intent://…;package=com.github.android;S.browser_fallback_url=<웹 주소>`) · **웹으로 보내기** 둘을 둔다.
   `watch` · `inbox --wait` 의 `on_tick` 이 `Poller` 로 `.agent/mailbox-state.json` 의 시각을 보고 한 프로세스만 확인 → `parse_issue` · `parse_comment`
   (붙여 넣기 메시지 `[DevTrack …]` · 제목 `T-0041 …` · `이름: 값` 머리말 · 라벨) → `apply` 가 서버 POST 와 같은 Store 호출. **본인 계정의 글만**,
+  GitHub 의 이슈 · 댓글 목록 API 는 늦게 반영될 때가 있다(2026-12-02: 새 이슈가 1시간 반 넘게 목록에 없음, 번호로는 보임) — `_missed_issues` 가
+  빠진 번호(`GAP_WINDOW`) · 다음 번호(`PROBE_MAX`, 404 까지)를 `GET issues/<번호>` 로 직접 보고, 댓글은 `LIST_LAG` 만큼 겹쳐 읽는다(ID 로 중복 거름).
+  가짜 GitHub 서버로 시험할 때 `issues/<번호>` 도 흉내 낼 것.
   삭제는 거절, 새 작업 이슈 = 그 작업의 대화(댓글 → 메시지 · `승인 A-1` …, 승인 요청 🔔, 끝나면 닫음). 우리 답글은 `BOT_MARK` 로 건너뜀(토큰이 사용자 것).
   설정은 기록 폴더 `.mailbox.json`(저장소 · 계정), 토큰은 `~/.config/devtrack/github-token`(0600) · `$DEVTRACK_GITHUB_TOKEN` — 기록 폴더에 두지 말 것.
   웹의 붙여 넣기 메시지 형식을 바꾸면 `mailbox._paste` 도 함께 고칠 것.
