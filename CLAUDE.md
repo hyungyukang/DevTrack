@@ -45,6 +45,9 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   cli `_parse` 가 `run` 의 `--` 뒤를 명령으로 떼어 낸다. 웹 `runsCard` · `runsBadge`, 서버 `api/tasks/<T>/runs/<R>/stop`
 - `devtrack/store.py` 데이터 모델과 모든 쓰기 (잠금 + 원자적 쓰기, 저장 시 `index.json` 재생성, `DEVTRACK_PUBLISH_DIR` 동기화 —
   기록 폴더가 곧 공개 폴더의 `data/` 이면(`publish_is_root`, 심볼릭 링크 · 다른 경로 이름도 `same_dir` 로 판단) 복사 · 정리를 건너뜀)
+- 오류 문구: `DevTrackError(한국어, en=영어)` — `str(e)` 는 한국어(CLI · AI 용), `e.en` 은 영어 작업의 우편함 답글(`mailbox._err`)과
+  영어 웹 화면(서버 `_error` 의 `error_en` → app.js `api()`)이 쓴다. 우편함 · 서버 API 에서 닿는 Store · models 오류에는 `en=` 을 함께 적을 것
+  (새 오류를 더하거나 문구를 고칠 때 두 쪽 모두)
 - `devtrack/cli.py` argparse CLI, `devtrack/server.py` 로컬 서버(정적 + POST API), `devtrack/gitops.py` diff/commit/push, `devtrack/demo.py` 예시 데이터
 - 담당 AI: 작업의 `agent` (`누구나` = 미정). `Store.inbox(agent=, task=)` 는 그 AI 의 입력만, `update_task(claim=)` 는 시작할 때 담당 확인.
   `devtrack watch` (cli.py) 는 Codex 등 대기 모드가 없는 AI 의 실행기 — 입력마다 `codex exec`/명령을 작업별로 실행
@@ -57,8 +60,8 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   `dedicatedWaitBox` · `agentListeners`(전용 작업은 그 작업을 기다리는 쪽만), 우편함 `[DevTrack 담당 지정]` · `전용 대화:` 머리말,
   전용 작업 등록 · 담당 지정 답글의 다음 단계 안내 `mailbox.dedicated_hint`.
 - 우편함 답글은 작업 언어로: `mailbox.TEXT` (ko · en 짝) · `HELP` / `HELP_EN` · `_t(lang, key)`, 작업 언어 `_task_lang`, 작업을 모르면
-  `_issue_lang` (새 작업 지시는 제목 · 지시, 아니면 이슈 글). 해석 단계의 거절은 `reason` + `reason_en` → `apply` 가 `Refusal(en=)` 로 올리고
-  `_err` 가 고름 (Store 의 오류 문구는 한국어 그대로). 받지 못한 파일도 `reason_en`. 대화 이슈 상태에 `lang` 을 적어 작업이 지워진 뒤에도 씀.
+  `_issue_lang` (새 작업 지시는 제목 · 지시, 아니면 이슈 글). 해석 단계의 거절은 `reason` + `reason_en` → `apply` 가 `DevTrackError(en=)` 로 올리고
+  `_err` 가 고름. 받지 못한 파일도 `reason_en`. 대화 이슈 상태에 `lang` 을 적어 작업이 지워진 뒤에도 씀.
   한쪽 문구를 고치면 다른 쪽도 고칠 것
   담당 AI 이름 규칙은 `store.AGENT_NAME_RE` ↔ app.js `AGENT_NAME_RE` 를 함께 고칠 것
 - 취소한 작업 재개: `Store.resume_task` (`devtrack resume` · 서버 `api/tasks/<T>/resume` · 웹 `openResumeTask` · 우편함 `재개` 댓글 ·

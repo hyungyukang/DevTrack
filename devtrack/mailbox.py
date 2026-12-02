@@ -852,16 +852,8 @@ def files_summary(arts, failed, lang="ko"):
 
 
 # ---------------------------------------------------------------------------------------------- 기록에 반영
-class Refusal(DevTrackError):
-    """처리할 수 없는 이슈 · 댓글. en: 영어 문구 (답글은 작업 · 이슈의 언어로)."""
-
-    def __init__(self, message, en=None):
-        DevTrackError.__init__(self, message)
-        self.en = en
-
-
 def _err(e, lang):
-    """답글에 쓸 오류 문구 — 영어 답글이면 영어 문구가 있을 때 그것 (Store 의 오류는 한국어 그대로)."""
+    """답글에 쓸 오류 문구 — 영어 답글이면 오류의 영어 문구(DevTrackError.en)가 있을 때 그것."""
     return e.en if lang == "en" and getattr(e, "en", None) else str(e)
 
 
@@ -979,15 +971,15 @@ def apply(store, act, issue_no, user, got=None, failed=None):
     kind = act.get("kind")
     tid = act.get("task")
     if kind in ("refuse", "unknown"):
-        raise Refusal(act.get("reason") or "처리할 수 없는 내용입니다", en=act.get("reason_en") or "This could not be processed")
+        raise DevTrackError(act.get("reason") or "처리할 수 없는 내용입니다", en=act.get("reason_en") or "This could not be processed")
     if kind == "new_task":
         if not act.get("title"):
-            raise Refusal("제목이 없습니다", en="There is no title")
+            raise DevTrackError("제목이 없습니다", en="There is no title")
         if act.get("type") not in TASK_TYPES:
-            raise Refusal("알 수 없는 유형: {} — {} 중 하나".format(act.get("type"), ", ".join(TASK_TYPES)),
+            raise DevTrackError("알 수 없는 유형: {} — {} 중 하나".format(act.get("type"), ", ".join(TASK_TYPES)),
                           en="Unknown type: {} — one of {}".format(act.get("type"), ", ".join(TASK_TYPES)))
         if act.get("priority", "normal") not in PRIORITIES:
-            raise Refusal("우선순위는 높음 · 보통 · 낮음 중 하나", en="Priority must be high, normal or low")
+            raise DevTrackError("우선순위는 높음 · 보통 · 낮음 중 하나", en="Priority must be high, normal or low")
         review = None
         if act.get("review"):
             rounds = act.get("review_rounds")
@@ -1011,13 +1003,13 @@ def apply(store, act, issue_no, user, got=None, failed=None):
             ded=_t(lg, "ded_mark") if t.get("dedicated") else ""),
             files_summary(arts, failed, lg), dedicated_hint(t)] if x)
     if not tid:
-        raise Refusal("작업 번호를 찾지 못했습니다", en="No task number was found")
+        raise DevTrackError("작업 번호를 찾지 못했습니다", en="No task number was found")
     lg = _task_lang(store, tid)
     if not lg:
-        raise Refusal("{} 작업을 찾지 못했습니다".format(tid), en="Task {} was not found".format(tid))
+        raise DevTrackError("{} 작업을 찾지 못했습니다".format(tid), en="Task {} was not found".format(tid))
     if kind == "comment":
         if not (act.get("message") or "").strip():
-            raise Refusal("보낼 내용이 없습니다", en="There is nothing to send")
+            raise DevTrackError("보낼 내용이 없습니다", en="There is nothing to send")
         arts = store.add_sent_files(tid, got, issue=issue_no) if got else []
         message = link_files(act["message"], tid, got, arts, failed, lang=lg) if (got or failed) else act["message"]
         store.add_user_comment(tid, message, artifact=act.get("artifact"), attachments=[a["id"] for a in arts])
@@ -1026,10 +1018,10 @@ def apply(store, act, issue_no, user, got=None, failed=None):
                                           files_summary(arts, failed, lg)] if x)
     if kind == "decide":
         if not act.get("decision"):
-            raise Refusal("결정을 읽지 못했습니다 (승인 · 수정 요청 · 거절)",
+            raise DevTrackError("결정을 읽지 못했습니다 (승인 · 수정 요청 · 거절)",
                           en="Could not read the decision (approve · changes · reject)")
         if act["decision"] == "changes" and not (act.get("comment") or "").strip():
-            raise Refusal("수정 요청에는 무엇을 고칠지 적어 주세요 (`수정 요청 A-1: <이유>`)",
+            raise DevTrackError("수정 요청에는 무엇을 고칠지 적어 주세요 (`수정 요청 A-1: <이유>`)",
                           en="Say what to change in a change request (`changes A-1: <reason>`)")
         store.decide(tid, act["approval"], act["decision"], comment=act.get("comment") or "", by=user,
                      selected=act.get("selected"))
@@ -1057,7 +1049,7 @@ def apply(store, act, issue_no, user, got=None, failed=None):
         store.set_model(tid, act.get("model"), act.get("effort"), author=user)
         return tid, _t(lg, "model", tid=tid, spec=" · ".join(x for x in (act.get("model"), act.get("effort")) if x)
                        or _t(lg, "model_clear"))
-    raise Refusal(act.get("reason") or "처리할 수 없는 내용입니다", en=act.get("reason_en") or "This could not be processed")
+    raise DevTrackError(act.get("reason") or "처리할 수 없는 내용입니다", en=act.get("reason_en") or "This could not be processed")
 
 
 class Poller(object):

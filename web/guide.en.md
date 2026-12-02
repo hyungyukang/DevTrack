@@ -930,7 +930,7 @@ An issue registered as a new task stays open until the task ends and becomes tha
 
 - Comments that were taken get a 👍. If one cannot be handled, the reason is posted as a reply.
 - Replies are in the task's language — English for a task whose title and instruction you wrote in English (`✅ Registered as T-0045 …`, with English commands such as `approve A-1` · `done`).
-  Commands are read in both Korean and English. Errors raised inside DevTrack itself may still be explained in Korean.
+  Commands are read in both Korean and English. The reason a comment could not be handled (an unknown approval ID, a task that is already done, …) is also given in the task's language.
 - When the AI posts an **approval request**, a 🔔 comment on this issue says so (with how to answer).
   These replies are posted with your own token, so GitHub treats them as your comments and sends no notification — open the issue or the static web to check.
 - When the task is done, cancelled or deleted, a last reply is posted and the issue is closed. You can also close it yourself on GitHub (no more notices after that).

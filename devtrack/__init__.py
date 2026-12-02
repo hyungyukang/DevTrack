@@ -7,4 +7,9 @@ __version__ = "0.1.0"
 
 
 class DevTrackError(Exception):
-    """사용자에게 그대로 보여줄 수 있는 오류."""
+    """사용자에게 그대로 보여줄 수 있는 오류. str(e) 는 한국어.
+    en: 영어 문구 — 영어로 답하는 곳(영어 작업의 GitHub 우편함 답글, 영어 웹 화면)이 쓴다. 없으면 한국어 그대로."""
+
+    def __init__(self, message="", en=None):
+        Exception.__init__(self, message)
+        self.en = en

@@ -86,7 +86,7 @@ async function api(path, body) {
     });
     let j = {};
     try { j = await r.json(); } catch { /* 빈 응답 */ }
-    if (!r.ok) throw new Error(j.error || `${r.status} ${r.statusText}`);
+    if (!r.ok) throw new Error((getLang() === 'en' && j.error_en) || j.error || `${r.status} ${r.statusText}`);
     return j;
   } finally {
     state.writes--;

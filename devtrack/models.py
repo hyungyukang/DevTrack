@@ -65,7 +65,7 @@ def normalize_model(name):
         if key in (_squash(mid), _squash(label)):
             return mid
     if re.search(r"\s", s):
-        raise DevTrackError("모델 이름에 공백을 넣을 수 없습니다: {}".format(s))
+        raise DevTrackError("모델 이름에 공백을 넣을 수 없습니다: {}".format(s), en="A model name cannot contain spaces: {}".format(s))
     return s
 
 
@@ -75,7 +75,8 @@ def normalize_effort(value):
         return None
     s = _EFFORT_ALIASES.get(s, s)
     if s not in EFFORTS and s not in known_efforts():
-        raise DevTrackError("추론 강도는 {} 중 하나여야 합니다: {}".format(", ".join(known_efforts()), value))
+        raise DevTrackError("추론 강도는 {} 중 하나여야 합니다: {}".format(", ".join(known_efforts()), value),
+                            en="Effort must be one of {}: {}".format(", ".join(known_efforts()), value))
     return s
 
 
@@ -130,7 +131,8 @@ def check_effort(agent, model, effort):
     if effort not in allowed:
         who = model_label(model) if model else (agent or "")
         raise DevTrackError("{} 은(는) 추론 강도 {} 를 받지 않습니다 — 고를 수 있는 강도: {}".format(
-            who, effort_label(effort), ", ".join(allowed)))
+            who, effort_label(effort), ", ".join(allowed)),
+            en="{} does not take effort {} — it takes: {}".format(who, effort_label(effort), ", ".join(allowed)))
 
 
 def model_label(model):

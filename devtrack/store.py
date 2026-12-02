@@ -113,6 +113,9 @@ NOTE_STALE = 15               # 메모를 쓴 뒤 기록이 이만큼 쌓이면 
 NOTE_SECTIONS = ("목적", "결론 (지금까지)", "핵심 숫자 (단위 · 기간 · 기준 포함)", "파일 · 데이터 위치", "재현 · 실행 명령",
                  "결정 · 사용자 지시", "주의할 점 (함정 · 실패한 시도)", "남은 일 · 열린 질문")
 
+# Store._find 의 '무엇' (오류 문구의 영어판)
+FIND_WHAT_EN = {"결과물": "Artifact", "문제": "Issue", "승인 요청": "Approval request"}
+
 # 담당 AI 가 이 값이면 아직 정해지지 않은 작업 — 어느 AI 든 먼저 시작한 쪽이 맡는다
 UNASSIGNED_AGENTS = ("", "누구나", "기타", "any", "*")
 
@@ -140,7 +143,9 @@ def check_agent_name(name):
     if is_unassigned(name):
         return "누구나"
     if not AGENT_NAME_RE.match(name):
-        raise DevTrackError("담당 AI 이름은 따옴표 · 셸 기호 없이 40자까지 적어 주세요 (예: Claude-long): {}".format(name))
+        raise DevTrackError("담당 AI 이름은 따옴표 · 셸 기호 없이 40자까지 적어 주세요 (예: Claude-long): {}".format(name),
+                            en="An AI name is up to 40 characters, with no quotes or shell symbols (e.g. Claude-long): "
+                               "{}".format(name))
     return name
 
 
@@ -393,7 +398,8 @@ def normalize_task_id(value):
     s = str(value).strip().upper()
     m = re.match(r"^(?:T-?)?(\d+)$", s)
     if not m:
-        raise DevTrackError("잘못된 작업 ID: {} (예: T-0001 또는 1)".format(value))
+        raise DevTrackError("잘못된 작업 ID: {} (예: T-0001 또는 1)".format(value),
+                        en="Invalid task ID: {} (e.g. T-0001 or 1)".format(value))
     return "T-{:04d}".format(int(m.group(1)))
 
 
@@ -401,7 +407,8 @@ def normalize_item_id(value, prefix):
     s = str(value).strip().upper()
     m = re.match(r"^(?:{}-?)?(\d+)$".format(prefix), s)
     if not m:
-        raise DevTrackError("잘못된 ID: {} (예: {}-1 또는 1)".format(value, prefix))
+        raise DevTrackError("잘못된 ID: {} (예: {}-1 또는 1)".format(value, prefix),
+                        en="Invalid ID: {} (e.g. {}-1 or 1)".format(value, prefix))
     return "{}-{}".format(prefix, int(m.group(1)))
 
 
@@ -615,8 +622,9 @@ class Store:
         if not os.path.exists(path):
             gone = next((d for d in self.deleted_tasks() if d.get("id") == tid), None)
             if gone:
-                raise DevTrackError("{} ({}) 은(는) 삭제된 작업입니다".format(tid, gone.get("title") or ""))
-            raise DevTrackError("작업을 찾을 수 없습니다: {}".format(tid))
+                raise DevTrackError("{} ({}) 은(는) 삭제된 작업입니다".format(tid, gone.get("title") or ""),
+                                    en="{} ({}) was deleted".format(tid, gone.get("title") or ""))
+            raise DevTrackError("작업을 찾을 수 없습니다: {}".format(tid), en="Task not found: {}".format(tid))
         with open(path, encoding="utf-8") as fh:
             return json.load(fh)
 
@@ -676,11 +684,12 @@ class Store:
         return entry
 
     @staticmethod
-    def _find(items, item_id, what):
+    def _find(items, item_id, what):  # what: 결과물 · 문제 · 승인 요청 (영어는 FIND_WHAT_EN)
         for it in items:
             if it.get("id") == item_id:
                 return it
-        raise DevTrackError("{}을(를) 찾을 수 없습니다: {}".format(what, item_id))
+        raise DevTrackError("{}을(를) 찾을 수 없습니다: {}".format(what, item_id),
+                            en="{} not found: {}".format(FIND_WHAT_EN.get(what, what), item_id))
 
     # ------------------------------------------------------------------ 작업
     def create_task(self, title, instruction="", type="code", agent="Claude", repo=None, branch=None,
@@ -691,11 +700,13 @@ class Store:
         dedicated: 전용 대화로 진행 (맡을 대화는 그 대화가 devtrack start --dedicated 로 정함)."""
         agent = check_agent_name(agent or "Claude")
         if type not in TASK_TYPES:
-            raise DevTrackError("알 수 없는 작업 유형: {} ({})".format(type, ", ".join(TASK_TYPES)))
+            raise DevTrackError("알 수 없는 작업 유형: {} ({})".format(type, ", ".join(TASK_TYPES)),
+                                en="Unknown task type: {} ({})".format(type, ", ".join(TASK_TYPES)))
         if status not in STATUSES:
-            raise DevTrackError("알 수 없는 상태: {}".format(status))
+            raise DevTrackError("알 수 없는 상태: {}".format(status), en="Unknown status: {}".format(status))
         if priority not in PRIORITIES:
-            raise DevTrackError("우선순위는 {} 중 하나여야 합니다".format(", ".join(PRIORITIES)))
+            raise DevTrackError("우선순위는 {} 중 하나여야 합니다".format(", ".join(PRIORITIES)),
+                                en="Priority must be one of {}".format(", ".join(PRIORITIES)))
         model, effort = models.normalize_model(model), models.normalize_effort(effort)
         models.check_effort(agent, model, effort)
         review_plan = None
@@ -773,9 +784,10 @@ class Store:
         for r in ids or []:
             rid = normalize_task_id(r)
             if rid == self_id:
-                raise DevTrackError("작업을 자기 자신과 연결할 수 없습니다: {}".format(rid))
+                raise DevTrackError("작업을 자기 자신과 연결할 수 없습니다: {}".format(rid),
+                                    en="A task cannot be linked to itself: {}".format(rid))
             if not os.path.exists(os.path.join(self.tasks_dir, rid, "task.json")):
-                raise DevTrackError("연결할 작업을 찾을 수 없습니다: {}".format(rid))
+                raise DevTrackError("연결할 작업을 찾을 수 없습니다: {}".format(rid), en="Task to link not found: {}".format(rid))
             if rid not in out:
                 out.append(rid)
         return out
@@ -909,7 +921,10 @@ class Store:
             if other and other["id"] != normalize_task_id(tid):
                 raise DevTrackError("이 대화는 이미 {} ({}) 전용입니다 — 한 대화는 한 작업만 맡습니다. 새 대화에서 시작하거나, "
                                     "사용자가 원하면 먼저 devtrack dedicate {} --off".format(other["id"], other["title"],
-                                                                                         other["id"]))
+                                                                                         other["id"]),
+                                    en="This conversation is already dedicated to {} ({}) — one conversation takes one task. "
+                                       "Start in a new conversation, or first run devtrack dedicate {} --off if the user wants "
+                                       "it".format(other["id"], other["title"], other["id"]))
         with self.edit(tid) as t:
             d = t.get("dedicated") or {}
             if not on:
@@ -917,7 +932,8 @@ class Store:
                     self._log(t, "전용 대화 해제", kind="info", author=author)
                 return t
             if t.get("status") == "done":
-                raise DevTrackError("{} 은(는) 완료된 작업입니다 — 전용 대화로 묶을 수 없습니다".format(t["id"]))
+                raise DevTrackError("{} 은(는) 완료된 작업입니다 — 전용 대화로 묶을 수 없습니다".format(t["id"]),
+                                    en="{} is done — it cannot be put in a dedicated conversation".format(t["id"]))
             if not key:
                 if not (d.get("key") or d.get("wanted")):
                     t["dedicated"] = {"wanted": True, "at": now(), "by": author}
@@ -927,7 +943,9 @@ class Store:
                 return t
             if d.get("key") and not take:
                 raise DevTrackError("{0} 은(는) 다른 대화({1})가 전용으로 맡은 작업입니다 — 사용자가 이 대화로 옮기라고 했을 때만 "
-                                    "devtrack dedicate {0} --take".format(t["id"], d.get("agent") or "AI"))
+                                    "devtrack dedicate {0} --take".format(t["id"], d.get("agent") or "AI"),
+                                    en="{0} is dedicated to another conversation ({1}) — move it here with devtrack dedicate "
+                                       "{0} --take only when the user asks".format(t["id"], d.get("agent") or "AI"))
             t["dedicated"] = {"key": key, "agent": agent or author, "at": now(), "by": author}
             self._log(t, "전용 대화를 다른 대화로 옮김 ({})".format(agent or author) if d.get("key") else
                       "전용 대화: {} 의 대화가 맡음".format(agent or author), kind="info", author=author,
@@ -983,7 +1001,7 @@ class Store:
     def cancel_task(self, tid, reason="", author=None):
         with self.edit(tid) as t:
             if t["status"] == "cancelled":
-                raise DevTrackError("이미 취소된 작업입니다: {}".format(t["id"]))
+                raise DevTrackError("이미 취소된 작업입니다: {}".format(t["id"]), en="The task is already cancelled: {}".format(t["id"]))
             self._apply_cancel(t, (reason or "").strip(), author)
             return t
 
@@ -993,7 +1011,9 @@ class Store:
         with self.edit(tid) as t:
             if t["status"] != "cancelled":
                 raise DevTrackError("{} 은(는) 취소된 작업이 아닙니다 (지금: {}) — 재개는 취소한 작업만 합니다".format(
-                    t["id"], STATUSES.get(t["status"], t["status"])))
+                    t["id"], STATUSES.get(t["status"], t["status"])),
+                    en="{} is not cancelled (now: {}) — only a cancelled task can be resumed".format(
+                        t["id"], t["status"].replace("_", " ")))
             note = (note or "").strip()
             c = t.pop("cancelled", None) or {}
             t["status"] = "queued"
@@ -1012,7 +1032,7 @@ class Store:
         with self.edit(tid) as t:
             old = t["status"]
             if old == "done":
-                raise DevTrackError("이미 완료된 작업입니다: {}".format(t["id"]))
+                raise DevTrackError("이미 완료된 작업입니다: {}".format(t["id"]), en="The task is already done: {}".format(t["id"]))
             note = (note or "").strip()
             withdrawn = self._withdraw_pending(t, author, "작업 완료 처리로 철회")
             t["status"] = "done"
@@ -1090,7 +1110,10 @@ class Store:
         text = (text or "").replace("\r\n", "\n").strip()
         if len(text) > NOTE_MAX:
             raise DevTrackError("인계 메모가 너무 깁니다 ({:,}자, 최대 {:,}자) — 결론 · 위치 · 명령 위주로 줄이고, 긴 내용은 "
-                                "리포트 결과물로 올린 뒤 메모에는 그 ID 를 적으세요".format(len(text), NOTE_MAX))
+                                "리포트 결과물로 올린 뒤 메모에는 그 ID 를 적으세요".format(len(text), NOTE_MAX),
+                                en="The handoff note is too long ({:,} characters, at most {:,}) — keep it to conclusions, "
+                                   "locations and commands, and put long content in a report artifact and give its ID in "
+                                   "the note".format(len(text), NOTE_MAX))
         with self.edit(tid) as t:
             path = self.note_path(tid)
             old = t.get("note") or {}
@@ -1132,7 +1155,7 @@ class Store:
         결과물은 새 버전이 올라와도 ID 가 같으므로 ref 로 남겨 두면 그 결과물의 기록으로 이어진다.
         attachments: 이 메시지와 함께 보낸 파일의 결과물 ID (add_sent_files) — 받은 편지함에 파일 경로가 붙는다."""
         if not message or not message.strip():
-            raise DevTrackError("메시지가 비어 있습니다")
+            raise DevTrackError("메시지가 비어 있습니다", en="The message is empty")
         sent = {"attachments": list(attachments)} if attachments else {}
         with self.edit(tid) as t:
             if not artifact:
@@ -1190,7 +1213,7 @@ class Store:
     def send_agent_message(self, tid, message, author=None):
         """다른 AI 가 맡은 작업에 메시지를 보낸다 — 그 AI 가 처리한다 (사용자 지시가 아님)."""
         if not message or not message.strip():
-            raise DevTrackError("메시지가 비어 있습니다")
+            raise DevTrackError("메시지가 비어 있습니다", en="The message is empty")
         with self.edit(tid) as t:
             if t["status"] == "cancelled":
                 raise DevTrackError("취소된 작업입니다: {}".format(t["id"]))
@@ -1860,7 +1883,7 @@ class Store:
         with self.edit(tid) as t:
             run = find_run(t, rid)
             if run.get("status") not in ACTIVE:
-                raise DevTrackError("{} 은(는) 이미 끝난 실행입니다".format(run["id"]))
+                raise DevTrackError("{} 은(는) 이미 끝난 실행입니다".format(run["id"]), en="Run {} has already ended".format(run["id"]))
             run["stop_requested"] = {"by": author or t.get("agent"), "at": now()}
             en = _lang.task_lang(t) == "en"
             self._log(t, ("Stop requested: {}" if en else "실행 중지 요청: {}").format(label(run)), kind="warning",
@@ -1885,9 +1908,10 @@ class Store:
         if path:
             src = os.path.abspath(os.path.expanduser(path))
             if not os.path.exists(src):
-                raise DevTrackError("파일을 찾을 수 없습니다: {}".format(path))
+                raise DevTrackError("파일을 찾을 수 없습니다: {}".format(path), en="File not found: {}".format(path))
             if os.path.isdir(src):
-                raise DevTrackError("디렉토리는 결과물로 추가할 수 없습니다 (zip 으로 묶거나 파일별로 추가): {}".format(path))
+                raise DevTrackError("디렉토리는 결과물로 추가할 수 없습니다 (zip 으로 묶거나 파일별로 추가): {}".format(path),
+                                    en="A folder cannot be an artifact (zip it or add the files one by one): {}".format(path))
             if copy:
                 rel = "artifacts/{}_{}".format(fid, _safe_name(name))
                 dest = os.path.join(self.tasks_dir, t["id"], rel)
@@ -1911,7 +1935,7 @@ class Store:
         elif url:
             art["url"] = url
         else:
-            raise DevTrackError("파일 경로, 텍스트, URL 중 하나가 필요합니다")
+            raise DevTrackError("파일 경로, 텍스트, URL 중 하나가 필요합니다", en="A file path, text or URL is needed")
         if name:
             art["filename"] = name
         art["kind"] = kind or (detect_kind(name) if name else "link")
@@ -2240,7 +2264,7 @@ class Store:
     def _new_version(self, t, art, path, title=None, description=None, author=None, log=True):
         src = os.path.abspath(os.path.expanduser(path))
         if not os.path.isfile(src):
-            raise DevTrackError("파일을 찾을 수 없습니다: {}".format(path))
+            raise DevTrackError("파일을 찾을 수 없습니다: {}".format(path), en="File not found: {}".format(path))
         cur = os.path.join(self.tasks_dir, t["id"], art["path"])
         try:
             with open(src, "rb") as a, open(cur, "rb") as b:
@@ -2389,7 +2413,8 @@ class Store:
             s = str(s).strip()
             hit = lookup.get(s.lower()) or lookup.get(_norm_finding_id(s, s).lower())
             if not hit:
-                raise DevTrackError("선택 목록에 없는 항목입니다: {} (가능: {})".format(s, ", ".join(ids)))
+                raise DevTrackError("선택 목록에 없는 항목입니다: {} (가능: {})".format(s, ", ".join(ids)),
+                                    en="Not in the list of choices: {} (choose from: {})".format(s, ", ".join(ids)))
             if hit not in out:
                 out.append(hit)
         return [i for i in ids if i in out]  # 원래 순서 유지
@@ -2475,22 +2500,25 @@ class Store:
     def decide(self, tid, aid, decision, comment="", by=USER, selected=None):
         status = DECISIONS.get(str(decision).lower())
         if not status:
-            raise DevTrackError("결정은 approve / changes / reject 중 하나여야 합니다")
+            raise DevTrackError("결정은 approve / changes / reject 중 하나여야 합니다",
+                                en="The decision must be approve, changes or reject")
         aid = normalize_item_id(aid, "A")
         if isinstance(selected, str):
             selected = [s for s in re.split(r"[\s,]+", selected) if s]
         with self.edit(tid) as t:
             ap = self._find(t.get("approvals", []), aid, "승인 요청")
             if ap["status"] != "pending":
-                raise DevTrackError("이미 처리된 승인 요청입니다 ({}: {})".format(aid, ap["status"]))
+                raise DevTrackError("이미 처리된 승인 요청입니다 ({}: {})".format(aid, ap["status"]),
+                                    en="This approval request was already handled ({}: {})".format(aid, ap["status"]))
             picked = None
             if ap.get("choices"):
                 picked = self._match_choices(ap, selected or [])
                 if status == "approved" and not picked:
                     raise DevTrackError("승인하려면 항목을 하나 이상 선택하세요 ({})".format(
-                        ", ".join(c["id"] for c in ap["choices"])))
+                        ", ".join(c["id"] for c in ap["choices"])),
+                        en="Select at least one item to approve ({})".format(", ".join(c["id"] for c in ap["choices"])))
             elif selected:
-                raise DevTrackError("이 승인 요청에는 선택할 항목이 없습니다")
+                raise DevTrackError("이 승인 요청에는 선택할 항목이 없습니다", en="This approval request has no items to choose")
             ap.update({"status": status, "decided_at": now(), "decided_by": by,
                        "comment": (comment or "").strip(), "agent_ack": False})
             msg = "{}: {}".format(DECISION_LABEL[status], ap["title"])
@@ -3081,13 +3109,16 @@ def _norm_review_plan(plan, task_type=None):
     """리뷰 계획 정리. kind: 'doc' (논문 작업이거나 원고 파일을 준 경우 — 저널 심사) · 'code' (코드 diff 리뷰)."""
     reviewer = " ".join(str(plan.get("reviewer") or "").split())
     if not reviewer or is_unassigned(reviewer):
-        raise DevTrackError("리뷰어 AI 이름을 정하세요 (예: Codex) — '누구나' 는 리뷰어가 될 수 없습니다")
+        raise DevTrackError("리뷰어 AI 이름을 정하세요 (예: Codex) — '누구나' 는 리뷰어가 될 수 없습니다",
+                            en="Name the reviewer AI (e.g. Codex) — 'anyone' cannot be a reviewer")
     try:
         rounds = int(plan.get("rounds") or REVIEW_ROUNDS_DEFAULT)
     except (TypeError, ValueError):
-        raise DevTrackError("리뷰 횟수는 숫자여야 합니다: {}".format(plan.get("rounds")))
+        raise DevTrackError("리뷰 횟수는 숫자여야 합니다: {}".format(plan.get("rounds")),
+                            en="Review rounds must be a number: {}".format(plan.get("rounds")))
     if not 1 <= rounds <= REVIEW_ROUNDS_MAX:
-        raise DevTrackError("리뷰 횟수는 1 – {}번이어야 합니다".format(REVIEW_ROUNDS_MAX))
+        raise DevTrackError("리뷰 횟수는 1 – {}번이어야 합니다".format(REVIEW_ROUNDS_MAX),
+                            en="Review rounds must be 1–{}".format(REVIEW_ROUNDS_MAX))
     model, effort = models.normalize_model(plan.get("model")), models.normalize_effort(plan.get("effort"))
     models.check_effort(reviewer, model, effort)
     doc = str(plan.get("doc") or "").strip() or None

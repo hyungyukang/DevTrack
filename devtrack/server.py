@@ -52,6 +52,14 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
+def _error(e):
+    """오류 응답 — 영어 웹 화면은 error_en 을 쓴다 (DevTrackError.en 이 없으면 한국어만)."""
+    out = {"error": str(e)}
+    if getattr(e, "en", None):
+        out["error_en"] = e.en
+    return out
+
+
 def make_handler(store, web_root, verbose=False):
     data_root = store.root
     write_lock = threading.Lock()
@@ -118,14 +126,15 @@ def make_handler(store, web_root, verbose=False):
                 try:
                     auth = store.auth()
                 except DevTrackError as e:
-                    return self._json({"error": str(e)}, 500)
+                    return self._json(_error(e), 500)
                 return self._json(access.site_info(auth))
             if path == "/api/health":
                 ok = self._authorized()
                 return self._json(dict({"ok": True, "mode": "live", "version": __version__, "locked": not ok},
                                        **({"data": data_root} if ok else {})))
             if path.startswith("/api/") and not self._authorized():
-                return self._json({"error": "비밀번호가 필요합니다 — 화면을 새로고침해 비밀번호를 넣으세요"}, 403)
+                return self._json({"error": "비밀번호가 필요합니다 — 화면을 새로고침해 비밀번호를 넣으세요",
+                                   "error_en": "A password is needed — reload the page and enter it"}, 403)
             if path == "/api/agents":
                 # 지금 웹 입력을 기다리는 AI (devtrack inbox --wait · devtrack watch) — 대기 중인 작업 화면에 표시
                 return self._json({"listeners": store.listeners()})
@@ -136,7 +145,8 @@ def make_handler(store, web_root, verbose=False):
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path.rstrip("/")
             if not self._authorized():
-                return self._json({"error": "비밀번호가 필요합니다 — 화면을 새로고침해 비밀번호를 넣으세요"}, 403)
+                return self._json({"error": "비밀번호가 필요합니다 — 화면을 새로고침해 비밀번호를 넣으세요",
+                                   "error_en": "A password is needed — reload the page and enter it"}, 403)
             try:
                 body = self._body()
                 with write_lock:
@@ -221,9 +231,9 @@ def make_handler(store, web_root, verbose=False):
                         return self._json({"ok": True, "approval": ap})
                 return self._json({"error": "not found"}, 404)
             except DevTrackError as e:
-                return self._json({"error": str(e)}, 400)
+                return self._json(_error(e), 400)
             except ValueError:
-                return self._json({"error": "잘못된 요청 본문 (JSON)"}, 400)
+                return self._json({"error": "잘못된 요청 본문 (JSON)", "error_en": "Invalid request body (JSON)"}, 400)
 
         def _body(self):
             n = int(self.headers.get("Content-Length") or 0)
