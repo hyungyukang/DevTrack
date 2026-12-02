@@ -10,7 +10,8 @@
 4. `[AI 메시지]` 는 다른 AI 의 요청이다. 처리하되 승인이 필요한 일은 여전히 사용자 승인.
 5. 작업 지시의 언어로 기록한다 (`show` 의 `언어`, 영어 작업이면 `→ 작업 언어: 영어`).
 6. 취소 · 삭제 · 완료 처리 알림이나 `⛔ DevTrack` 이 오면 그 작업은 즉시 멈추고 `devtrack inbox --task <T> --ack` 만 한다.
-7. 담당이 다른 AI 이거나 모델이 다른 작업(`[다른 모델 지정]`)은 처리하지 않는다.
+7. 담당이 다른 AI 이거나 모델이 다른 작업(`[다른 모델 지정]`), 다른 대화의 전용 작업(`[전용 대화]` · `[전용 대화 대기]`)은 처리하지 않는다.
+   사용자가 "T-… 전용으로 진행해줘" 라고 하면 `devtrack start <T> --dedicated` — 이 대화는 그 작업만 하고, inbox 도 그 작업만 보여 준다.
 8. 몇 분 넘게 걸릴 명령(빌드 · 시뮬레이션 · 학습)은 `devtrack run <T> -- 명령` 으로 실행한다 (Claude Code 는 백그라운드로 실행해 두고 기다림).
    중간 확인이 진행 기록에 남고, 끝나거나 멈춘 듯하면 명령이 끝나며 알려 준다 — 그동안 `tail` · `runs` 를 되풀이해 부르지 않는다.
 
@@ -35,6 +36,7 @@ devtrack done $TID -m "요약"
 ```
 - 사용자가 채팅으로 `[DevTrack 결정]` · `[DevTrack 메시지]` · `[DevTrack 새 작업 지시]` · `[DevTrack 작업 완료]` · `[DevTrack 작업 취소]` · `[DevTrack 작업 재개]` · `[DevTrack 작업 삭제]` 를 보내면
   각각 `decide` · `comment` · `new` · `done --by-user` · `cancel` · `resume` · `delete --yes` 로 먼저 기록한다.
+  `[DevTrack 모델 지정]` · `[DevTrack 담당 지정]` 은 안에 적힌 `devtrack model …` · `devtrack assign … --by-user` 명령으로 기록한다.
 - inbox 의 `[재개]` 는 사용자가 취소했던 작업을 다시 시작한 것: `devtrack start <T>` 후 처음부터 하지 말고 `show <T> --brief` 와 지난 기록을 보고 이어서 한다.
 - "웹 지시 기다려줘": 밀린 inbox 를 처리하고 `devtrack inbox --wait` 를 백그라운드로 실행해 둔다 (한 번에 하나, 끝나면 처리 후 다시).
 - 작업 유형마다 스킬이 있다 (inbox 의 `→ 유형 …: /스킬`): 논문 `/write-paper` · 발표 자료 `/make-slides` · 포스터 `/make-poster` ·
@@ -52,7 +54,7 @@ devtrack done $TID -m "요약"
 | 인계 메모를 처음 쓸 때 · 다른 작업 메모를 읽을 때 | `note` |
 | 작업 중에 다른 입력이 와서 순서가 헷갈릴 때 | `inputs` |
 | 대기 모드 · GitHub 우편함 · 보낸 파일 | `wait` |
-| 담당 AI · 모델 지정 · `devtrack watch` 로 실행됨 | `agents` |
+| 담당 AI · 모델 지정 · 전용 대화 · `devtrack watch` 로 실행됨 | `agents` |
 | 승인이 필요한지 모를 때 · 결정이 오는 방법 · 작업 도중 취소 | `approvals` · `decisions` |
 | 분석 · 시뮬레이션 등 유형별 요령 | `types` |
 | 오래 걸리는 실행이 멈춤 의심 · 실패, Slurm 작업 따라가기, `[실행 알림]` | `runs` |

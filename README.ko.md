@@ -130,7 +130,8 @@ bin/devtrack --data demo-data apply T-0006 A-1  # 커밋 (데모 저장소는 �
 - **대시보드** — 진행 중 / 승인 대기 / 열린 문제 / 완료 요약, 확인이 필요한 항목, 진행 중인 작업 카드, 최근 활동
 - **작업 상세** — 지시 내용, 현재 단계와 진행률, 작업 계획 체크리스트, 진행 기록 타임라인, 문제점, 결과물, 승인 요청.
   오른쪽 위에서 **완료로 처리**(끝나지 않았어도 완료로 넘김, 메모 가능) · **작업 취소**(취소한 작업은 **작업 재개** 로 다시 시작) · **삭제**.
-  담당 AI 옆에 작업에 정한 모델 · 추론 강도 (눌러서 변경).
+  담당 AI 와 작업에 정한 모델 · 추론 강도 (눌러서 변경). 담당 AI 는 직접 지은 이름(예: `Claude-long`)도 되고,
+  오래 걸리는 작업은 **전용 대화** 로 정할 수 있습니다 — 한 대화가 그 작업만 하고 다른 작업은 다른 대화가 그대로 처리.
   리뷰 · 심사를 정한 작업은 **AI 리뷰** · **AI 심사** 칸: 차례마다 판정, 열린 항목, 리뷰한 변경 (논문은 답변서와 심사 · 답변 기록도).
   아직 시작하지 않은 작업은 담당 AI 가 지금 웹 지시를 기다리는지(대기 모드 · `devtrack watch`)와, 아니면 깨우는 방법을 표시 (로컬 서버 모드)
 - **승인 요청** — 커밋 diff · 리포트를 펼쳐 보고 **승인 / 수정 요청 / 거절** + 코멘트
@@ -202,6 +203,8 @@ devtrack inbox                              # 웹에서 온 새 지시 · 메시
 | `step` / `status` / `log` | 현재 단계 / 상태·진행률 변경 / 기록 남기기 |
 | `plan` / `check` | 작업 계획 설정 / 단계 완료 표시 |
 | `link` | 작업 연결 (예: 데이터 분석 → 논문). `new --related T-ID` 로 생성 시 연결도 가능 |
+| `assign` | 담당 AI 바꾸기 (이름 직접 지정, 예: `Claude-long`) · 전용 대화로 정하기: `devtrack assign T-0090 Claude-long --dedicated --by-user` (작업 화면의 담당 AI 표시도 같음) |
+| `dedicate` | 전용 대화: `start T-0090 --dedicated` 나 `dedicate T-0090` 으로 이 대화를 오래 걸리는 작업에 묶음 — 이 대화의 inbox 는 그 작업만, 다른 대화 · 기본 실행기는 그 작업을 받지 않음 (`--take` 이 대화로 옮김, `--off` 풀기, 인자 없으면 목록). `watch --task T-0090` 은 그 작업 하나만 맡는 실행기 |
 | `model` | 작업을 처리할 AI 모델 · 추론 강도 보기 / 정하기 (`devtrack model T-0006 opus-5.5 --effort xhigh`, `--clear`, `--list` 고를 수 있는 모델 · 강도). `new --model --effort` 로 생성 시 지정도 가능 |
 | `review-request` · `review-done` | AI 끼리 리뷰 반복: `review-request T-ID --reviewer Codex` 로 바뀐 코드(빌드 결과물 제외)를 리뷰 요청, 리뷰어는 `review-done T-ID --verdict approve\|changes` 로 결과를 보냄. 논문은 `--doc` · `--venue` · `--response` 와 판정 `accept\|minor\|major\|reject`. `new --review-by` 로 미리 정하고, `request --commit --skip-review` 는 사용자가 그렇게 하라고 할 때만 |
 | `send` | 다른 AI 가 맡은 작업에 메시지 보내기 (그 AI 의 inbox 에 `[AI 메시지]`) |

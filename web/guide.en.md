@@ -355,6 +355,30 @@ The **AI journal review** box on the task page shows each round's verdict, the o
 - In a terminal: `devtrack new … -t paper --review-by Codex --review-doc paper/main.tex --review-venue "J. Fluid Mech."`; to ask again,
   `devtrack review-request T-0005 --response response.md`.
 
+### 6-4. Give a long task its own dedicated conversation (optional)
+
+A long task, such as tuning or a simulation that goes on for days, can be given to one **dedicated conversation**.
+That conversation works on that task only, and your other conversations and runners keep taking the other tasks. Neither side touches the other's work, so nothing gets mixed up.
+
+1. **Make it dedicated** — in **New task**, turn on **Run in a dedicated conversation**. For an existing task, click the assigned AI at the top of the task page
+   (e.g. `Claude Change`) and turn it on. In a terminal: `devtrack assign T-0090 --dedicated --by-user`.
+2. **Open the conversation that takes it** — open a new Claude conversation (a new chat tab in VS Code, or `claude` in a terminal) and send:
+   ```
+   Work on T-0090 in this conversation only (dedicated)
+   ```
+   That conversation takes the task with `devtrack start T-0090 --dedicated`, and the task page shows **Dedicated conversation**.
+   If you tell that conversation "wait for web instructions", it waits only for this task's messages and approval decisions.
+3. **Other tasks as usual** — the conversation you were already using does not take this task and goes on with the others. If it tries to touch this task by mistake, DevTrack blocks it.
+   The dedicated conversation cannot record on other tasks either.
+
+- **Unattended:** instead of a conversation, run `devtrack watch --claude --task T-0090` in a terminal — a runner that takes this one task only.
+  The default runner (`devtrack watch --claude`) does not take dedicated tasks, so both can run at the same time.
+- **If the conversation was closed:** send "Work on T-0090 in this conversation only (dedicated)" in a new conversation and the task moves there (it reads the DevTrack records and handoff note and carries on).
+- **Release it:** click the assigned AI and turn off **Run in a dedicated conversation**, or run `devtrack dedicate T-0090 --off`. It is released by itself when the task is done.
+- **Your own AI names:** choose **Type a name…** in the assigned AI field to use a name such as `Claude-long`.
+  Then only conversations (`DEVTRACK_AGENT=Claude-long claude`) and runners (`devtrack watch --agent Claude-long …`) started under that name take the task.
+  A dedicated conversation is usually enough; names are for running separate runners per AI.
+
 ## 7. Follow the progress
 
 - **Dashboard** — counts of tasks in progress, awaiting approval, open issues and done; items that need your attention; cards for tasks in progress; recent activity.
@@ -984,6 +1008,10 @@ You can use Claude and Codex together. Set an **assigned AI** for each task, and
 |---|---|
 | Claude · Codex · Gemini | Only the chosen AI. Messages, approval decisions and cancellations for that task go only to that AI |
 | Anyone (first AI to start) | The first AI to start takes it, and from then on it is that AI's task |
+| Type a name (e.g. `Claude-long`) | Only conversations and runners started under that name (`DEVTRACK_AGENT=Claude-long`) |
+
+Change the assigned AI by clicking it at the top of the task page (`devtrack assign T-0007 Codex --by-user`).
+To give a long task to one conversation only, use the **dedicated conversation** from step 6-4.
 
 To have another AI take over a task, tell the AI that should take it: "take T-0007 with `--take` and do it"
 (`devtrack start T-0007 --take` — the assigned AI changes and this is recorded).

@@ -349,6 +349,7 @@ HEADER_KEYS = {
     "우선순위": "priority", "priority": "priority",
     "관련작업": "related", "related": "related", "연결": "related",
     "모델": "model", "model": "model",
+    "전용대화": "dedicated", "전용": "dedicated", "dedicated": "dedicated",
     "강도": "effort", "추론강도": "effort", "effort": "effort",
     "리뷰": "review", "심사": "review", "review": "review", "리뷰어": "review", "reviewer": "review",
     "리뷰횟수": "review_rounds", "reviewrounds": "review_rounds",
@@ -422,6 +423,10 @@ def _new_args(value):
              "--review-doc": "review_doc", "--review-venue": "review_venue"}
     while i < len(words):
         w = words[i]
+        if w == "--dedicated":
+            out["dedicated"] = True
+            i += 1
+            continue
         if w == "--related":
             ids = []
             i += 1
@@ -447,6 +452,8 @@ def task_fields(head, task_types):
             f.update(args)
     if "agent" in head:
         f["agent"] = head["agent"].strip()
+    if "dedicated" in head and "dedicated" not in f:
+        f["dedicated"] = _on(head["dedicated"])
     if "type" in head:
         v = head["type"].strip()
         m = re.search(r"\((\w+)\)\s*$", v)
@@ -478,6 +485,15 @@ def task_fields(head, task_types):
     if "related" in f:
         f["related"] = [t for t in (_task_id(x) for x in f["related"]) if t]
     return f
+
+
+ON_WORDS = ("켬", "켜기", "예", "네", "on", "yes", "true", "1", "--dedicated")
+
+
+def _on(text):
+    """'전용 대화: 켬' 같은 값 → True (괄호 속 설명은 무시)."""
+    v = re.sub(r"\(.*?\)\s*$", "", text or "").strip().lower()
+    return v.split()[0] in ON_WORDS if v else False
 
 
 def _selected(text):
@@ -538,6 +554,21 @@ def _paste(text, task_types):
                     words = words[:j] + words[j + 2:]
                 model = words[0] if words else None
         return dict(kind="model", task=_task_id(m.group(1)), model=model, effort=effort)
+    m = re.match(r"^\[DevTrack 담당 지정\]\s*(T-?\d+)", first)
+    if m:
+        c = re.search(r"\(devtrack assign (.+?) --by-user\)", trailer or text)
+        agent = dedicated = None
+        if c:
+            try:
+                words = shlex.split(c.group(1))[1:]
+            except ValueError:
+                words = []
+            dedicated = True if "--dedicated" in words else False if "--shared" in words else None
+            rest = [w for w in words if not w.startswith("--")]
+            agent = rest[0] if rest else None
+        if agent is None and dedicated is None:
+            return dict(kind="refuse", task=_task_id(m.group(1)), reason="담당 지정 메시지에서 바꿀 내용을 찾지 못했습니다")
+        return dict(kind="assign", task=_task_id(m.group(1)), agent=agent, dedicated=dedicated)
     return dict(kind="unknown", reason="알 수 없는 DevTrack 메시지: {}".format(first[:60]))
 
 
@@ -825,7 +856,7 @@ def apply(store, act, issue_no, user, got=None, failed=None):
                               branch=act.get("branch") or None, priority=act.get("priority") or "normal",
                               status="queued", created_by=user, related=act.get("related") or [],
                               model=act.get("model") or None, effort=act.get("effort") or None, review=review,
-                              tags=["issue-{}".format(issue_no)])
+                              tags=["issue-{}".format(issue_no)], dedicated=bool(act.get("dedicated")))
         arts = []
         if got or failed:
             arts = store.add_sent_files(t["id"], got, issue=issue_no, rewrite=lambda a: link_files(
@@ -861,6 +892,14 @@ def apply(store, act, issue_no, user, got=None, failed=None):
     if kind == "resume":
         t = store.resume_task(tid, note=act.get("note") or "", author=user)
         return tid, "✅ **{}** 를 다시 시작했습니다 — {} 이(가) 지난 기록에 이어서 진행합니다".format(tid, t.get("agent") or "AI")
+    if kind == "assign":
+        t = store.load(tid)
+        if act.get("agent"):
+            t = store.set_agent(tid, act["agent"], author=user)
+        if act.get("dedicated") is not None:
+            t = store.set_dedicated(tid, on=act["dedicated"], author=user)
+        return tid, "✅ **{}** 담당: {}{}".format(tid, t.get("agent") or "누구나",
+                                                 " · 전용 대화" if t.get("dedicated") else "")
     if kind == "model":
         store.set_model(tid, act.get("model"), act.get("effort"), author=user)
         return tid, "✅ **{}** 의 모델을 {} 로 정했습니다".format(

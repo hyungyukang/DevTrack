@@ -11,6 +11,7 @@ API
   POST /api/tasks/<T>/cancel                     {reason}
   POST /api/tasks/<T>/complete                   {note}   끝나지 않은 작업을 사용자가 완료로 처리
   POST /api/tasks/<T>/resume                     {note}   취소한 작업을 다시 시작 ('대기' → 담당 AI 가 [재개] 로 받음)
+  POST /api/tasks/<T>/agent                      {agent?, dedicated?: bool}  담당 AI 바꾸기 · 전용 대화 켜기/끄기
   POST /api/tasks/<T>/delete                     {confirm: "<작업 ID>"}  (ID 가 일치해야 삭제)
   POST /api/tasks/<T>/runs/<R>/stop               실행(devtrack run) 중지 요청 — 실행기가 몇 초 안에 멈춘다
 
@@ -154,6 +155,7 @@ def make_handler(store, web_root, verbose=False):
                             status="queued", created_by=USER, related=[r for r in related if r],
                             model=(body.get("model") or "").strip() or None,
                             effort=(body.get("effort") or "").strip() or None,
+                            dedicated=bool(body.get("dedicated")),
                             review={"reviewer": (body.get("review_by") or "").strip(),
                                     "rounds": body.get("review_rounds") or None,
                                     "model": (body.get("review_model") or "").strip() or None,
@@ -178,6 +180,15 @@ def make_handler(store, web_root, verbose=False):
                                             (body.get("effort") or "").strip() or None, author=USER)
                         return self._json({"ok": True, "task": {"id": t["id"], "model": t.get("model"),
                                                                 "effort": t.get("effort")}})
+                    m = re.match(r"^/api/tasks/(T-\d+)/agent$", path)
+                    if m:  # 담당 AI 바꾸기 · 전용 대화 켜기/끄기 (사용자)
+                        t = store.load(m.group(1))
+                        if (body.get("agent") or "").strip():
+                            t = store.set_agent(t["id"], body["agent"], author=USER)
+                        if "dedicated" in body:
+                            t = store.set_dedicated(t["id"], on=bool(body["dedicated"]), author=USER)
+                        return self._json({"ok": True, "task": {"id": t["id"], "agent": t.get("agent"),
+                                                                "dedicated": t.get("dedicated")}})
                     m = re.match(r"^/api/tasks/(T-\d+)/cancel$", path)
                     if m:
                         t = store.cancel_task(m.group(1), reason=body.get("reason") or "", author=USER)

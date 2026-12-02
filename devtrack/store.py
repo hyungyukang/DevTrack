@@ -129,6 +129,47 @@ def agent_matches(task_agent, agent):
     """agent 가 None 이면 모든 작업. 담당 AI 가 정해지지 않은 작업은 모든 AI 에게 해당한다."""
     return agent is None or is_unassigned(task_agent) or agent_key(task_agent) == agent_key(agent)
 
+
+AGENT_NAME_RE = re.compile(r"^[^\s\"'`$\\;|&<>(){}\[\]*?!#](?:[^\"'`$\\;|&<>(){}\[\]*?!#\n\r\t]{0,38}[^\s\"'`$\\;|&<>(){}\[\]*?!#])?$")
+
+
+def check_agent_name(name):
+    """담당 AI 이름: 따옴표 · 셸 기호 · 줄바꿈 없이 40자까지 (환경 변수 DEVTRACK_AGENT=… 로 쓰므로 공백 없는 이름을 권함).
+    '누구나' 등은 담당 미정."""
+    name = (name or "").strip()
+    if is_unassigned(name):
+        return "누구나"
+    if not AGENT_NAME_RE.match(name):
+        raise DevTrackError("담당 AI 이름은 따옴표 · 셸 기호 없이 40자까지 적어 주세요 (예: Claude-long): {}".format(name))
+    return name
+
+
+def _dedicated_brief(t, keep_done=False):
+    """inbox 항목 · index 의 전용 대화 요약: {"key", "agent", "at"} (대화가 맡음) · {"wanted": True} · None.
+    keep_done: 완료된 작업도 (사용자가 완료로 처리한 알림은 그 전용 대화가 받아야 한다)."""
+    d = dedication(dict(t, status="") if keep_done else t)
+    if not d:
+        return None
+    if d.get("key"):
+        return {"key": d["key"], "agent": d.get("agent"), "at": d.get("at")}
+    return {"wanted": True, "at": d.get("at")}
+
+
+# 전용 대화: 오래 걸리는 작업을 한 AI 대화에 묶어 다른 작업과 섞이지 않게 한다 (작업의 dedicated).
+#   {"wanted": True}             — 사용자가 전용 대화로 하기로 함, 아직 맡은 대화 없음 (다른 대화 · 실행기는 받지 않음)
+#   {"key": <대화 키>, "agent"}  — 그 대화가 맡음. 대화 ID 는 웹에 공개되므로 그대로 두지 않고 해시(session_key)로 둔다
+# 작업이 완료되면 묶임이 끝난다 (취소한 작업은 재개할 수 있으므로 그대로 둔다).
+def session_key(session):
+    return hashlib.sha1(str(session).encode("utf-8")).hexdigest()[:16] if session else None
+
+
+def dedication(t):
+    """작업의 전용 대화 설정 (완료된 작업 · 설정 없음은 None)."""
+    d = t.get("dedicated")
+    if not isinstance(d, dict) or t.get("status") == "done":
+        return None
+    return d if (d.get("key") or d.get("wanted")) else None
+
 # 코드 리뷰 검토 항목(findings) — review-pr 스킬의 R1, R2… 와 같은 체계
 FINDING_SEVERITIES = ("blocker", "major", "minor", "nit", "question")
 FINDING_SEV_LABEL = {"blocker": "반드시 수정", "major": "수정 권장", "minor": "개선 제안", "nit": "사소함",
@@ -644,9 +685,11 @@ class Store:
     # ------------------------------------------------------------------ 작업
     def create_task(self, title, instruction="", type="code", agent="Claude", repo=None, branch=None,
                     repo_url=None, tags=None, priority="normal", status="in_progress", created_by=None,
-                    plan=None, related=None, model=None, effort=None, review=None, lang=None):
+                    plan=None, related=None, model=None, effort=None, review=None, lang=None, dedicated=False):
         """review: 끝나면 다른 AI 에게 리뷰받기 {"reviewer", "rounds", "model", "effort"} (review_request 가 쓴다).
-        lang: 작업 언어 ko · en — 없으면 제목 · 지시의 언어 (AI 의 기록 · 결과물과 자동 기록 문구가 따른다)."""
+        lang: 작업 언어 ko · en — 없으면 제목 · 지시의 언어 (AI 의 기록 · 결과물과 자동 기록 문구가 따른다).
+        dedicated: 전용 대화로 진행 (맡을 대화는 그 대화가 devtrack start --dedicated 로 정함)."""
+        agent = check_agent_name(agent or "Claude")
         if type not in TASK_TYPES:
             raise DevTrackError("알 수 없는 작업 유형: {} ({})".format(type, ", ".join(TASK_TYPES)))
         if status not in STATUSES:
@@ -703,6 +746,8 @@ class Store:
             }
             if review_plan:  # 끝나면 이 AI 에게 리뷰받는다 (devtrack review-request)
                 task["review_loop"] = dict(review_plan, state="planned", history=[])
+            if dedicated:
+                task["dedicated"] = {"wanted": True, "at": ts, "by": created_by or task["agent"]}
             os.makedirs(os.path.join(self.tasks_dir, tid), exist_ok=True)
             if created_by == USER:
                 self._log(task, "사용자가 새 작업을 지시했습니다", kind="user", author=USER)
@@ -718,6 +763,8 @@ class Store:
             if related:
                 self._log(task, "관련 작업 연결: " + self._related_label(related), kind="info",
                           author=created_by or task["agent"])
+            if dedicated:
+                self._log(task, "전용 대화로 진행하기로 함", kind="info", author=created_by or task["agent"])
             self._save(task)
         return task
 
@@ -831,6 +878,71 @@ class Store:
         t["agent"] = agent
         self._log(t, "담당 AI 변경: {} → {}".format(cur, agent), kind="info", author=agent,
                   meta={"agent": agent, "from": cur})
+
+    # ------------------------------------------------------------------ 담당 AI 바꾸기 · 전용 대화
+    def set_agent(self, tid, agent, author=None):
+        """담당 AI 를 바꾼다 (사용자 — 웹 · devtrack assign). 다른 대화가 전용으로 맡고 있었으면 그 묶임은 풀고
+        '전용 대화 대기' 로 둔다 — 새 담당 AI 의 대화가 다시 맡는다."""
+        agent = check_agent_name(agent)
+        with self.edit(tid) as t:
+            cur = t.get("agent") or "누구나"
+            if agent_key(cur) == agent_key(agent):
+                return t
+            models.check_effort(agent, t.get("model"), t.get("effort"))
+            t["agent"] = agent
+            self._log(t, "담당 AI 변경: {} → {}".format(cur, agent), kind="info", author=author,
+                      meta={"agent": agent, "from": cur})
+            d = t.get("dedicated") or {}
+            if d.get("key"):
+                t["dedicated"] = {"wanted": True, "at": now(), "by": author}
+                self._log(t, "전용 대화 묶임 해제 (담당 AI 변경) — 새 담당 AI 의 대화가 맡습니다", kind="info", author=author)
+            return t
+
+    def set_dedicated(self, tid, on=True, key=None, agent=None, take=False, author=None):
+        """전용 대화 켜기 · 끄기.
+        on=False: 해제 — 다시 담당 AI 의 어느 대화 · 실행기든 받는다.
+        key 없음: 사용자가 전용 대화로 하기로 함 (이미 맡은 대화가 있으면 그대로).
+        key: 그 대화(session_key)가 맡는다. 다른 대화가 맡고 있으면 take=True 일 때만 옮긴다.
+        한 대화는 한 작업만 전용으로 맡는다."""
+        if on and key:
+            other = self.session_dedication(key)
+            if other and other["id"] != normalize_task_id(tid):
+                raise DevTrackError("이 대화는 이미 {} ({}) 전용입니다 — 한 대화는 한 작업만 맡습니다. 새 대화에서 시작하거나, "
+                                    "사용자가 원하면 먼저 devtrack dedicate {} --off".format(other["id"], other["title"],
+                                                                                         other["id"]))
+        with self.edit(tid) as t:
+            d = t.get("dedicated") or {}
+            if not on:
+                if t.pop("dedicated", None):
+                    self._log(t, "전용 대화 해제", kind="info", author=author)
+                return t
+            if t.get("status") == "done":
+                raise DevTrackError("{} 은(는) 완료된 작업입니다 — 전용 대화로 묶을 수 없습니다".format(t["id"]))
+            if not key:
+                if not (d.get("key") or d.get("wanted")):
+                    t["dedicated"] = {"wanted": True, "at": now(), "by": author}
+                    self._log(t, "전용 대화로 진행하기로 함", kind="info", author=author)
+                return t
+            if d.get("key") == key:
+                return t
+            if d.get("key") and not take:
+                raise DevTrackError("{0} 은(는) 다른 대화({1})가 전용으로 맡은 작업입니다 — 사용자가 이 대화로 옮기라고 했을 때만 "
+                                    "devtrack dedicate {0} --take".format(t["id"], d.get("agent") or "AI"))
+            t["dedicated"] = {"key": key, "agent": agent or author, "at": now(), "by": author}
+            self._log(t, "전용 대화를 다른 대화로 옮김 ({})".format(agent or author) if d.get("key") else
+                      "전용 대화: {} 의 대화가 맡음".format(agent or author), kind="info", author=author,
+                      meta={"dedicated": agent or author})
+            return t
+
+    def session_dedication(self, key):
+        """이 대화(session_key)가 전용으로 맡은, 아직 완료되지 않은 작업 (없으면 None)."""
+        if not key:
+            return None
+        for t in self.all_tasks():
+            d = dedication(t)
+            if d and d.get("key") == key:
+                return t
+        return None
 
     # ------------------------------------------------------------------ 취소 / 삭제
     @property
@@ -2523,7 +2635,8 @@ class Store:
             base = {"task_id": t["id"], "title": t["title"], "agent": t.get("agent"), "task_type": t["type"],
                     "lang": _lang.task_lang(t),
                     "model": t.get("model"), "effort": t.get("effort"),
-                    "review_of": of.get("task"), "review_same_session": bool(of.get("same_session"))}
+                    "review_of": of.get("task"), "review_same_session": bool(of.get("same_session")),
+                    "dedicated": _dedicated_brief(t, keep_done=True)}
             c = t.get("cancelled") or {}
             if t["status"] == "cancelled" and c.get("agent_ack") is False:
                 items.append(dict(base, type="cancelled", reason=c.get("reason", ""), ts=c.get("at")))
@@ -2828,6 +2941,7 @@ class Store:
                 "progress": t.get("progress", 0), "current_step": t.get("current_step", ""),
                 "repo": t.get("repo") or {}, "tags": t.get("tags") or [], "related": t.get("related") or [],
                 "model": t.get("model"), "effort": t.get("effort"),
+                "dedicated": _dedicated_brief(t),
                 "review_loop": _loop_summary(t.get("review_loop")), "review_of": (t.get("review_of") or {}).get("task"),
                 "created_at": t["created_at"], "updated_at": t["updated_at"],
                 "completed_at": t.get("completed_at"),

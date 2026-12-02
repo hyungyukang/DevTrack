@@ -22,7 +22,7 @@ from . import DevTrackError, __version__, access, gitops, lang as _lang, mailbox
 from .store import (
     APPROVAL_KINDS, DOC_KINDS, DOC_VERDICT_LABEL, LOG_KINDS, PRIORITIES, SEVERITIES, STATUSES, TASK_TYPES, TYPE_SKILLS, USER,
     REVIEW_ROUNDS_DEFAULT, REVIEW_ROUNDS_MAX, Store, agent_key, is_unassigned, normalize_item_id, normalize_task_id,
-    NOTE_SOFT, NOTE_STALE,
+    NOTE_SOFT, NOTE_STALE, dedication, session_key,
     pid_alive,
     now as now_iso, _choice_labels,
 )
@@ -260,6 +260,12 @@ def cmd_config(store, args):
 
 def cmd_new(store, args):
     queued = args.queued
+    bind = None
+    if args.dedicated and not queued:  # AI 가 만들어 바로 진행 — 이 대화가 전용으로 맡는다
+        bind = _session_key()
+        other = store.session_dedication(bind)
+        if other:
+            raise DevTrackError("이 대화는 이미 {} ({}) 전용입니다 — 새 작업은 다른 대화에서 만드세요".format(other["id"], other["title"]))
     t = store.create_task(
         args.title,
         instruction=_text(args.instruction, args.instruction_file) or "",
@@ -270,10 +276,18 @@ def cmd_new(store, args):
         review={"reviewer": args.review_by, "rounds": args.review_rounds, "model": args.review_model,
                 "effort": args.review_effort, "doc": args.review_doc, "venue": args.review_venue}
         if args.review_by else None,
+        dedicated=args.dedicated,
     )
     if not queued:  # AI 가 스스로 만들어 진행하는 작업 — 이 세션이 맡은 작업으로 적어 둔다
         _note_session(store, t["id"])
+    if bind:
+        t = store.set_dedicated(t["id"], key=bind, agent=args.author, author=args.author)
     _info("새 작업 생성: {} — {}".format(t["id"], t["title"]))
+    if bind:
+        _info(DEDICATED_HINT.format(t["id"]))
+    elif args.dedicated:
+        _info("→ 전용 대화로 진행: 새 대화를 열어 \"{0} 전용으로 진행해줘\" 라고 보내면 그 대화가 devtrack start {0} --dedicated 로 "
+              "맡습니다 (실행기: devtrack watch --claude --task {0})".format(t["id"]))
     _out(args, t, t["id"])
 
 
@@ -305,15 +319,80 @@ def _lang_line(t):
 
 def cmd_start(store, args):
     _check_model(store, args.task, args)
+    key = _bind_key(store, args, store.load(args.task))
     t = store.update_task(args.task, status="in_progress", step=args.step, author=args.author,
                           claim=args.author, take=args.take)
-    _out(args, t, "{} 진행 중".format(t["id"]))
+    if key:
+        t = store.set_dedicated(t["id"], key=key, agent=args.author, take=True, author=args.author)
+    _out(args, t, "{} 진행 중{}".format(t["id"], " (전용 대화)" if key else ""))
     sys.stdout.flush()
     if not args.json:
+        if key:
+            _info(DEDICATED_HINT.format(t["id"]))
+            others = _other_session_tasks(store, t["id"])
+            if others:
+                _info("  이 대화가 진행하던 다른 작업: {} — 다른 대화에서 이어 가도록 사용자에게 알려 주세요".format(
+                    ", ".join("{} {}".format(o["id"], o["title"]) for o in others)))
         if _lang_line(t):
             _info(_lang_line(t))
         for line in _related_note_lines(store, t):
             _info(line)
+
+
+def cmd_dedicate(store, args):
+    """전용 대화: 보기 · 이 대화로 묶기 · 사용자가 전용으로 정하기 · 풀기."""
+    if not args.task:
+        mine = _my_dedication(store)
+        rows = []
+        for t in store.all_tasks():
+            d = dedication(t)
+            if not d:
+                continue
+            who = "{} 의 대화{}".format(d.get("agent") or "AI", " (이 대화)" if d.get("key") == _session_key() else "") \
+                if d.get("key") else "맡을 대화 기다리는 중"
+            rows.append({"id": t["id"], "title": t["title"], "status": t["status"], "agent": t.get("agent"),
+                         "dedicated": "session" if d.get("key") else "wanted", "who": who})
+        lines = ["이 대화: {}".format("{} ({}) 전용".format(mine["id"], mine["title"]) if mine else
+                                     "전용 아님 (담당 AI 의 모든 작업을 받음)" if _session_id() else "대화를 알 수 없음")]
+        lines += ["{}  {}  {} — {}".format(r["id"], STATUSES.get(r["status"], r["status"]), r["title"], r["who"]) for r in rows] \
+            or ["전용 대화로 정한 작업이 없습니다"]
+        _out(args, {"mine": mine["id"] if mine else None, "tasks": rows}, "\n".join(lines))
+        return
+    if args.off:
+        t = store.set_dedicated(args.task, on=False, author=USER if args.by_user else args.author)
+        _out(args, t, "{} 전용 대화 해제 — 담당 AI({}) 의 어느 대화 · 실행기든 받습니다".format(t["id"], t.get("agent") or "누구나"))
+        return
+    if args.by_user:
+        t = store.set_dedicated(args.task, author=USER)
+        _out(args, t, "{} 전용 대화로 진행 — 맡을 대화가 devtrack start {} --dedicated 로 시작합니다".format(t["id"], t["id"]))
+        return
+    key = _session_key()
+    if not key:
+        raise DevTrackError("이 대화를 알 수 없어 전용 대화로 묶을 수 없습니다 — Claude Code · Codex 대화 안에서 실행하세요 "
+                            "(사용자가 터미널에서 전용으로 정하기만 하려면 --by-user)")
+    t = store.set_dedicated(args.task, key=key, agent=args.author, take=args.take, author=args.author)
+    _out(args, t, "{} 전용 대화: 이 대화가 맡았습니다".format(t["id"]))
+    if not args.json:
+        _info(DEDICATED_HINT.format(t["id"]))
+        if t["status"] == "queued":
+            _info("  아직 대기 상태입니다 — 시작: devtrack start {}".format(t["id"]))
+
+
+def cmd_assign(store, args):
+    """담당 AI · 전용 대화 정하기 (사용자 — 웹의 담당 AI 바꾸기와 같음)."""
+    author = USER if args.by_user else args.author
+    t = store.load(args.task)
+    if args.agent:
+        t = store.set_agent(args.task, args.agent, author=author)
+    if args.dedicated:
+        t = store.set_dedicated(args.task, author=author)
+    elif args.shared:
+        t = store.set_dedicated(args.task, on=False, author=author)
+    d = dedication(t)
+    _out(args, {"id": t["id"], "agent": t.get("agent"), "dedicated": t.get("dedicated")},
+         "{} 담당: {}{}".format(t["id"], t.get("agent") or "누구나",
+                               " · 전용 대화 ({})".format("{} 의 대화가 맡음".format(d.get("agent") or "AI") if d.get("key")
+                                                       else "맡을 대화 기다리는 중") if d else ""))
 
 
 def cmd_step(store, args):
@@ -1187,14 +1266,43 @@ def _held_lines(held, me):
     return out
 
 
-def _inbox_scope(args):
+def _inbox_scope(store, args):
     """받은 편지함 범위: 기본은 나($DEVTRACK_AGENT / --as)에게 배정된 작업과 담당이 정해지지 않은 작업.
-    devtrack watch 가 실행한 세션은 DEVTRACK_TASK 의 작업만 본다.
+    devtrack watch 가 실행한 세션은 DEVTRACK_TASK 의 작업만, 전용 대화(devtrack start --dedicated)는 그 작업만 본다.
     --task 로 작업을 직접 고르면 담당 AI 와 상관없이 그 작업의 입력을 본다 (devtrack hook 이 안내하는 확인 명령)."""
     explicit = getattr(args, "task", None)
     agent = None if (getattr(args, "all_agents", False) or explicit) else args.author
     task = explicit or os.environ.get("DEVTRACK_TASK") or None
+    if not task:
+        mine = _my_dedication(store)
+        task = mine["id"] if mine else None
     return agent, task
+
+
+def _session_key():
+    return session_key(_session_id())
+
+
+def _my_dedication(store):
+    """이 대화가 전용으로 맡은 작업 (없으면 None)."""
+    try:
+        return store.session_dedication(_session_key())
+    except (OSError, ValueError, DevTrackError):
+        return None
+
+
+def _dedicated_elsewhere(item_or_task, task_id=None):
+    """다른 대화가 전용으로 맡았거나 전용 대화를 기다리는 작업이면 그 설정, 이 대화가 맡은 것 · 전용이 아닌 것이면 None.
+    devtrack watch 가 그 작업으로 실행한 AI(DEVTRACK_TASK)는 그 작업의 전용 실행기로 본다."""
+    d = item_or_task.get("dedicated")
+    if not isinstance(d, dict) or not (d.get("key") or d.get("wanted")):
+        return None
+    tid = task_id or item_or_task.get("task_id") or item_or_task.get("id")
+    if os.environ.get("DEVTRACK_TASK") and normalize_task_id(os.environ["DEVTRACK_TASK"]) == tid:
+        return None
+    if d.get("key") and d["key"] == _session_key():
+        return None
+    return d
 
 
 class _Listening(object):
@@ -1305,15 +1413,15 @@ def _inbox_wait(store, args):
     """아직 보지 않은 사용자 입력이 생길 때까지 기다린다 (백그라운드 실행용)."""
     if args.ack:
         raise DevTrackError("--wait 와 --ack 는 함께 쓸 수 없습니다 (처리한 뒤 devtrack inbox --ack)")
-    agent, task = _inbox_scope(args)
+    agent, task = _inbox_scope(store, args)
     me = _session_me(args)
     scope = task or ("{} 에게 배정된 작업".format(agent) if agent else "모든 AI 의 작업")
     _info("새 사용자 입력을 기다리는 중 ({} — 웹의 새 작업 지시 · 메시지 · 승인 결정) — 중단: Ctrl+C".format(scope))
     _warn_other_data(store, args)
     if me:
         _info("이 세션: {} — 다른 모델 · 강도로 지정된 작업은 받지 않습니다".format(models.spec_label(*me)))
-    def keep(items):  # 다른 모델의 작업 · 이 대화가 개발한 작업의 리뷰로는 깨어나지 않는다
-        return _split_by_session(store, _split_by_model(items, me)[0])[0]
+    def keep(items):  # 다른 모델의 작업 · 이 대화가 개발한 작업의 리뷰 · 다른 대화의 전용 작업으로는 깨어나지 않는다
+        return _split_by_session(store, _split_by_model(items, me)[0], explicit=bool(args.task))[0]
     with _Listening(store, "wait", agent, task=task, seen=args.author, model=me and me[0],
                     effort=me and me[1]) as listening:
         new = _wait_for_new(store, agent, args.author, task=task, timeout=args.timeout, interval=args.interval,
@@ -1334,10 +1442,10 @@ def _inbox_wait(store, args):
 def cmd_inbox(store, args):
     if args.wait:
         return _inbox_wait(store, args)
-    agent, task = _inbox_scope(args)
+    agent, task = _inbox_scope(store, args)
     me = _session_me(args)
     items, held = _split_by_model(store.inbox(agent=agent, task=task), me)
-    items, own = _split_by_session(store, items)
+    items, own = _split_by_session(store, items, explicit=bool(args.task))
     held = held + own
     if args.ack:
         store.ack_inbox(items)
@@ -1354,8 +1462,11 @@ def cmd_inbox(store, args):
                     others))
     else:
         _print_inbox(items, hint=not args.ack)
-    for line in _held_lines([x for x in held if x not in own], me) + _own_review_lines(own):
+    for line in _held_lines([x for x in held if x not in own], me) + _session_held_lines(own):
         print(line)
+    mine = None if args.task else _my_dedication(store)
+    if mine:
+        print("(이 대화는 {} 전용입니다 — 이 작업의 입력만 봅니다. 다른 작업은 다른 대화가 처리합니다)".format(mine["id"]))
     return 0
 
 
@@ -1375,7 +1486,9 @@ def _inbox_notice(store, args):
         return
     try:
         me = _session_me(args)
-        items = store.inbox(agent=args.author, task=os.environ.get("DEVTRACK_TASK") or None)
+        args_scope = argparse.Namespace(author=args.author)  # --task · --all-agents 없이 이 대화의 기본 범위
+        agent, task = _inbox_scope(store, args_scope)
+        items = store.inbox(agent=agent, task=task)
         items = _split_by_session(store, _split_by_model(items, me)[0])[0]
         if not items:
             return
@@ -1471,7 +1584,7 @@ def cmd_rules(store, args):
 # ---------------------------------------------------------------------------- 취소 · 삭제를 일하는 중인 AI 에 알리기
 # 작업에 기록하는 명령 — 실행한 AI 세션을 그 작업에 적어 두고, 사용자가 취소 · 삭제한 작업이면 거절한다
 TASK_WORK_CMDS = ("start", "step", "status", "link", "log", "plan", "check", "issue", "resolve", "artifact",
-                  "review", "latex", "request", "apply", "done", "review-request", "review-done", "run")
+                  "review", "latex", "request", "apply", "done", "review-request", "review-done", "run", "dedicate")
 # 훅이 막지 않는 명령: devtrack 과 출력을 다듬는 정도만 (확인 기록 · 상태 보기는 할 수 있게)
 HOOK_SAFE_CMDS = ("devtrack", "echo", "printf", "true", "cd", "head", "tail", "grep", "cat")
 _SHELL_SEPARATORS = (";", "&&", "||", "|", "|&", "&", ";;")
@@ -1516,7 +1629,9 @@ def _stop_text(n):
 
 def _guard_task(store, args):
     """작업에 기록하기 전: 사용자가 취소 · 삭제했는데 아직 확인하지 않았으면 거절, 이 대화가 개발한 작업의 리뷰면 거절,
-    아니면 이 세션의 작업으로 적어 둔다."""
+    전용 대화가 아닌 쪽이면 거절, 아니면 이 세션의 작업으로 적어 둔다."""
+    if not getattr(args, "task", None):
+        return  # devtrack dedicate (보기)
     n = store.stop_notice(args.task)
     if n:
         raise DevTrackError(_stop_text(n))
@@ -1524,6 +1639,8 @@ def _guard_task(store, args):
         t = store.load(args.task)
     except DevTrackError:
         t = None
+    if t:
+        _guard_dedicated(store, args, t)
     if t and t.get("review_of"):
         if getattr(args, "same_session", False) and args.cmd == "start":
             store.allow_same_session_review(t["id"], author=args.author)
@@ -1535,6 +1652,78 @@ def _guard_task(store, args):
                     "실행기(devtrack watch --claude · --codex)가 새 대화로 처리하거나, 다른 대화에서 진행하세요 "
                     "(사용자가 이 대화에서 리뷰하라고 했으면 devtrack start {} --same-session)".format(t["id"], dev, t["id"]))
     _note_session(store, args.task)
+
+
+def _guard_dedicated(store, args, t):
+    """전용 대화: 다른 대화가 맡았거나 전용 대화를 기다리는 작업에는 기록하지 않고, 전용 대화는 다른 작업에 기록하지 않는다.
+    대화를 알 수 없는 실행(사람이 터미널에서)은 막지 않는다. 해제(dedicate --off)는 사용자 요청이므로 어디서든 된다."""
+    if not _session_id() or (args.cmd == "dedicate" and (getattr(args, "off", False) or getattr(args, "by_user", False))):
+        return
+    take = getattr(args, "take", False)
+    d = _dedicated_elsewhere(t) if dedication(t) else None
+    if d and d.get("key"):
+        if not (args.cmd in ("start", "dedicate") and take):
+            raise DevTrackError(
+                "{0} 은(는) {1} 의 다른 대화가 전용으로 맡은 작업입니다 — 다른 작업과 섞이지 않게 그 대화에서만 진행합니다. "
+                "이 대화에서는 진행하지 마세요. 사용자가 이 대화로 옮기라고 했으면 devtrack dedicate {0} --take "
+                "(이 대화가 그 작업 전용이 됨), 전용을 풀라고 했으면 devtrack dedicate {0} --off".format(
+                    t["id"], d.get("agent") or "AI"))
+    elif d:
+        if not (args.cmd == "dedicate" or (args.cmd == "start" and (getattr(args, "dedicated", False) or take))):
+            raise DevTrackError(
+                "{0} 은(는) 사용자가 전용 대화로 하기로 한 작업입니다 — 시작한 대화는 이 작업 전용이 되어 다른 작업을 받지 않습니다. "
+                "사용자가 이 대화에서 하라고 했으면 devtrack start {0} --dedicated, 아니면 손대지 말고 사용자에게 새 대화를 열어 "
+                "\"{0} 전용으로 진행해줘\" 라고 보내라고 알려 주세요".format(t["id"]))
+    if os.environ.get("DEVTRACK_TASK"):
+        return
+    mine = _my_dedication(store)
+    if mine and mine["id"] != t["id"]:
+        raise DevTrackError(
+            "이 대화는 {0} ({1}) 전용입니다 — {2} 은(는) 다른 대화에서 진행합니다. 사용자가 이 대화에서 하라고 하면 "
+            "먼저 devtrack dedicate {0} --off 로 전용을 풀어야 합니다".format(mine["id"], mine["title"], t["id"]))
+
+
+def _bind_key(store, args, t):
+    """devtrack start: 이 대화를 이 작업 전용으로 묶어야 하면 대화 키 (아니면 None). 묶을 수 없으면 오류 — 상태를 바꾸기 전에 확인."""
+    if os.environ.get("DEVTRACK_TASK") and normalize_task_id(os.environ["DEVTRACK_TASK"]) == t["id"]:
+        return None  # devtrack watch --task 가 실행한 AI — 실행기가 이미 이 작업 전용
+    d = dedication(t)
+    if not (getattr(args, "dedicated", False) or d):
+        return None
+    if d and d.get("key") == _session_key():
+        return None
+    key = _session_key()
+    if not key:
+        if not getattr(args, "dedicated", False):
+            return None  # 사람이 터미널에서 시작 — 묶지 않는다
+        raise DevTrackError("이 대화를 알 수 없어 전용 대화로 묶을 수 없습니다 — Claude Code · Codex 대화 안에서 실행하세요 "
+                            "(다른 AI 는 DEVTRACK_SESSION=<대화 이름> 을 함께 주거나, 실행기 devtrack watch --task {})".format(t["id"]))
+    other = store.session_dedication(key)
+    if other and other["id"] != t["id"]:
+        raise DevTrackError("이 대화는 이미 {} ({}) 전용입니다 — 한 대화는 한 작업만 맡습니다. 새 대화에서 시작하세요".format(
+            other["id"], other["title"]))
+    return key
+
+
+DEDICATED_HINT = ("→ 이 대화는 이제 {0} 전용입니다: inbox · inbox --wait · 새 입력 알림이 이 작업만 보여 주고, 다른 대화 · 실행기는 "
+                  "이 작업을 받지 않습니다. 이 대화에서는 다른 작업을 하지 마세요 (사용자가 다른 일을 맡기면 다른 대화에서 하도록 안내). "
+                  "작업이 완료되면 묶임이 끝납니다. 풀기: devtrack dedicate {0} --off")
+
+
+def _other_session_tasks(store, keep):
+    """이 대화가 기록해 온 다른 작업 중 아직 끝나지 않은 것."""
+    sid = _session_id()
+    out = []
+    for tid in (store.session_tasks(sid) if sid else []):
+        if tid == keep:
+            continue
+        try:
+            o = store.load(tid)
+        except DevTrackError:
+            continue
+        if o.get("status") in ("in_progress", "blocked", "awaiting_approval", "changes_requested"):
+            out.append(o)
+    return out
 
 
 def _own_review(store, task):
@@ -1553,28 +1742,45 @@ def _own_review(store, task):
     return dev if normalize_task_id(dev) in store.session_tasks(sid) else None
 
 
-def _split_by_session(store, items):
-    """이 대화가 개발한 작업의 리뷰 작업 입력을 따로 뺀다 → (처리할 것, 뺀 것). 알림은 늘 처리할 것에 둔다."""
-    if not _session_id():
-        return items, []
+def _split_by_session(store, items, explicit=False):
+    """이 대화가 처리하지 않을 입력을 따로 뺀다 → (처리할 것, 뺀 것 — 항목의 held_for 에 이유).
+    - 다른 대화가 전용으로 맡았거나 전용 대화를 기다리는 작업 (알림까지 뺀다 — 그 대화가 확인해야 훅이 그 대화를 멈춘다.
+      explicit: --task 로 그 작업을 직접 고르면 취소 · 삭제 · 완료 처리 알림은 보여 준다)
+    - 이 대화가 개발한 작업의 리뷰 작업 (알림은 늘 처리할 것에 둔다)"""
+    has_session = bool(_session_id())
     ok, held = [], []
     for it in items:
-        if it["type"] not in NOTICE_TYPES and _own_review(store, it):
-            held.append(it)
+        notice = it["type"] in NOTICE_TYPES
+        if _dedicated_elsewhere(it) and not (explicit and notice):
+            held.append(dict(it, held_for="dedicated"))
+        elif has_session and not notice and _own_review(store, it):
+            held.append(dict(it, held_for="review"))
         else:
             ok.append(it)
     return ok, held
 
 
-def _own_review_lines(held):
+def _session_held_lines(held):
     out, seen = [], []
     for it in held:
         if it["task_id"] in seen:
             continue
         seen.append(it["task_id"])
-        out.append("[다른 대화가 리뷰] {} {} — 이 대화가 개발한 {} 의 리뷰라 다른 대화(실행기 devtrack watch 등)가 처리합니다".format(
-            it["task_id"], it["title"], it.get("review_of")))
+        if it.get("held_for") == "dedicated":
+            out.append(_dedicated_line(it["task_id"], it["title"], it.get("dedicated") or {}))
+        else:
+            out.append("[다른 대화가 리뷰] {} {} — 이 대화가 개발한 {} 의 리뷰라 다른 대화(실행기 devtrack watch 등)가 처리합니다".format(
+                it["task_id"], it["title"], it.get("review_of")))
     return out
+
+
+def _dedicated_line(tid, title, d):
+    if d.get("key"):
+        return "[전용 대화] {} {} — {} 의 다른 대화가 이 작업만 맡아 진행합니다. 이 대화에서는 손대지 마세요".format(
+            tid, title, d.get("agent") or "AI")
+    return ("[전용 대화 대기] {0} {1} — 사용자가 전용 대화로 하기로 한 작업입니다. 이 대화에서는 시작하지 말고, 사용자에게 "
+            "새 대화를 열어 \"{0} 전용으로 진행해줘\" 라고 보내라고 알려 주세요 (그 대화가 devtrack start {0} --dedicated 로 맡음). "
+            "실행기로 돌리려면 devtrack watch --claude --task {0}").format(tid, title)
 
 
 def _shell_command(tool_input):
@@ -2073,6 +2279,21 @@ def cmd_watch(store, args):
     if args.codex and args.claude:
         raise DevTrackError("--codex 와 --claude 는 함께 쓸 수 없습니다 — AI 마다 devtrack watch 를 하나씩 켜세요")
     agent = (args.agent or ("Codex" if args.codex else "Claude" if args.claude else args.author) or "").strip()
+    only = normalize_task_id(args.task) if args.task else None
+    if only:  # 이 작업 하나만 맡는 실행기 (전용) — 담당 AI 이름은 작업의 것을 쓴다
+        t = store.load(only)
+        if t.get("status") == "done":
+            raise DevTrackError("{} 은(는) 완료된 작업입니다".format(only))
+        ta = t.get("agent")
+        if not is_unassigned(ta):
+            if args.agent and agent_key(args.agent) != agent_key(ta):
+                raise DevTrackError("{} 의 담당은 {} 입니다 — --agent 를 빼거나 담당을 바꾸세요 (devtrack assign {} <AI>)".format(
+                    only, ta, only))
+            agent = ta
+        d = dedication(t)
+        if d and d.get("key"):
+            raise DevTrackError("{0} 은(는) {1} 의 대화가 전용으로 맡고 있습니다 — 실행기로 옮기려면 사용자가 먼저 "
+                                "devtrack dedicate {0} --off".format(only, d.get("agent") or "AI"))
     if is_unassigned(agent):
         raise DevTrackError("--agent 에 AI 이름을 지정하세요 (예: --agent Codex)")
     extra = list(args.command or [])
@@ -2097,24 +2318,33 @@ def cmd_watch(store, args):
     if not os.path.isdir(default_cwd):
         raise DevTrackError("폴더를 찾을 수 없습니다: {}".format(default_cwd))
     store.ensure()
-    pidfile = os.path.join(store.root, ".agent", "watch-{}.pid".format(re.sub(r"[^A-Za-z0-9._-]+", "_", agent)))
+    pidfile = os.path.join(store.root, ".agent", "watch-{}{}.pid".format(re.sub(r"[^A-Za-z0-9._-]+", "_", agent),
+                                                                         "-" + only if only else ""))
     try:
         with open(pidfile) as fh:
             other = int(fh.read().strip() or 0)
         if other and other != os.getpid() and _pid_alive(other):
-            raise DevTrackError("{} 의 devtrack watch 가 이미 실행 중입니다 (PID {}) — 한 AI 에 하나만 실행하세요".format(
-                agent, other))
+            raise DevTrackError("{} 의 devtrack watch{} 가 이미 실행 중입니다 (PID {}) — 하나만 실행하세요".format(
+                agent, " --task " + only if only else "", other))
     except (OSError, ValueError):
         pass
+    if only and not dedication(store.load(only)):
+        store.set_dedicated(only, author=args.author)  # 다른 대화 · 실행기가 이 작업을 받지 않게
     os.makedirs(os.path.dirname(pidfile), exist_ok=True)
     with open(pidfile, "w") as fh:
         fh.write(str(os.getpid()))
 
-    seen_name = agent + "@watch"
+    seen_name = agent + "@watch" + (":" + only if only else "")
     # 켤 때마다 처음부터: 꺼져 있던 동안 쌓인 입력과, 지난번에 실패해 처리되지 않은 입력을 다시 처리한다
     store.mark_inbox_seen(seen_name, [])
     _info("devtrack watch — {} 에게 온 입력(새 작업 지시 · 메시지 · 결정)을 기다렸다가 {} 로 처리합니다".format(
-        agent, {"codex": "codex exec", "claude": "claude -p"}.get(runner and runner[0]) or extra[0]))
+        "{} 의 입력만 (전용 실행기 — 다른 대화 · 실행기는 이 작업을 받지 않음)".format(only) if only else agent,
+        {"codex": "codex exec", "claude": "claude -p"}.get(runner and runner[0]) or extra[0]))
+    if not only:
+        _info("전용 대화 · 전용 실행기(watch --task)로 정한 작업은 받지 않습니다")
+
+    def keep(items):  # 전용으로 정한 작업은 그 대화 · 전용 실행기가 처리한다
+        return items if only else [it for it in items if not it.get("dedicated")]
     _info("데이터: {} · 저장소 경로가 없는 작업의 실행 폴더: {} · 멈추기: Ctrl+C".format(store.root, default_cwd))
     _warn_other_data(store, args)
     if runner:
@@ -2125,15 +2355,15 @@ def cmd_watch(store, args):
         _info("작업에 지정된 모델 · 강도는 DEVTRACK_TASK_MODEL · DEVTRACK_TASK_EFFORT 로 명령에 전달합니다 "
               "(명령이 그 값을 써야 지정 모델로 실행됩니다)")
     # 실행기가 작업마다 지정 모델로 띄우면 어떤 지정이든 받는다 ('*')
-    listening = _Listening(store, "watch", agent, seen=seen_name, model="*" if runner else None).__enter__()
+    listening = _Listening(store, "watch", agent, task=only, seen=seen_name, model="*" if runner else None).__enter__()
     box_tick = _with_mailbox(store, listening.tick, _stamp)
     if mailbox.load_config(store.root):
         _info("GitHub 우편함: {} — 기다리는 동안 확인합니다 (devtrack mailbox)".format(
             mailbox.load_config(store.root)["github"]))
     try:
         while True:
-            new = _wait_for_new(store, agent, seen_name, timeout=args.timeout, interval=args.interval,
-                                on_tick=box_tick)
+            new = _wait_for_new(store, agent, seen_name, task=only, timeout=args.timeout, interval=args.interval,
+                                on_tick=box_tick, keep=keep)
             if new is None:
                 _info("시간 초과: 새 입력이 없습니다")
                 return 3
@@ -2148,7 +2378,7 @@ def cmd_watch(store, args):
                     order.append(it["task_id"])
             for tid in order:
                 # 다시 확인: 앞선 실행이 이미 처리했을 수 있고, 같은 작업의 남은 입력도 함께 넘긴다
-                pending = [it for it in store.inbox(agent=agent, task=tid) if it["type"] not in NOTICE_TYPES]
+                pending = [it for it in keep(store.inbox(agent=agent, task=tid)) if it["type"] not in NOTICE_TYPES]
                 if pending:
                     listening.set("running", tid)
                     try:
@@ -2279,12 +2509,25 @@ def _related_note_lines(store, t):
     return out
 
 
+def _dedicated_text(t):
+    d = dedication(t)
+    if not d:
+        return None
+    if d.get("key"):
+        return "{} 의 대화가 맡음{} — 다른 대화 · 실행기는 이 작업을 받지 않음".format(
+            d.get("agent") or "AI", " (이 대화)" if d["key"] == _session_key() else "")
+    return "맡을 대화 기다리는 중 — 새 대화에서 devtrack start {} --dedicated (또는 devtrack watch --task {})".format(
+        t["id"], t["id"])
+
+
 def _show_brief(store, t):
     """다른 작업 · 다음 대화가 이 작업을 참고할 때 먼저 읽는 짧은 보기: 상태 · 주요 결과물 · 인계 메모."""
     print("{}  {}".format(t["id"], t["title"]))
     print("  {} · {} · {}% · 에이전트 {} · 언어 {}".format(TASK_TYPES.get(t["type"]), STATUSES.get(t["status"]),
                                                      t.get("progress", 0), t.get("agent"),
                                                      _lang.LANGS[_lang.task_lang(t)]))
+    if _dedicated_text(t):
+        print("  전용 대화: {}".format(_dedicated_text(t)))
     repo = t.get("repo") or {}
     if repo:
         print("  저장소: {}{}".format(repo.get("path") or repo.get("url"),
@@ -2372,6 +2615,8 @@ def cmd_show(store, args):
     spec = models.spec_label(*models.task_spec(t))
     if spec:
         print("  모델: {} (이 모델의 세션 · devtrack watch 만 처리)".format(spec))
+    if _dedicated_text(t):
+        print("  전용 대화: {}".format(_dedicated_text(t)))
     loop = t.get("review_loop") or {}
     if loop.get("reviewer"):
         from .store import REVIEW_STATES
@@ -2749,6 +2994,9 @@ def build_parser():
                                     "devtrack watch 는 이 모델로 실행하고, 다른 모델의 대화는 받지 않음")
     sp.add_argument("--effort", help="추론 강도: " + ", ".join(models.EFFORTS) + " (xhigh = Extra high)")
     sp.add_argument("--queued", action="store_true", help="사용자 지시로 '대기' 상태 생성")
+    sp.add_argument("--dedicated", action="store_true",
+                    help="전용 대화로 진행 — 한 대화가 이 작업만 맡고 다른 대화 · 실행기는 받지 않음 (오래 걸리는 작업). "
+                         "--queued 가 아니면 이 대화가 맡는다")
     sp.add_argument("--review-by", metavar="AI", help="개발이 끝나면 이 AI 에게 리뷰받기 (예: Codex) — 커밋 승인 요청 전에 "
                                                       "devtrack review-request 로 리뷰를 통과해야 함")
     sp.add_argument("--review-rounds", type=int, help="리뷰 최대 횟수 (기본 {})".format(REVIEW_ROUNDS_DEFAULT))
@@ -2760,11 +3008,33 @@ def build_parser():
     sp = add("start", cmd_start, "대기 중인 작업을 진행 중으로 전환 (다른 AI 에게 배정된 작업은 --take 로만)")
     sp.add_argument("task")
     sp.add_argument("step", nargs="?", help="시작하며 기록할 현재 단계")
-    sp.add_argument("--take", action="store_true", help="다른 AI 에게 배정된 작업이라도 내가 맡기 (담당 AI 변경)")
+    sp.add_argument("--take", action="store_true",
+                    help="다른 AI · 다른 전용 대화가 맡은 작업이라도 내가(이 대화가) 맡기 (사용자가 그렇게 하라고 한 경우만)")
+    sp.add_argument("--dedicated", action="store_true",
+                    help="이 대화를 이 작업 전용으로 — 이 대화는 이 작업만 받고, 다른 대화 · 실행기는 이 작업을 받지 않음. "
+                         "사용자가 \"T-… 전용으로 진행해줘\" 라고 하거나 전용 대화로 정한 작업을 시작할 때")
     sp.add_argument("--any-model", action="store_true",
                     help="작업에 지정된 모델 · 강도와 이 세션이 달라도 시작 (사용자가 그렇게 하라고 한 경우만)")
     sp.add_argument("--same-session", action="store_true",
                     help="이 대화가 개발한 작업의 리뷰라도 이 대화에서 시작 (사용자가 그렇게 하라고 한 경우만)")
+
+    sp = add("dedicate", cmd_dedicate, "전용 대화 — 오래 걸리는 작업을 한 대화에 묶어 다른 작업과 섞이지 않게 (인자 없으면 보기)",
+             epilog="예: devtrack dedicate   ·   devtrack dedicate T-0090 (이 대화가 맡음)   ·   "
+                    "devtrack dedicate T-0090 --off   ·   devtrack dedicate T-0090 --by-user (사용자가 전용으로 정함)")
+    sp.add_argument("task", nargs="?")
+    sp.add_argument("--take", action="store_true", help="다른 대화가 맡고 있어도 이 대화로 옮기기 (사용자가 그렇게 하라고 한 경우만)")
+    sp.add_argument("--off", action="store_true", help="전용 해제 — 담당 AI 의 어느 대화 · 실행기든 받음")
+    sp.add_argument("--by-user", action="store_true",
+                    help="사용자가 전용 대화로 하기로 정함 (대화는 정하지 않음 — 맡을 대화가 start --dedicated 로 시작). "
+                         "--off 와 함께 쓰면 사용자가 푼 것으로 기록")
+
+    sp = add("assign", cmd_assign, "담당 AI · 전용 대화 정하기 (예: devtrack assign T-0090 Claude-long --dedicated --by-user)")
+    sp.add_argument("task")
+    sp.add_argument("agent", nargs="?", help="담당 AI 이름 (예: Claude · Codex · Claude-long, '누구나' = 먼저 시작한 AI)")
+    g = sp.add_mutually_exclusive_group()
+    g.add_argument("--dedicated", action="store_true", help="전용 대화로 진행")
+    g.add_argument("--shared", action="store_true", help="전용 대화 해제")
+    sp.add_argument("--by-user", action="store_true", help="사용자가 정한 것으로 기록 (웹에서 보낸 지정을 대신 기록할 때)")
 
     sp = add("model", cmd_model, "작업을 처리할 AI 모델 · 추론 강도 보기 / 정하기 (예: devtrack model T-0003 opus-5.5 --effort xhigh), "
                                  "고를 수 있는 모델은 --list")
@@ -3050,6 +3320,9 @@ def build_parser():
     sp.add_argument("--cwd", metavar="DIR", help="저장소 경로가 없는 작업을 실행할 폴더 (기본: 현재 폴더)")
     sp.add_argument("--no-network", action="store_true",
                     help="--codex: 실행하는 명령의 인터넷 사용을 막음 (기본은 gh · git push 를 위해 허용)")
+    sp.add_argument("--task", metavar="T-ID",
+                    help="이 작업 하나만 맡는 전용 실행기 (오래 걸리는 작업) — 작업을 전용으로 정해 다른 대화 · 실행기가 받지 않게 하고, "
+                         "담당 AI 이름은 작업의 것을 씀. 기본 실행기와 함께 켤 수 있음")
     sp.add_argument("--once", action="store_true", help="들어온 입력을 한 번 처리하고 끝내기")
     sp.add_argument("--timeout", type=int, default=0, help="새 입력을 기다리는 최대 초 (0 = 무제한, 시간 초과 시 exit 3)")
     sp.add_argument("--interval", type=int, default=3, help="확인 간격 초")

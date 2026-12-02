@@ -140,7 +140,8 @@ To use it from anywhere, link it into your PATH: `ln -s "$PWD/bin/devtrack" ~/bi
 - **Dashboard** — counts of in progress / awaiting approval / open issues / done, the items that need attention, cards for tasks in progress, recent activity
 - **Task details** — instruction, current step and progress, plan checklist, progress log timeline, issues, artifacts, approval requests.
   At the top right: **Mark as done** (moves an unfinished task to done, with an optional note) · **Cancel task** (a cancelled task can be restarted with **Resume task**) · **Delete**.
-  Next to the assigned AI, the model and effort set for the task (click to change).
+  The assigned AI and the model and effort set for the task (click either to change). The assigned AI can be a name you type (e.g. `Claude-long`),
+  and a long task can be put in a **dedicated conversation** — one conversation works on it alone while other conversations keep the other tasks.
   A task set to get a review has an **AI review** / **AI journal review** box: each round's verdict, open findings, the reviewed changes (and for papers the response and the review & response record).
   For a task not started yet, it shows whether the assigned AI is waiting for web instructions right now (wait mode · `devtrack watch`) and, if not, how to wake it (local server mode)
 - **Approvals** — open the commit diff or the report, then **Approve / Request changes / Reject** with a comment
@@ -212,6 +213,8 @@ devtrack inbox                              # new instructions · messages · de
 | `step` / `status` / `log` | Current step / change status · progress / add a log entry |
 | `plan` / `check` | Set the plan / mark a step done |
 | `link` | Link tasks (e.g. data analysis → paper). `new --related T-ID` links them when the task is created |
+| `assign` | Change the assigned AI (any name, e.g. `Claude-long`) or make a task dedicated: `devtrack assign T-0090 Claude-long --dedicated --by-user` (also from the assigned AI on the task page) |
+| `dedicate` | Dedicated conversation: `start T-0090 --dedicated` or `dedicate T-0090` binds this conversation to a long task — its inbox shows only that task, other conversations and the default runner leave it alone (`--take` moves it here, `--off` releases it, no argument lists them). `watch --task T-0090` is a runner for that one task |
 | `model` | Show or set the AI model and effort for a task (`devtrack model T-0006 opus-5.5 --effort xhigh`, `--clear`, `--list` for the models and levels). `new --model --effort` sets it when the task is created |
 | `review-request` · `review-done` | AI-to-AI review loop: `review-request T-ID --reviewer Codex` sends the changed code (build outputs left out) for review, and the reviewer answers with `review-done T-ID --verdict approve\|changes`. For papers, `--doc` · `--venue` · `--response` and verdicts `accept\|minor\|major\|reject`. `new --review-by` sets it up front, `request --commit --skip-review` only when the user says so |
 | `send` | Message a task another AI has (`[AI 메시지]` in its inbox) |

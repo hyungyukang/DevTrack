@@ -335,8 +335,8 @@ async function refreshListeners() {
 
 const sameAgent = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 
-/** 이 작업의 담당 AI 로 지금 기다리는 AI (모델은 따지지 않음) */
-const agentListeners = (t) => state.listeners.filter((l) => (!l.task || l.task === t.id)
+/** 이 작업의 담당 AI 로 지금 기다리는 AI (모델은 따지지 않음). 전용 대화로 정한 작업은 그 작업만 기다리는 대화 · 실행기만 */
+const agentListeners = (t) => state.listeners.filter((l) => (dedicatedInfo(t) ? l.task === t.id : (!l.task || l.task === t.id))
   && (isUnassigned(t.agent) || !l.agent || sameAgent(l.agent, t.agent)));
 
 /** 이 작업을 가져갈 수 있는, 지금 기다리는 AI 목록 (null = 알 수 없음). 작업에 모델 · 강도가 지정되어 있으면
@@ -380,6 +380,7 @@ function wakeHow(t) {
 
 /** 대기(queued) 작업 화면: 이 작업을 가져갈 AI 가 지금 기다리고 있는지 */
 function waitingBox(t) {
+  if (dedicatedInfo(t)) return dedicatedWaitBox(t);
   const ls = listenersFor(t);
   if (!ls) return '';
   const who = aiName(t);
@@ -425,6 +426,37 @@ function waitingBox(t) {
     <b>${L('지금 웹 지시를 기다리는 {who}가 없습니다', { who })}</b>
     <p>${L('이 작업은 {who}가 받은 편지함을 확인해야 시작됩니다. 대화 중인 AI 는 작업 단계 사이에만 확인하므로, 지금 다른 일을 하고 있지 않다면 직접 깨워 주세요.', { who })}</p>
     ${wakeHow(t)}</div></div>`;
+}
+
+/** 전용 대화로 정한 대기 작업: 다른 대화 · 기본 실행기는 받지 않으므로, 이 작업 전용으로 기다리는 AI 가 있는지와 여는 방법 */
+function dedicatedWaitBox(t) {
+  const d = dedicatedInfo(t);
+  const how = dedicatedHow(t);
+  const ls = state.listeners ? agentListeners(t) : null;
+  const running = ls?.some((l) => l.state === 'running' && l.running === t.id);
+  const fresh = ls?.filter((l) => !(l.seen_tasks || []).includes(seenKey(t))) || [];
+  if (running || fresh.length) {
+    return html`<div class="alert alert-ok">${icon('lock')}<div class="alert-body">
+      <b>${running ? L('전용 실행기가 지금 이 작업을 처리하고 있습니다') : L('이 작업 전용으로 기다리는 AI 가 있습니다')}</b>
+      <p>${listenersText(running ? ls : fresh)} — ${running ? L('곧 진행 기록이 나타납니다.') : L('몇 초 안에 이 작업을 시작합니다.')}</p></div></div>`;
+  }
+  if (ls?.length) { // 이미 본 지시로는 다시 깨어나지 않는다
+    const ask = L('{id} 진행해줘', { id: t.id });
+    return html`<div class="alert alert-amber">${icon('alert')}<div class="alert-body">
+      <b>${L('{who}가 기다리고 있지만, 이 작업은 이미 확인하고 시작하지 않았습니다', { who: aiName(t) })}</b>
+      <p>${listenersText(ls)} — ${L('같은 지시로는 다시 깨어나지 않습니다.')}</p>
+      <ul class="how"><li>${L('채팅에서 직접 요청하세요')} — <b>"${ask}"</b> ${copyBtn(ask)}</li></ul></div></div>`;
+  }
+  const items = [];
+  if (d.bound) items.push(html`<li>${L('그 대화에서 요청하세요')} — <b>"${L('{id} 진행해줘', { id: t.id })}"</b> ${copyBtn(L('{id} 진행해줘', { id: t.id }))}</li>`);
+  if (!how.codex) {
+    items.push(html`<li>${d.bound ? L('그 대화가 닫혔다면 새 대화를 열어 보내세요 (그 대화로 옮김)') : L('새 대화를 열어 보내세요')} — <b>"${how.ask}"</b> ${copyBtn(how.ask)}${how.plain ? '' : html`<br><span class="muted">${LH('담당이 <b>{ai}</b> 이므로 그 이름으로 켠 대화여야 합니다 — 터미널에서', { ai: t.agent })} <code>${how.term}</code> ${copyBtn(how.term)}</span>`}</li>`);
+  }
+  if (!d.bound) items.push(html`<li>${L('사람 없이 돌리려면 터미널에서 전용 실행기를 켜 두세요')} — <code>${how.watchCmd}</code> ${copyBtn(how.watchCmd)}</li>`);
+  return html`<div class="alert alert-amber">${icon('lock')}<div class="alert-body">
+    <b>${d.bound ? L('이 작업을 맡은 전용 대화({ai})가 지금 웹 지시를 기다리고 있지 않습니다', { ai: d.ai }) : L('전용 대화로 진행하는 작업입니다 — 맡을 대화를 열어 주세요')}</b>
+    <p>${L('대기 모드로 기다리는 다른 대화와 기본 실행기는 이 작업을 받지 않습니다 (다른 작업과 섞이지 않게).')}</p>
+    <ul class="how">${items}</ul></div></div>`;
 }
 
 /** 새 작업 지시 화면: 지금 기다리는 AI 요약 */
@@ -685,7 +717,7 @@ function taskCard(t, { thumbs = false, links = false, repo = false } = {}) {
     ${figs.length ? html`<div class="tc-thumbs">${figs.map((a) => html`<img src="${artifactUrl(a.task_id, a)}" alt="" loading="lazy" title="${a.title}">`)}</div>` : ''}
     <div class="tc-prog">${progressBar(t)}<span class="pct">${t.progress || 0}%</span></div>
     <div class="tc-meta">
-      <span>${agentLabel(t)}</span><span>${ago(t.updated_at)}</span>
+      <span>${agentLabel(t)}${dedicatedInfo(t) ? html` <span class="tc-ded" title="${dedicatedInfo(t).title}">${icon('lock')}${L('전용')}</span>` : ''}</span><span>${ago(t.updated_at)}</span>
       ${t.pending_approvals ? html`<span class="flag amber">${icon('bell')}${L('승인§개수')} ${t.pending_approvals}</span>` : ''}
       ${t.open_issues ? html`<span class="flag ${t.max_severity >= 2 ? 'red' : 'orange'}">${icon('alert')}${L('문제')} ${t.open_issues}</span>` : ''}
     </div>
@@ -1141,7 +1173,9 @@ function viewDashboard() {
     ...tasks.filter((t) => t.status === 'queued').map((t) => {
       const ls = listenersFor(t);
       const fresh = ls && ls.filter((l) => !(l.seen_tasks || []).includes(seenKey(t)));
-      const wait = !ls ? '' : fresh.length ? ` · ${L('{ai} 대기 중', { ai: aiName(t) })}` : ` · ${L('기다리는 {ai} 없음', { ai: aiName(t) })}`;
+      const wait = !ls ? '' : fresh.length ? ` · ${L('{ai} 대기 중', { ai: aiName(t) })}`
+        : dedicatedInfo(t) && !ls.length ? ` · ${dedicatedInfo(t).bound ? L('전용 대화가 기다리지 않음') : L('맡을 전용 대화 없음')}`
+          : ` · ${L('기다리는 {ai} 없음', { ai: aiName(t) })}`;
       return html`<a class="attn-item" href="#/task/${t.id}">
       <span class="ic tone-${ls && !fresh.length ? 'amber' : 'gray'}">${icon('inbox')}</span>
       <div class="body"><div class="title">${t.title}</div><div class="meta">${L('에이전트가 아직 시작하지 않은 지시')} · ${t.id} · ${ago(t.created_at)}${wait}</div></div>
@@ -1382,6 +1416,14 @@ function nowCard(t) {
   </section>`;
 }
 
+/** 작업 머리말의 담당 AI 표시 (전용 대화면 함께) — 끝나지 않은 작업은 눌러서 담당 AI · 전용 대화를 바꾼다 */
+function agentChip(t) {
+  const d = dedicatedInfo(t);
+  const inner = html`${icon('cpu')} ${agentLabel(t)}${d ? html`<span class="th-dedicated ${d.bound ? 'bound' : ''}" title="${d.title}">${icon('lock')} ${d.label}</span>` : ''}`;
+  if (!ACTIVE.includes(t.status)) return html`<span title="${L('담당 AI')}">${inner}</span>`;
+  return html`<button type="button" class="th-model set" data-action="task-agent" data-task="${t.id}" title="${L('담당 AI · 전용 대화')}">${inner}<span class="th-model-edit">${L('변경§버튼')}</span></button>`;
+}
+
 /** 작업 머리말의 모델 표시 — 진행 중인 작업은 눌러서 바꾼다 */
 function modelChip(t) {
   const spec = specLabel(t.model, t.effort);
@@ -1421,7 +1463,7 @@ async function viewTask({ rest }) {
       <div class="th-badges">${typeBadge(t.type)}${statusBadge(t.status)}${runsBadge(t)}${t.priority === 'high' ? html`<span class="badge tone-red">${L('우선순위 높음')}</span>` : ''}${(t.tags || []).map((g) => html`<span class="badge">#${g}</span>`)}</div>
       <h1><span class="th-id">${t.id}</span>${t.title}</h1>
       <div class="th-meta">
-        <span title="${L('담당 AI')}">${icon('cpu')} ${agentLabel(t)}</span>
+        ${agentChip(t)}
         ${modelChip(t)}
         ${repo ? html`<span>${icon('folder')} ${repo.href ? html`<a href="${repo.href}" target="_blank" rel="noopener">${repo.text}</a>` : repo.text}</span>` : ''}
         ${t.repo?.branch ? html`<span>${icon('branch')} ${t.repo.branch}</span>` : ''}
@@ -2668,9 +2710,10 @@ function viewNewTask({ q = {} } = {}) {
       <label class="field"><span>${L('작업 제목')} *</span><input type="text" name="title" required maxlength="200" value="${q.title || ''}" placeholder="${L('예: 논문 4장 실험 결과 그림 정리 및 LaTeX 표 작성')}"></label>
       <div class="field-row">
         <label class="field"><span>${L('작업 유형')}</span><select name="type">${Object.entries(TYPES).map(([k, v]) => html`<option value="${k}" ${k === type ? raw('selected') : ''}>${v.label}</option>`)}</select><small data-type-skill ${TYPE_SKILL[type] ? '' : raw('hidden')}>${typeSkillNote(type)}</small></label>
-        <label class="field"><span>${L('담당 AI')}</span><select name="agent">${agentOptions()}</select><small>${L('이 AI 만 이 작업을 가져갑니다')}</small></label>
+        ${agentField(LS.get('newAgent', 'Claude'))}
         <label class="field"><span>${L('우선순위')}</span><select name="priority"><option value="normal">${L('보통')}</option><option value="high">${L('높음')}</option><option value="low">${L('낮음')}</option></select></label>
       </div>
+      ${dedicatedField(false)}
       ${listenersSummary()}
       ${modelFields(LS.get('newAgent', 'Claude'))}
       <div class="field-row" data-type-only="docreview" ${type === 'docreview' ? '' : raw('hidden')}>
@@ -2729,7 +2772,7 @@ function reviewFields(type) {
 function syncReviewSame(form) {
   const note = form.querySelector('[data-review-same]');
   if (!note) return;
-  const a = form.elements.agent.value;
+  const a = agentValue(form);
   note.hidden = !(form.elements.review_by.value && !isUnassigned(a) && a.toLowerCase() === form.elements.review_by.value.toLowerCase());
 }
 
@@ -2742,9 +2785,70 @@ function syncReviewFields(form) {
   if (reviewer) syncModelFields(wrap.querySelector('[data-model-fields]'), reviewer);
 }
 
-function agentOptions() {
-  const last = LS.get('newAgent', 'Claude');
-  return AGENTS.map(([v, label]) => html`<option value="${v}" ${v === last ? raw('selected') : ''}>${L(label)}</option>`);
+const CUSTOM_AGENT = '__custom';
+// 담당 AI 이름 규칙 (store.AGENT_NAME_RE 와 같게): 따옴표 · 셸 기호 · 줄바꿈 없이 40자까지
+const AGENT_NAME_RE = /^[^\s"'`$\\;|&<>(){}[\]*?!#](?:[^"'`$\\;|&<>(){}[\]*?!#\n\r\t]{0,38}[^\s"'`$\\;|&<>(){}[\]*?!#])?$/;
+
+/** 담당 AI 칸: 목록에서 고르거나 직접 입력 (예: 오래 걸리는 작업을 따로 맡길 Claude-long) */
+function agentField(cur, { hint = true } = {}) {
+  const hit = AGENTS.find(([v]) => sameAgent(v, cur));
+  const sel = hit ? hit[0] : isUnassigned(cur) ? '누구나' : CUSTOM_AGENT;
+  return html`<label class="field agent-field"><span>${L('담당 AI')}</span>
+    <select name="agent">${AGENTS.map(([v, label]) => html`<option value="${v}" ${v === sel ? raw('selected') : ''}>${L(label)}</option>`)}<option value="${CUSTOM_AGENT}" ${sel === CUSTOM_AGENT ? raw('selected') : ''}>${L('직접 입력…')}</option></select>
+    <input type="text" name="agent_custom" value="${sel === CUSTOM_AGENT ? cur : ''}" placeholder="${L('예: Claude-long')}" maxlength="40" spellcheck="false" autocomplete="off" aria-label="${L('담당 AI 이름')}" data-agent-custom ${sel === CUSTOM_AGENT ? '' : raw('hidden')}>
+    ${hint ? html`<small>${L('이 AI 만 이 작업을 가져갑니다')}</small>` : ''}</label>`;
+}
+
+/** 담당 AI 칸의 값 (직접 입력이면 그 이름) */
+function agentValue(root) {
+  const v = root.querySelector('[name="agent"]').value;
+  return v === CUSTOM_AGENT ? (root.querySelector('[name="agent_custom"]').value || '').trim() : v;
+}
+
+function setAgentField(root, agent) {
+  const hit = AGENTS.find(([v]) => sameAgent(v, agent));
+  const custom = !hit && !isUnassigned(agent);
+  root.querySelector('[name="agent"]').value = hit ? hit[0] : custom ? CUSTOM_AGENT : '누구나';
+  const input = root.querySelector('[name="agent_custom"]');
+  input.value = custom ? agent : '';
+  input.hidden = !custom;
+}
+
+/** '직접 입력…' 을 고르면 이름 칸을 보여 준다 */
+function syncAgentCustom(select) {
+  const input = select.closest('.agent-field')?.querySelector('[data-agent-custom]');
+  if (!input) return;
+  input.hidden = select.value !== CUSTOM_AGENT;
+  if (!input.hidden) input.focus();
+}
+
+/** 전용 대화 칸 (새 작업 지시 · 담당 AI 바꾸기 창) */
+function dedicatedField(on) {
+  return html`<label class="check-field"><input type="checkbox" name="dedicated" value="1" ${on ? raw('checked') : ''}>
+    <span><b>${L('전용 대화에서 진행')}</b> — ${L('오래 걸리는 작업용: 한 대화가 이 작업만 맡아 다른 작업과 섞이지 않습니다. 다른 작업은 다른 대화 · 실행기가 그대로 처리합니다.')}</span></label>`;
+}
+
+/** 작업의 전용 대화 상태 (없으면 null) — 작업 파일의 dedicated · index 의 요약 둘 다 */
+function dedicatedInfo(t) {
+  const d = t?.dedicated;
+  if (!d || !(d.key || d.wanted) || t.status === 'done') return null;
+  if (d.key) {
+    return { bound: true, label: L('전용 대화'), ai: d.agent || aiName(t), at: d.at,
+      title: L('{ai}의 한 대화가 이 작업만 맡아 진행합니다', { ai: d.agent || aiName(t) }) };
+  }
+  return { bound: false, label: L('전용 대화 대기'), title: L('전용 대화로 진행합니다 — 맡을 대화가 아직 없습니다') };
+}
+
+/** 전용 대화를 여는 말 · 실행기 명령 (담당 AI 에 맞게) */
+function dedicatedHow(t) {
+  const a = String(t.agent ?? '').trim();
+  const ask = L('{id} 전용으로 진행해줘', { id: t.id });
+  const codex = sameAgent(a, 'Codex');
+  const plain = isUnassigned(a) || sameAgent(a, 'Claude');
+  const watchCmd = codex ? `devtrack watch --codex --task ${t.id}` : plain || /^claude/i.test(a) ? `devtrack watch --claude --task ${t.id}`
+    : `devtrack watch --agent ${shellQuote(a)} --task ${t.id} -- ${L('<AI 실행 명령>')}`;
+  const term = `${plain ? '' : `DEVTRACK_AGENT=${shellQuote(a)} `}claude ${shellQuote(ask)}`;
+  return { ask, watchCmd, term, codex, plain };
 }
 
 /** 담당 AI 에 맞는 모델 목록 묶음: Claude 는 Claude 목록, Codex 는 Codex 목록, Gemini 는 직접 입력만, 누구나 · 그 밖에는 둘 다 */
@@ -2937,6 +3041,14 @@ async function submitNewTask(ev) {
     return;
   }
   data.related = relIds;
+  data.agent = agentValue(form);
+  delete data.agent_custom;
+  if (!isUnassigned(data.agent) && !AGENT_NAME_RE.test(data.agent)) {
+    toast({ title: L('담당 AI 이름을 확인해 주세요'), meta: L('따옴표 · 셸 기호 없이 40자까지 (예: Claude-long)'), tone: 'red' });
+    (form.elements.agent.value === CUSTOM_AGENT ? form.elements.agent_custom : form.elements.agent).focus();
+    return;
+  }
+  data.dedicated = !!data.dedicated;
   Object.assign(data, readModelFields(form.querySelector('[data-model-fields]:not([data-prefix])')));
   const rv = REVIEW_TYPES.includes(data.type) && data.review_by ? readModelFields(form.querySelector('[data-model-fields][data-prefix="review_"]')) : null;
   for (const k of ['model_pick', 'model_custom', 'review_model_pick', 'review_model_custom', 'review_effort']) delete data[k];
@@ -2960,7 +3072,7 @@ async function submitNewTask(ev) {
     try {
       const r = await api('api/tasks', data);
       form.reset();
-      form.elements.agent.value = data.agent;
+      setAgentField(form, data.agent);
       form.elements.type.value = data.type;
       syncTypeFields(form);
       syncRelated(form);
@@ -2968,7 +3080,7 @@ async function submitNewTask(ev) {
       form.elements.review_by.value = data.review_by || '';
       syncReviewFields(form);
       syncReviewSame(form);
-      toast({ title: L('작업 지시를 등록했습니다'), meta: `${r.task.id} — ${isUnassigned(data.agent) ? L('먼저 시작한 AI 가 맡습니다') : L('{ai}에게 devtrack inbox 로 전달됩니다', { ai })}`, tone: 'green' });
+      toast({ title: L('작업 지시를 등록했습니다'), meta: `${r.task.id} — ${data.dedicated ? L('전용 대화가 맡습니다 — 작업 화면에서 여는 방법을 보세요') : isUnassigned(data.agent) ? L('먼저 시작한 AI 가 맡습니다') : L('{ai}에게 devtrack inbox 로 전달됩니다', { ai })}`, tone: 'green' });
       await poll({ force: true });
       location.hash = `#/task/${r.task.id}`;
     } catch (e) {
@@ -2985,6 +3097,7 @@ async function submitNewTask(ev) {
     relIds.length ? `--related ${relIds.join(' ')}` : '',
     modelArgs(data),
     reviewArgs(data),
+    data.dedicated ? '--queued --dedicated' : '',
     data.instruction ? `-i ${shellQuote(data.instruction)}` : '',
   ].filter(Boolean).join(' ');
   const msg = [
@@ -2997,6 +3110,7 @@ async function submitNewTask(ev) {
     rels.length ? `관련 작업: ${rels.map((t) => `${t.id} ${t.title}`).join(', ')} (devtrack new 에 --related ${relIds.join(' ')})` : null,
     data.model || data.effort ? `모델: ${specLabel(data.model, data.effort)} (devtrack new 에 ${modelArgs(data)})` : null,
     data.review_by ? reviewMsgLine(data) : null,
+    data.dedicated ? '전용 대화: 켬 (devtrack new 에 --dedicated) — 이 지시를 받은 대화가 이 작업 전용이 되어 이 작업만 합니다' : null,
     '',
     data.instruction ? `지시 내용:\n${data.instruction}` : '',
     '',
@@ -3005,7 +3119,7 @@ async function submitNewTask(ev) {
   ].filter((x) => x !== null).filter((x, i, arr) => x !== '' || (arr[i - 1] !== '' && i > 0)).join('\n');
   openModal({
     title: L('{ai}에게 보낼 작업 지시', { ai }),
-    body: html`<p>${L('정적 모드에서는 웹에서 직접 저장할 수 없습니다. 아래 지시문을 {ai} 세션에 붙여넣으세요.', { ai })}</p>${ghIssueBlock({ title: data.title, body: msg, ai, files: true })}${copyBlock(L('{ai}에게 보낼 메시지', { ai }), msg)}${copyBlock(L('또는 터미널에서 직접 등록'), cmd)}`,
+    body: html`<p>${L('정적 모드에서는 웹에서 직접 저장할 수 없습니다. 아래 지시문을 {ai} 세션에 붙여넣으세요.', { ai })}</p>${data.dedicated ? html`<p class="form-note">${icon('lock')} <span>${L('전용 대화: 지시문을 붙여 넣은 대화가 이 작업 전용이 됩니다 — 새 대화에 붙여 넣으세요.')}</span></p>` : ''}${ghIssueBlock({ title: data.title, body: msg, ai, files: true })}${copyBlock(L('{ai}에게 보낼 메시지', { ai }), msg)}${copyBlock(L('또는 터미널에서 직접 등록'), cmd)}`,
   });
 }
 
@@ -3252,6 +3366,67 @@ async function actResumeTask(btn) {
   }
 }
 
+function openAgentTask(id) {
+  const t = state.tasks.get(id);
+  if (!t) return;
+  const d = dedicatedInfo(t);
+  const how = dedicatedHow(t);
+  openModal({
+    title: `${L('담당 AI · 전용 대화')} — ${t.id}`,
+    body: html`<p>${LH('<b>{task}</b> 을(를) 맡을 AI 와, 한 대화가 이 작업만 하게 할지 정합니다.', { task: `${t.id} · ${t.title}` })}</p>
+      <div id="agent-form">
+        <div class="field-row">${agentField(t.agent || '누구나', { hint: false })}</div>
+        ${dedicatedField(!!d)}
+        ${d?.bound ? html`<p class="form-note">${icon('lock')} <span>${LH('지금: {ai}의 한 대화가 맡고 있습니다 ({when}). 끄면 묶임이 풀려 담당 AI 의 어느 대화 · 실행기든 받습니다.', { ai: d.ai, when: ago(d.at) })}</span></p>` : ''}
+      </div>
+      <ul class="m-list">
+        <li>${LH('전용 대화를 켜면 대기 모드로 기다리는 다른 대화와 기본 실행기는 이 작업을 받지 않습니다. <b>새 대화</b>를 열어 <b>"{ask}"</b> 라고 보내면 그 대화가 이 작업만 맡습니다.', { ask: how.ask })}</li>
+        <li>${LH('사람 없이 돌리려면 터미널에서 <code>{cmd}</code> — 기본 실행기와 함께 켜 둘 수 있습니다.', { cmd: how.watchCmd })}</li>
+        <li>${LH('담당 AI 를 직접 적은 이름(예: <code>Claude-long</code>)으로 바꾸면, 그 이름으로 켠 대화 · 실행기만 받습니다 (<code>DEVTRACK_AGENT=Claude-long claude</code> · <code>devtrack watch --agent Claude-long …</code>).')}</li>
+      </ul>
+      <div class="m-actions"><button class="btn btn-primary" data-action="task-agent-go" data-task="${t.id}">${icon('check')} ${L('저장')}</button>
+        <span class="hint">${state.mode === 'live' ? '' : L('정적 모드: {ai}에게 보낼 메시지가 만들어집니다', { ai: aiName(t) })}</span></div>`,
+  });
+}
+
+async function actAgentTask(btn) {
+  const id = btn.dataset.task;
+  const t = state.tasks.get(id);
+  const box = $('#agent-form');
+  if (!t || !box) return;
+  const agent = agentValue(box) || '';
+  if (!agent || (!isUnassigned(agent) && !AGENT_NAME_RE.test(agent))) {
+    toast({ title: L('담당 AI 이름을 확인해 주세요'), meta: L('따옴표 · 셸 기호 없이 40자까지 (예: Claude-long)'), tone: 'red' });
+    return;
+  }
+  const ded = box.querySelector('[name="dedicated"]').checked;
+  const was = !!dedicatedInfo(t);
+  const agentChanged = !(sameAgent(agent, t.agent) || (isUnassigned(agent) && isUnassigned(t.agent)));
+  if (!agentChanged && ded === was) {
+    closeModal();
+    return;
+  }
+  if (state.mode !== 'live') {
+    const cmd = ['devtrack assign', id, agentChanged ? shellQuote(agent) : '', ded !== was ? (ded ? '--dedicated' : '--shared') : '', '--by-user'].filter(Boolean).join(' ');
+    const what = [agentChanged ? `담당 AI: ${agent}` : null, ded !== was ? `전용 대화: ${ded ? '켬' : '끔'}` : null].filter(Boolean).join(' · ');
+    const msg = `[DevTrack 담당 지정] ${id} "${t.title || ''}" → ${what}\n\n이 지정을 기록해 주세요(${cmd}).${ded && !was ? ' 전용 대화로 정한 작업이므로 이 대화에서는 진행하지 마세요 — 사용자가 새 대화를 열어 맡깁니다.' : ''}`;
+    const ai = aiName(t);
+    openModal({ title: `${L('담당 AI · 전용 대화')} — ${L('{ai}에게 전달', { ai })}`, body: html`<p>${L('정적 모드에서는 웹에서 직접 저장할 수 없습니다. 아래 메시지를 {ai} 세션에 붙여넣으세요.', { ai })}</p>${ghIssueBlock({ title: `${id} 담당`, body: msg, ai })}${copyBlock(L('{ai}에게 보낼 메시지', { ai }), msg)}${copyBlock(L('또는 터미널에서 직접 기록'), cmd)}` });
+    return;
+  }
+  btn.disabled = true;
+  try {
+    await api(`api/tasks/${id}/agent`, { ...(agentChanged ? { agent } : {}), ...(ded !== was ? { dedicated: ded } : {}) });
+    closeModal();
+    state.tasks.delete(id);
+    toast({ title: L('{id} 담당: {ai}', { id, ai: isUnassigned(agent) ? L('담당 미정') : agent }), meta: ded !== was ? (ded ? L('전용 대화로 진행합니다') : L('전용 대화를 해제했습니다')) : '', tone: 'green' });
+    await poll({ force: true });
+  } catch (e) {
+    toast({ title: L('저장하지 못했습니다'), meta: e.message, tone: 'red' });
+    btn.disabled = false;
+  }
+}
+
 function openModelTask(id) {
   const t = state.tasks.get(id);
   if (!t) return;
@@ -3454,6 +3629,8 @@ async function onAction(el, ev) {
     case 'task-cancel-go': return actCancelTask(el);
     case 'task-resume': return openResumeTask(el.dataset.task);
     case 'task-resume-go': return actResumeTask(el);
+    case 'task-agent': return openAgentTask(el.dataset.task);
+    case 'task-agent-go': return actAgentTask(el);
     case 'task-model': return openModelTask(el.dataset.task);
     case 'task-model-go': return actModelTask(el);
     case 'task-delete': return openDeleteTask(el.dataset.task);
@@ -3566,7 +3743,8 @@ function bindEvents() {
     if (el?.dataset.change === 'type-filter') location.hash = tasksHref({ ...parseRoute().q, type: el.value });
     if (ev.target.matches('#new-task-form select[name="type"]')) syncTypeFields(ev.target.form);
     if (ev.target.matches('#new-task-form [data-rel-add]')) addRelated(ev.target);
-    if (ev.target.matches('#new-task-form select[name="agent"]')) syncModelFields(ev.target.form.querySelector('[data-model-fields]:not([data-prefix])'), ev.target.value);
+    if (ev.target.matches('.agent-field select[name="agent"]')) syncAgentCustom(ev.target);
+    if (ev.target.matches('#new-task-form select[name="agent"], #new-task-form input[name="agent_custom"]')) syncModelFields(ev.target.form.querySelector('[data-model-fields]:not([data-prefix])'), agentValue(ev.target.form));
     if (ev.target.matches('#new-task-form select[name="review_by"]')) syncReviewFields(ev.target.form);
     if (ev.target.closest('#new-task-form')) syncReviewSame(ev.target.closest('#new-task-form'));
     if (ev.target.matches('[data-model-fields] select[name$="model_pick"]')) onModelPick(ev.target);

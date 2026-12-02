@@ -48,6 +48,14 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
 - `devtrack/cli.py` argparse CLI, `devtrack/server.py` 로컬 서버(정적 + POST API), `devtrack/gitops.py` diff/commit/push, `devtrack/demo.py` 예시 데이터
 - 담당 AI: 작업의 `agent` (`누구나` = 미정). `Store.inbox(agent=, task=)` 는 그 AI 의 입력만, `update_task(claim=)` 는 시작할 때 담당 확인.
   `devtrack watch` (cli.py) 는 Codex 등 대기 모드가 없는 AI 의 실행기 — 입력마다 `codex exec`/명령을 작업별로 실행
+- 전용 대화 (오래 걸리는 작업): 작업의 `dedicated` — `{"wanted"}` (사용자가 정함, 맡은 대화 없음) · `{"key", "agent"}` (그 대화가 맡음,
+  key = 대화 ID 의 해시 `store.session_key` — 웹에 공개되므로 ID 그대로 두지 않음). 완료되면 끝 (`store.dedication`). `Store.set_dedicated` ·
+  `session_dedication`(한 대화 한 작업) · `set_agent`(담당 바꾸기 — 묶임은 풀어 wanted 로). cli: `_inbox_scope` 가 묶인 대화는 그 작업만,
+  `_split_by_session` 이 다른 대화의 전용 작업을 알림까지 뺌(`held_for`, `--task` 면 알림은 보임), `_guard_dedicated` 가 양쪽 기록을 거절,
+  `start --dedicated` · `_bind_key`, `dedicate` · `assign`, `watch --task`(전용 실행기, 기본 watch 는 전용 작업을 건너뜀). `DEVTRACK_TASK` 가
+  그 작업인 실행(watch 가 띄운 AI)은 전용으로 봄. 서버 `api/tasks/<T>/agent`, 웹 `agentChip` · `openAgentTask` · `agentField`(직접 입력) ·
+  `dedicatedWaitBox` · `agentListeners`(전용 작업은 그 작업을 기다리는 쪽만), 우편함 `[DevTrack 담당 지정]` · `전용 대화:` 머리말.
+  담당 AI 이름 규칙은 `store.AGENT_NAME_RE` ↔ app.js `AGENT_NAME_RE` 를 함께 고칠 것
 - 취소한 작업 재개: `Store.resume_task` (`devtrack resume` · 서버 `api/tasks/<T>/resume` · 웹 `openResumeTask` · 우편함 `재개` 댓글 ·
   `[DevTrack 작업 재개]`) — 상태를 '대기'로, `t["resumed"]`, inbox 새 작업 항목의 `resumed` → `[재개]`. 키가 `task:<T>:resumed:<시각>` 이라
   예전에 본 새 작업과 달라 watch · `inbox --wait` 가 깨어난다 (웹 `seenKey` 도 같은 모양). 우편함은 취소로 닫은 대화 이슈(`closed_for`)를 재개하면 다시 연다

@@ -1144,6 +1144,19 @@ table.tex-tabular { border-collapse: collapse; border-top: 1.6px solid #222; bor
 .task-head .th-model:hover { border-color: var(--accent); color: var(--text); }
 .task-head .th-model .icon { width: 13px; height: 13px; color: var(--text-3); }
 .task-head .th-model .th-model-edit { color: var(--accent-text); font-size: 11.5px; font-weight: 600; margin-left: 2px; }
+/* 전용 대화 표시 · 칸 */
+.th-dedicated { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; padding: 0 6px; border-radius: 99px;
+  font-size: 11.5px; font-weight: 600; color: var(--amber); background: var(--amber-soft); }
+.th-dedicated.bound { color: var(--accent-text); background: var(--accent-soft); }
+.th-dedicated .icon, .task-head .th-model .th-dedicated .icon { width: 11px; height: 11px; color: currentColor; }
+.tc-ded { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; font-size: 11px; font-weight: 600; color: var(--accent-text); }
+.tc-ded .icon { width: 11px; height: 11px; }
+.check-field { display: flex; gap: 8px; align-items: flex-start; margin: 2px 0 14px; font-size: 13px; line-height: 1.5;
+  color: var(--text-2); cursor: pointer; }
+.check-field input { margin: 3px 0 0; flex: none; width: 15px; height: 15px; accent-color: var(--accent); }
+.check-field b { color: var(--text); }
+.agent-field input[data-agent-custom] { margin-top: 6px; }
+.agent-field input[hidden] { display: none; }
 
 /* AI 끼리 리뷰 반복 */
 .review-fields { border-top: 1px dashed var(--border); padding-top: 12px; margin: 4px 0 14px; }
