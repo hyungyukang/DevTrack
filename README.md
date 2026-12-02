@@ -139,7 +139,7 @@ To use it from anywhere, link it into your PATH: `ln -s "$PWD/bin/devtrack" ~/bi
 
 - **Dashboard** — counts of in progress / awaiting approval / open issues / done, the items that need attention, cards for tasks in progress, recent activity
 - **Task details** — instruction, current step and progress, plan checklist, progress log timeline, issues, artifacts, approval requests.
-  At the top right: **Mark as done** (moves an unfinished task to done, with an optional note) · **Cancel task** · **Delete**.
+  At the top right: **Mark as done** (moves an unfinished task to done, with an optional note) · **Cancel task** (a cancelled task can be restarted with **Resume task**) · **Delete**.
   Next to the assigned AI, the model and effort set for the task (click to change).
   A task set to get a review has an **AI review** / **AI journal review** box: each round's verdict, open findings, the reviewed changes (and for papers the response and the review & response record).
   For a task not started yet, it shows whether the assigned AI is waiting for web instructions right now (wait mode · `devtrack watch`) and, if not, how to wake it (local server mode)
@@ -208,6 +208,7 @@ devtrack inbox                              # new instructions · messages · de
 |---|---|
 | `new` / `start` / `done` | Create a task / start a queued task / finish it (`--by-user`: record that the user moved an unfinished task to done, the same as **Mark as done** on the web) |
 | `cancel` / `delete` | Cancel a task (records are kept, pending approval requests are withdrawn) / delete a task (cannot be undone; confirm by typing the task ID again — also possible on the web) |
+| `resume` | Restart a cancelled task — it goes back to queued and the assigned AI carries on from the earlier records (also **Resume task** on the web) |
 | `step` / `status` / `log` | Current step / change status · progress / add a log entry |
 | `plan` / `check` | Set the plan / mark a step done |
 | `link` | Link tasks (e.g. data analysis → paper). `new --related T-ID` links them when the task is created |

@@ -33,8 +33,9 @@ AID=$(devtrack request $TID "커밋" --commit -m "메시지")   # 결정 전에 
 devtrack apply $TID $AID                         # 승인되면
 devtrack done $TID -m "요약"
 ```
-- 사용자가 채팅으로 `[DevTrack 결정]` · `[DevTrack 메시지]` · `[DevTrack 새 작업 지시]` · `[DevTrack 작업 완료]` · `[DevTrack 작업 취소]` · `[DevTrack 작업 삭제]` 를 보내면
-  각각 `decide` · `comment` · `new` · `done --by-user` · `cancel` · `delete --yes` 로 먼저 기록한다.
+- 사용자가 채팅으로 `[DevTrack 결정]` · `[DevTrack 메시지]` · `[DevTrack 새 작업 지시]` · `[DevTrack 작업 완료]` · `[DevTrack 작업 취소]` · `[DevTrack 작업 재개]` · `[DevTrack 작업 삭제]` 를 보내면
+  각각 `decide` · `comment` · `new` · `done --by-user` · `cancel` · `resume` · `delete --yes` 로 먼저 기록한다.
+- inbox 의 `[재개]` 는 사용자가 취소했던 작업을 다시 시작한 것: `devtrack start <T>` 후 처음부터 하지 말고 `show <T> --brief` 와 지난 기록을 보고 이어서 한다.
 - "웹 지시 기다려줘": 밀린 inbox 를 처리하고 `devtrack inbox --wait` 를 백그라운드로 실행해 둔다 (한 번에 하나, 끝나면 처리 후 다시).
 - 작업 유형마다 스킬이 있다 (inbox 의 `→ 유형 …: /스킬`): 논문 `/write-paper` · 발표 자료 `/make-slides` · 포스터 `/make-poster` ·
   문서 리뷰 `/review-doc` · 문서 시각화 `/visualize-doc` · 코드 리뷰 `/review-pr`. 지시에 스킬 호출이 있으면 매번 새로 불러 따른다.

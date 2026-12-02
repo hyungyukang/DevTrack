@@ -875,6 +875,22 @@ class Store:
             self._apply_cancel(t, (reason or "").strip(), author)
             return t
 
+    def resume_task(self, tid, note="", author=None):
+        """취소한 작업을 다시 시작한다 → '대기'. 담당 AI 는 inbox 에서 [재개] 로 받아 (watch · inbox --wait 도 깨어남)
+        devtrack start 로 시작하고 지난 기록 · 인계 메모에 이어서 한다. 철회된 승인 요청은 그대로 둔다 (필요하면 다시 요청)."""
+        with self.edit(tid) as t:
+            if t["status"] != "cancelled":
+                raise DevTrackError("{} 은(는) 취소된 작업이 아닙니다 (지금: {}) — 재개는 취소한 작업만 합니다".format(
+                    t["id"], STATUSES.get(t["status"], t["status"])))
+            note = (note or "").strip()
+            c = t.pop("cancelled", None) or {}
+            t["status"] = "queued"
+            t["current_step"] = ""
+            t["resumed"] = {"at": now(), "by": author, "note": note, "cancelled": c}
+            self._log(t, "작업 재개" + (": " + note if note else ""), kind="status", author=author,
+                      meta={"from": "cancelled", "to": "queued"})
+            return t
+
     def complete_task(self, tid, note="", author=None, by_user=False):
         """끝나지 않은 작업이라도 사용자가 완료로 처리한다. 결정을 기다리던 승인 요청은 철회하고, 사용자가 웹에서
         처리하면 담당 AI 에게 멈추라고 알린다 (받은 편지함 · 훅 · watch — 취소와 같은 방식). 아직 '대기' 였어도 알린다:
@@ -2515,10 +2531,13 @@ class Store:
             if t["status"] == "done" and d.get("agent_ack") is False:
                 items.append(dict(base, type="completed", reason=d.get("note", ""), ts=d.get("at")))
             if t["status"] == "queued":
+                rs = t.get("resumed") or {}
                 items.append(dict(base, type="new_task", instruction=t.get("instruction", ""), task_type=t["type"],
-                                  repo=t.get("repo") or {}, ts=t["created_at"], related=t.get("related") or [],
-                                  review=_loop_summary(t.get("review_loop")),
-                                  attachments=self._sent_list(t, t.get("sent_files"))))
+                                  repo=t.get("repo") or {}, ts=rs.get("at") or t["created_at"],
+                                  related=t.get("related") or [], review=_loop_summary(t.get("review_loop")),
+                                  attachments=self._sent_list(t, t.get("sent_files")),
+                                  resumed={"at": rs.get("at"), "by": rs.get("by"), "note": rs.get("note") or ""}
+                                  if rs else None))
             for e in t.get("log", []):
                 if e.get("author") == USER and e.get("kind") == "user" and e.get("ack") is False:
                     items.append(dict(base, type="comment", id=e["id"], message=e["message"], ts=e["ts"],
@@ -2584,8 +2603,9 @@ class Store:
     # ------------------------------------------------------------------ 받은 편지함 대기 (inbox --wait)
     @staticmethod
     def inbox_key(it):
-        if it["type"] == "new_task":
-            return "task:" + it["task_id"]
+        if it["type"] == "new_task":  # 재개한 작업은 새 입력 (예전에 본 새 작업과 다른 키 — 기다리던 AI 가 깨어나게)
+            rs = it.get("resumed") or {}
+            return "task:" + it["task_id"] + (":resumed:" + str(rs.get("at")) if rs else "")
         if it["type"] == "comment":
             return "comment:{}:{}".format(it["task_id"], it["id"])
         if it["type"] == "agent_message":
@@ -2771,7 +2791,8 @@ class Store:
                 continue
             item = {k: data.get(k) for k in ("kind", "agent", "task", "state", "running", "model", "effort",
                                               "started_at", "updated_at")}
-            # 이미 본 새 작업 지시: 이 프로세스는 이 지시로는 다시 깨어나지 않는다 (예: 실행했지만 시작하지 못한 작업)
+            # 이미 본 새 작업 지시: 이 프로세스는 이 지시로는 다시 깨어나지 않는다 (예: 실행했지만 시작하지 못한 작업).
+            # 재개한 작업은 'T-0001:resumed:<시각>' — 웹 seenKey 와 같은 모양
             seen = self.inbox_seen(data["seen"]) if data.get("seen") else set()
             item["seen_tasks"] = sorted(k.split(":", 1)[1] for k in seen if k.startswith("task:"))
             out.append(item)
@@ -2810,6 +2831,7 @@ class Store:
                 "review_loop": _loop_summary(t.get("review_loop")), "review_of": (t.get("review_of") or {}).get("task"),
                 "created_at": t["created_at"], "updated_at": t["updated_at"],
                 "completed_at": t.get("completed_at"),
+                "resumed_at": (t.get("resumed") or {}).get("at") if t["status"] == "queued" else None,
                 "plan_total": len(plan), "plan_done": sum(1 for p in plan if p.get("done")),
                 "open_issues": len(open_issues),
                 "max_severity": max((SEVERITIES.index(i["severity"]) for i in open_issues), default=-1),

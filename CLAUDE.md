@@ -48,6 +48,9 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
 - `devtrack/cli.py` argparse CLI, `devtrack/server.py` 로컬 서버(정적 + POST API), `devtrack/gitops.py` diff/commit/push, `devtrack/demo.py` 예시 데이터
 - 담당 AI: 작업의 `agent` (`누구나` = 미정). `Store.inbox(agent=, task=)` 는 그 AI 의 입력만, `update_task(claim=)` 는 시작할 때 담당 확인.
   `devtrack watch` (cli.py) 는 Codex 등 대기 모드가 없는 AI 의 실행기 — 입력마다 `codex exec`/명령을 작업별로 실행
+- 취소한 작업 재개: `Store.resume_task` (`devtrack resume` · 서버 `api/tasks/<T>/resume` · 웹 `openResumeTask` · 우편함 `재개` 댓글 ·
+  `[DevTrack 작업 재개]`) — 상태를 '대기'로, `t["resumed"]`, inbox 새 작업 항목의 `resumed` → `[재개]`. 키가 `task:<T>:resumed:<시각>` 이라
+  예전에 본 새 작업과 달라 watch · `inbox --wait` 가 깨어난다 (웹 `seenKey` 도 같은 모양). 우편함은 취소로 닫은 대화 이슈(`closed_for`)를 재개하면 다시 연다
 - 취소 · 완료 처리 전달: 작업 기록 명령(`TASK_WORK_CMDS`)이 `.agent/sessions/<세션>.json` 에 세션 ↔ 작업을 적고 (`CLAUDE_CODE_SESSION_ID` ·
   `CODEX_THREAD_ID`), `devtrack hook`(PreToolUse)이 그 세션 작업의 미확인 취소 · 삭제 · 사용자 완료 처리(`Store.stop_notice`)를 보면 도구 실행을 막는다.
   훅은 어떤 오류에도 통과(fail-open)해야 한다 — 종료 코드 2 는 AI 의 모든 도구 실행을 막으므로 훅에는 항상 0 으로 끝나는

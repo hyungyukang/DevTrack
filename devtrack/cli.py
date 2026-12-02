@@ -1008,7 +1008,13 @@ def _format_inbox(items):
                 rspec = models.spec_label(rv.get("model"), rv.get("effort"))
                 who += " · 끝나면 {}{} {} (최대 {}번)".format(rv["reviewer"], " " + rspec if rspec else "",
                                                         "심사" if doc else "리뷰", rv["rounds"])
-            out.append("[새 작업] {} {} ({} · {})".format(it["task_id"], it["title"], it["task_type"], who))
+            rs = it.get("resumed")
+            out.append("[{}] {} {} ({} · {})".format("재개" if rs else "새 작업", it["task_id"], it["title"],
+                                                   it["task_type"], who))
+            if rs:
+                out.append(_indent("↻ 사용자가 취소했던 작업을 다시 시작했습니다{} — 처음부터 하지 말고 지난 기록 · 결과물 · 인계 메모"
+                                   "(devtrack show {} --brief)를 보고 이어서 하세요. 원래 지시:".format(
+                                       " (메모: {})".format(rs["note"]) if rs.get("note") else "", it["task_id"])))
             if it.get("instruction"):
                 out.append(_indent(it["instruction"]))
             out.extend(_sent_lines(it))
@@ -2171,6 +2177,14 @@ def cmd_cancel(store, args):
     _out(args, t, "{} 취소됨{}".format(t["id"], " (승인 요청 {}건 철회)".format(n) if n else ""))
 
 
+def cmd_resume(store, args):
+    t = store.resume_task(args.task, note=args.message or "", author=args.author)
+    _out(args, t, "{} 재개 — 대기 상태로 돌아갔습니다".format(t["id"]))
+    if not args.json:
+        _info("→ 담당 AI({}) 가 inbox 에서 [재개] 로 받습니다. 이 대화에서 이어서 하려면: devtrack start {}".format(
+            t.get("agent") or "누구나", t["id"]))
+
+
 def cmd_delete(store, args):
     t = store.load(args.task)
     if not args.yes:
@@ -3046,6 +3060,10 @@ def build_parser():
     sp = add("cancel", cmd_cancel, "작업 취소 (기록은 남김, 대기 중인 승인 요청은 철회)")
     sp.add_argument("task")
     sp.add_argument("-m", "--message", help="취소 사유")
+
+    sp = add("resume", cmd_resume, "취소한 작업 재개 — '대기' 로 돌아가 담당 AI 가 [재개] 로 받아 지난 기록에 이어서 함")
+    sp.add_argument("task")
+    sp.add_argument("-m", "--message", help="재개 메모 (예: 범위를 줄여서 다시)")
 
     sp = add("delete", cmd_delete, "작업 삭제 — 기록과 결과물 파일을 완전히 지움 (되돌릴 수 없음, 작업 ID 를 다시 입력해 확인)")
     sp.add_argument("task")

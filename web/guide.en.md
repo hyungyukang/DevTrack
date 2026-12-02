@@ -119,9 +119,9 @@ Claude Code follows what is written in `~/.claude/CLAUDE.md` in every conversati
 - Write code review reports so that non-developers can follow them: a one-line conclusion, an "at a glance" part for non-developers, a plain-language explanation per item, and a glossary.
 - To apply a DevTrack task's result to a repository, do not run git commit/push yourself: request approval with `devtrack request <TID> "..." --commit -m "..."`,
   and once approved, apply it with `devtrack apply <TID> <AID>`. If the user directly asks for a commit or push in the chat, do as asked.
-- When the user sends a `[DevTrack 결정]` / `[DevTrack 메시지]` / `[DevTrack 새 작업 지시]` / `[DevTrack 작업 완료]` / `[DevTrack 작업 취소]` / `[DevTrack 작업 삭제]`
+- When the user sends a `[DevTrack 결정]` / `[DevTrack 메시지]` / `[DevTrack 새 작업 지시]` / `[DevTrack 작업 완료]` / `[DevTrack 작업 취소]` / `[DevTrack 작업 재개]` / `[DevTrack 작업 삭제]`
   message, first record it with `devtrack decide` / `devtrack comment` / `devtrack new` / `devtrack done --by-user` / `devtrack cancel` /
-  `devtrack delete --yes` respectively, then continue.
+  `devtrack resume` / `devtrack delete --yes` respectively, then continue.
 - If the inbox shows `[완료 처리]` · `[취소]` · `[삭제]`, or a tool call is blocked with a `⛔ DevTrack` message, stop that task immediately, record only the acknowledgement as instructed
   (`devtrack inbox --task <TID> --ack`), and record nothing more for it. Delete a task only when the user asked for it and confirmed.
 ```
@@ -449,7 +449,7 @@ Use the buttons at the top right of the task detail page.
 | Button | Result | Undo |
 |---|---|---|
 | **Mark as done** | Sets the status to 'Done' (100 %) even if the work is unfinished. Use it when you finished the rest yourself or no more work is needed. Records and artifacts stay, and approval requests still waiting for a decision are withdrawn (a commit request is not committed). You can leave a note | Records are kept |
-| **Cancel task** | Sets the status to 'Cancelled' and removes it from the in-progress list. Records and artifacts stay, and approval requests still waiting for a decision are withdrawn | Records are kept |
+| **Cancel task** | Sets the status to 'Cancelled' and removes it from the in-progress list. Records and artifacts stay, and approval requests still waiting for a decision are withdrawn | **Resume task** |
 | **Delete** | Erases **everything** — records, artifact files and approval requests. Links from other tasks are removed too | Not possible |
 
 - Clicking Delete opens a **confirmation dialog**; the **Delete permanently** button works only after you type the task ID (e.g. `T-0003`) exactly.
@@ -459,8 +459,12 @@ Use the buttons at the top right of the task detail page.
     Without the hook, it stops when the current step ends and it checks the inbox.
   - While the AI is writing a long answer without running commands, it cannot be interrupted. If it is urgent, click the stop button in the conversation window.
 - Normally use **Cancel**, and **Delete** only tasks created by mistake or for testing. Deleted task numbers are never reused.
-- In static mode, all three buttons create a message to send to Claude instead.
-- In a terminal: `devtrack done T-0003 --by-user -m "note"`, `devtrack cancel T-0003 -m "reason"`, `devtrack delete T-0003` (confirm by typing the task ID again).
+- **Restarting a cancelled task:** press **Resume task** at the top right of the cancelled task (with an optional note). The task goes back to 'Queued' and
+  reaches the assigned AI as `[재개]`; the AI does not start over but carries on from the earlier records, outputs and handoff note (right away with `devtrack watch` or wait mode).
+  Approval requests withdrawn by the cancellation are raised again by the AI if still needed. A plain message to a cancelled task does not restart it, so use this button.
+- In static mode, all four buttons create a message to send to Claude instead.
+- In a terminal: `devtrack done T-0003 --by-user -m "note"`, `devtrack cancel T-0003 -m "reason"`, `devtrack resume T-0003 -m "note"`,
+  `devtrack delete T-0003` (confirm by typing the task ID again).
 
 ## 9. Use by field
 
@@ -896,11 +900,13 @@ An issue registered as a new task stays open until the task ends and becomes tha
 | `선택: R1, R3` on the second line | the picked items of an approval request with choices |
 | `완료` / `done` (`: <note>`) | mark as done |
 | `취소` / `cancel` (`: <reason>`) | cancel the task |
+| `재개` / `resume` (`: <note>`) | restart a cancelled task (on an issue closed by the cancellation, the issue reopens too) |
 
 - Comments that were taken get a 👍. If one cannot be handled, the reason is posted as a reply.
 - When the AI posts an **approval request**, a 🔔 comment on this issue says so (with how to answer).
   These replies are posted with your own token, so GitHub treats them as your comments and sends no notification — open the issue or the static web to check.
 - When the task is done, cancelled or deleted, a last reply is posted and the issue is closed. You can also close it yourself on GitHub (no more notices after that).
+  Comment `재개` (or `resume`) on an issue closed by the cancellation to restart the task and reopen the issue (restarting with **Resume task** on the web reopens it too).
 
 **You can also write on GitHub directly** (without the web, e.g. in the GitHub app on your phone)
 
@@ -1021,9 +1027,9 @@ To have another AI take over a task, tell the AI that should take it: "take T-00
 - Write code review reports so that non-developers can follow them: a one-line conclusion, an "at a glance" part for non-developers, a plain-language explanation per item, and a glossary.
 - To apply a DevTrack task's result to a repository, do not run git commit/push yourself: request approval with `devtrack request <TID> "..." --commit -m "..."`,
   and once approved, apply it with `devtrack apply <TID> <AID>`. If the user directly asks for a commit or push in the chat, do as asked.
-- When the user sends a `[DevTrack 결정]` / `[DevTrack 메시지]` / `[DevTrack 새 작업 지시]` / `[DevTrack 작업 완료]` / `[DevTrack 작업 취소]` / `[DevTrack 작업 삭제]`
+- When the user sends a `[DevTrack 결정]` / `[DevTrack 메시지]` / `[DevTrack 새 작업 지시]` / `[DevTrack 작업 완료]` / `[DevTrack 작업 취소]` / `[DevTrack 작업 재개]` / `[DevTrack 작업 삭제]`
   message, first record it with `devtrack decide` / `devtrack comment` / `devtrack new` / `devtrack done --by-user` / `devtrack cancel` /
-  `devtrack delete --yes` respectively, then continue.
+  `devtrack resume` / `devtrack delete --yes` respectively, then continue.
 - If the inbox shows `[완료 처리]` · `[취소]` · `[삭제]`, or a tool call is blocked with a `⛔ DevTrack` message, stop that task immediately, record only the acknowledgement as instructed
   (`devtrack inbox --task <TID> --ack`), and record nothing more for it. Delete a task only when the user asked for it and confirmed.
 ```

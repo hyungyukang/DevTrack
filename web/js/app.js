@@ -341,6 +341,11 @@ const agentListeners = (t) => state.listeners.filter((l) => (!l.task || l.task =
 
 /** 이 작업을 가져갈 수 있는, 지금 기다리는 AI 목록 (null = 알 수 없음). 작업에 모델 · 강도가 지정되어 있으면
  *  다른 모델로 기다리는 대화는 빠진다 (모델을 모르는 대화 · 작업마다 지정 모델로 띄우는 실행기는 포함) */
+/** 기다리는 AI 가 이미 본 새 작업 키 (store.inbox_key 와 같은 모양 — 재개한 작업은 새 입력) */
+function seenKey(t) {
+  const at = t.status === 'queued' ? (t.resumed_at || t.resumed?.at) : null;
+  return at ? `${t.id}:resumed:${at}` : t.id;
+}
 function listenersFor(t) {
   if (!state.listeners) return null;
   return agentListeners(t).filter((l) => specMatches(t, l) !== false);
@@ -385,7 +390,7 @@ function waitingBox(t) {
         <b>${L('{agent} 실행기가 지금 이 작업을 처리하고 있습니다', { agent: mine.agent })}</b><p>${L('곧 진행 기록이 나타납니다.')}</p></div></div>`;
     }
     // 이미 본 지시로는 다시 깨어나지 않는다 (예: 실행기가 실행했지만 시작하지 못한 작업, 확인만 하고 두고 간 작업)
-    const fresh = ls.filter((l) => !(l.seen_tasks || []).includes(t.id));
+    const fresh = ls.filter((l) => !(l.seen_tasks || []).includes(seenKey(t)));
     if (fresh.length) {
       const busy = fresh.every((l) => l.state === 'running');
       return html`<div class="alert alert-ok">${icon('check-circle')}<div class="alert-body">
@@ -1135,7 +1140,7 @@ function viewDashboard() {
       <span class="go">${icon('chev')}</span></a>`),
     ...tasks.filter((t) => t.status === 'queued').map((t) => {
       const ls = listenersFor(t);
-      const fresh = ls && ls.filter((l) => !(l.seen_tasks || []).includes(t.id));
+      const fresh = ls && ls.filter((l) => !(l.seen_tasks || []).includes(seenKey(t)));
       const wait = !ls ? '' : fresh.length ? ` · ${L('{ai} 대기 중', { ai: aiName(t) })}` : ` · ${L('기다리는 {ai} 없음', { ai: aiName(t) })}`;
       return html`<a class="attn-item" href="#/task/${t.id}">
       <span class="ic tone-${ls && !fresh.length ? 'amber' : 'gray'}">${icon('inbox')}</span>
@@ -1428,9 +1433,11 @@ async function viewTask({ rest }) {
     <div class="th-actions">
       ${ACTIVE.includes(t.status) ? html`<button class="btn btn-sm" data-action="task-complete" data-task="${t.id}" title="${L('끝나지 않았어도 이 작업을 완료로 넘깁니다')}">${icon('check-circle')} ${L('완료로 처리')}</button>
         <button class="btn btn-sm" data-action="task-cancel" data-task="${t.id}">${icon('x-circle')} ${L('작업 취소')}</button>` : ''}
+      ${t.status === 'cancelled' ? html`<button class="btn btn-sm" data-action="task-resume" data-task="${t.id}" title="${L('취소한 작업을 다시 시작합니다 — AI 가 지난 기록에 이어서 합니다')}">${icon('play')} ${L('작업 재개')}</button>` : ''}
       <button class="btn btn-sm btn-ghost btn-danger-ghost" data-action="task-delete" data-task="${t.id}">${icon('trash')} ${L('삭제')}</button>
     </div></div>
     ${t.status === 'done' && t.completed?.by_user ? html`<div class="alert alert-ok">${icon('check-circle')}<div class="alert-body"><b>${L('사용자가 완료로 처리한 작업입니다')}</b> · ${authorName(t.completed.by)} · ${ago(t.completed.at)}${t.completed.was && STATUS[t.completed.was] ? ` · ${L('처리 전 상태')}: ${STATUS[t.completed.was].label}` : ''}${t.completed.note ? html`<p>${L('메모')}: ${t.completed.note}</p>` : ''}</div></div>` : ''}
+    ${t.status === 'queued' && t.resumed ? html`<div class="alert alert-info">${icon('play')}<div class="alert-body"><b>${L('취소했다가 재개한 작업입니다')}</b> · ${authorName(t.resumed.by)} · ${ago(t.resumed.at)}${t.resumed.note ? html`<p>${L('메모')}: ${t.resumed.note}</p>` : ''}<p>${L('담당 AI 가 받으면 지난 기록 · 결과물 · 인계 메모를 보고 이어서 합니다.')}</p></div></div>` : ''}
     ${t.status === 'cancelled' && t.cancelled ? html`<div class="alert alert-gray">${icon('slash')}<div class="alert-body"><b>${L('취소된 작업입니다')}</b> · ${authorName(t.cancelled.by)} · ${ago(t.cancelled.at)}${t.cancelled.reason ? html`<p>${L('사유')}: ${t.cancelled.reason}</p>` : ''}</div></div>` : ''}
     ${pend.length && tab !== 'approvals' ? html`<div class="alert alert-amber">${icon('bell')}<div class="alert-body"><b>${L('승인이 필요한 항목 {n}건', { n: pend.length })}</b><p>${pend.map((a) => a.title).join(' · ')}</p></div><a class="btn btn-sm" href="#/task/${t.id}/approvals">${L('확인하기')}</a></div>` : ''}
     ${t.status === 'queued' ? waitingBox(t) : ''}
@@ -3202,6 +3209,49 @@ async function actCancelTask(btn) {
   }
 }
 
+// ---------------------------------------------------------------------- 취소한 작업 재개
+function openResumeTask(id) {
+  const t = state.tasks.get(id);
+  if (!t) return;
+  const ai = aiName(t);
+  openModal({
+    title: `${L('작업 재개')} — ${t.id}`,
+    body: html`<p>${LH('<b>{task}</b> 을(를) 다시 시작할까요?', { task: `${t.id} · ${t.title}` })}</p>
+      <ul class="m-list">
+        <li>${LH('작업이 <b>대기</b>로 돌아가고, {ai}에게 <b>[재개]</b> 로 전달됩니다 (<code>devtrack watch</code> · 대기 모드면 바로).', { ai })}</li>
+        <li>${L('{ai}는 처음부터 하지 않고 지난 기록 · 결과물 · 인계 메모를 보고 이어서 합니다. 취소 때 철회된 승인 요청은 필요하면 다시 올립니다.', { ai })}</li>
+      </ul>
+      <label class="field"><span>${L('재개 메모 (선택)')}</span><textarea id="resume-note" placeholder="${L('예: 범위를 줄여서 3단계부터 다시')}"></textarea></label>
+      <div class="m-actions"><button class="btn btn-primary" data-action="task-resume-go" data-task="${t.id}">${icon('play')} ${L('작업 재개하기')}</button>
+        <span class="hint">${state.mode === 'live' ? '' : L('정적 모드: {ai}에게 보낼 메시지가 만들어집니다', { ai })}</span></div>`,
+  });
+  setTimeout(() => $('#resume-note')?.focus(), 0);
+}
+
+async function actResumeTask(btn) {
+  const id = btn.dataset.task;
+  const t = state.tasks.get(id);
+  const note = $('#resume-note')?.value.trim() || '';
+  const ai = aiName(t);
+  if (state.mode !== 'live') {
+    const cmd = `devtrack resume ${id}${note ? ' -m ' + shellQuote(note) : ''}`;
+    const msg = `[DevTrack 작업 재개] ${id} "${t?.title || ''}"${note ? `\n메모: ${note}` : ''}\n\n이 작업을 재개로 기록하고(${cmd}) devtrack start ${id} 로 시작해, 지난 기록 · 인계 메모(devtrack show ${id} --brief)를 보고 이어서 진행해 주세요.`;
+    openModal({ title: `${L('작업 재개')} — ${L('{ai}에게 전달', { ai })}`, body: html`<p>${L('정적 모드에서는 웹에서 직접 저장할 수 없습니다. 아래 메시지를 {ai} 세션에 붙여넣으세요.', { ai })}</p>${ghIssueBlock({ title: `${id} 재개`, body: msg, ai })}${copyBlock(L('{ai}에게 보낼 메시지', { ai }), msg)}${copyBlock(L('또는 터미널에서 직접 기록'), cmd)}` });
+    return;
+  }
+  btn.disabled = true;
+  try {
+    await api(`api/tasks/${id}/resume`, { note });
+    closeModal();
+    state.tasks.delete(id);
+    toast({ title: L('{id} 작업을 재개했습니다', { id }), meta: L('{ai}에게 [재개] 로 전달됩니다', { ai }), tone: 'green' });
+    await poll({ force: true });
+  } catch (e) {
+    toast({ title: L('재개하지 못했습니다'), meta: e.message, tone: 'red' });
+    btn.disabled = false;
+  }
+}
+
 function openModelTask(id) {
   const t = state.tasks.get(id);
   if (!t) return;
@@ -3402,6 +3452,8 @@ async function onAction(el, ev) {
     case 'task-complete-go': return actCompleteTask(el);
     case 'task-cancel': return openCancelTask(el.dataset.task);
     case 'task-cancel-go': return actCancelTask(el);
+    case 'task-resume': return openResumeTask(el.dataset.task);
+    case 'task-resume-go': return actResumeTask(el);
     case 'task-model': return openModelTask(el.dataset.task);
     case 'task-model-go': return actModelTask(el);
     case 'task-delete': return openDeleteTask(el.dataset.task);

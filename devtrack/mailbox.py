@@ -306,6 +306,9 @@ class GitHub(object):
         return self._req("PATCH", "/repos/{}/issues/{}".format(self.repo, number),
                          body={"state": "closed", "state_reason": reason})[0]
 
+    def reopen(self, number):
+        return self._req("PATCH", "/repos/{}/issues/{}".format(self.repo, number), body={"state": "open"})[0]
+
     def react(self, comment_id, content="eyes"):
         return self._req("POST", "/repos/{}/issues/comments/{}/reactions".format(self.repo, comment_id),
                          body={"content": content})[0]
@@ -327,11 +330,11 @@ DECISION_WORDS = (("수정 요청", "changes"), ("수정요청", "changes"), ("�
                   ("reject", "reject"))
 _DEC = "|".join(re.escape(w) for w, _ in DECISION_WORDS)
 DECISION_RE = re.compile(r"^(?:({0})\s+(A-?\d+)|(A-?\d+)\s+({0}))\s*(?:[:：]\s*(.*))?$".format(_DEC), re.I)
-WORD_CMD_RE = re.compile(r"^(완료|done|취소|cancel|삭제|delete|모델|model)\s*(?:[:：]\s*(.*))?$", re.I)
+WORD_CMD_RE = re.compile(r"^(완료|done|취소|cancel|재개|resume|삭제|delete|모델|model)\s*(?:[:：]\s*(.*))?$", re.I)
 TITLE_TASK_RE = re.compile(r"^\s*\[?\s*(T-?\d{1,6})\s*\]?\s*[:\-—·]?\s*(.*)$", re.I)
 HEADER_RE = re.compile(r"^\s*([^:：\n]{1,24}?)\s*[:：]\s*(.*?)\s*$")
 NEW_ARGS_RE = re.compile(r"\(devtrack new 에 (.+)\)\s*$")
-TRAILERS = ("위 결정을 기록하고", "이 작업을 취소로 기록하고", "사용자가 이 작업을 완료로 처리했습니다", "이 작업을 삭제하고",
+TRAILERS = ("위 결정을 기록하고", "이 작업을 취소로 기록하고", "이 작업을 재개로 기록하고", "사용자가 이 작업을 완료로 처리했습니다", "이 작업을 삭제하고",
             "이 지정을 기록해 주세요", "devtrack 으로 작업을 등록하고")
 PRIORITY_WORDS = {"높음": "high", "high": "high", "낮음": "low", "low": "low", "보통": "normal", "normal": "normal"}
 CLEAR_WORDS = ("해제", "없음", "지정 해제", "clear", "none", "-")
@@ -506,7 +509,7 @@ def _paste(text, task_types):
                 break
         return dict(kind="decide", task=_task_id(m.group(1)), approval=_item_id(m.group(2), "A"),
                     decision=_decision(m.group(3)), comment=comment, selected=sel)
-    m = re.match(r"^\[DevTrack 작업 (취소|완료|삭제)\]\s*(T-?\d+)", first)
+    m = re.match(r"^\[DevTrack 작업 (취소|완료|재개|삭제)\]\s*(T-?\d+)", first)
     if m:
         what, tid = m.group(1), _task_id(m.group(2))
         if what == "삭제":
@@ -514,7 +517,7 @@ def _paste(text, task_types):
                                                          "터미널에서만 합니다 (devtrack delete {})".format(tid))
         label = "사유:" if what == "취소" else "메모:"
         note = body[len(label):].strip() if body.startswith(label) else body.strip()
-        return dict(kind="cancel" if what == "취소" else "complete", task=tid, note=note)
+        return dict(kind={"취소": "cancel", "완료": "complete", "재개": "resume"}[what], task=tid, note=note)
     m = re.match(r"^\[DevTrack 메시지\]\s*(T-?\d+)(?:\s*·\s*결과물\s*(F-?\d+))?", first)
     if m:
         return dict(kind="comment", task=_task_id(m.group(1)),
@@ -565,12 +568,13 @@ def _command(line, rest, task):
                                                               "(해제는 `모델: 해제`)")
             return dict(kind="model", task=task, model=None if model.lower() in CLEAR_WORDS else model.split()[0] or None,
                         effort=effort)
-        return dict(kind="complete" if word in ("완료", "done") else "cancel", task=task, note=note)
+        kind = "complete" if word in ("완료", "done") else "resume" if word in ("재개", "resume") else "cancel"
+        return dict(kind=kind, task=task, note=note)
     return None
 
 
 def parse_issue(title, body, labels=(), task_types=None, default_agent="Claude"):
-    """새 이슈 → 할 일 dict (kind: new_task · comment · decide · complete · cancel · model · refuse · unknown)."""
+    """새 이슈 → 할 일 dict (kind: new_task · comment · decide · complete · cancel · resume · model · refuse · unknown)."""
     task_types = task_types or {}
     empty_paste = PASTE_HERE in (body or "")
     body = HTML_COMMENT_RE.sub("", body or "").strip()
@@ -854,6 +858,9 @@ def apply(store, act, issue_no, user, got=None, failed=None):
     if kind == "cancel":
         store.cancel_task(tid, reason=act.get("note") or "", author=user)
         return tid, "✅ **{}** 를 취소했습니다".format(tid)
+    if kind == "resume":
+        t = store.resume_task(tid, note=act.get("note") or "", author=user)
+        return tid, "✅ **{}** 를 다시 시작했습니다 — {} 이(가) 지난 기록에 이어서 진행합니다".format(tid, t.get("agent") or "AI")
     if kind == "model":
         store.set_model(tid, act.get("model"), act.get("effort"), author=user)
         return tid, "✅ **{}** 의 모델을 {} 로 정했습니다".format(
@@ -862,7 +869,7 @@ def apply(store, act, issue_no, user, got=None, failed=None):
 
 
 HELP = ("이 이슈에 댓글을 달면 이 작업에 보내는 메시지가 됩니다 — `승인 A-1` · `수정 요청 A-1: <이유>` · `거절 A-1: <이유>` · "
-        "`완료` · `취소` 도 됩니다. 작업이 끝나면 이 이슈를 닫습니다.")
+        "`완료` · `취소` 도 됩니다. 작업이 끝나면 이 이슈를 닫습니다 (취소로 닫힌 뒤 `재개` 댓글을 달면 다시 엽니다).")
 
 
 class Poller(object):
@@ -1009,6 +1016,8 @@ def _poll(store, cfg, st, gh, user, done):
                 st["folders"][tf] = {"task": tid, "issue": it["number"], "seen": seen or {}}
             _say(gh, st, it["number"], "{}\n\n{}".format(_linked(msg, _link(cfg, st, tid)), _help(cfg, st, gh, tf)))
         else:
+            if act["kind"] == "resume":
+                _mark_resumed(st, tid)
             st["issues"][key] = {"task": tid, "kind": "oneoff", "closed": True}
             if folder and act["kind"] == "comment" and cfg.get("files") is not False:
                 st["folders"][folder] = {"task": tid, "issue": it["number"], "seen": seen or {},
@@ -1041,6 +1050,8 @@ def _poll(store, cfg, st, gh, user, done):
             _say(gh, st, num, "⚠️ 처리하지 못했습니다: {}".format(e))
             done.append("#{} 댓글 처리 실패: {}".format(num, e))
             continue
+        if act["kind"] == "resume":
+            _mark_resumed(st, tid)
         try:
             gh.react(cid, "+1")
             if "\n" in msg:  # 보낸 파일 결과는 반응만으로는 알 수 없다
@@ -1164,10 +1175,45 @@ def _close(gh, number, reason):
         pass
 
 
+def _mark_resumed(st, tid):
+    """우편함으로 재개한 작업의 닫힌 대화 이슈를 다시 열 대상으로 (취소로 닫은 표시가 없던 예전 이슈 포함)."""
+    for info in st["issues"].values():
+        if info.get("task") == tid and info.get("kind") == "thread" and info.get("closed"):
+            info["closed_for"] = "cancelled"
+
+
+def _reopen_if_resumed(store, cfg, st, gh, num, info, done):
+    """취소로 닫았던 대화 이슈: 그 작업을 재개했으면 이슈를 다시 열고 대화를 잇는다. 삭제됐거나 아직 취소 상태면 그대로."""
+    try:
+        t = store.load(info["task"])
+    except DevTrackError:
+        info.pop("closed_for", None)
+        info.pop("folders", None)
+        return
+    if t.get("status") in ("done", "cancelled"):
+        return
+    try:
+        gh.reopen(num)
+    except GitHubError as e:
+        done.append("#{} 을(를) 다시 열지 못함: {}".format(num, e))
+        return
+    info["closed"] = False
+    info.pop("closed_for", None)
+    st["folders"].update(info.pop("folders", None) or {})
+    note = (t.get("resumed") or {}).get("note")
+    _say(gh, st, num, "↻ **{}** 를 다시 시작했습니다{} — 이 이슈에서 이어서 주고받습니다{}".format(
+        info["task"], " (메모: {})".format(note) if note else "", _link(cfg, st, info["task"])))
+    done.append("#{} 다시 엶 ({} 재개)".format(num, info["task"]))
+
+
 def _follow_up(store, cfg, st, gh, done):
     """대화 이슈: 새 승인 요청은 댓글로 알리고, 작업이 끝나면 닫는다."""
     for num, info in st["issues"].items():
-        if info.get("kind") != "thread" or info.get("closed"):
+        if info.get("kind") != "thread":
+            continue
+        if info.get("closed"):
+            if info.get("closed_for") == "cancelled":
+                _reopen_if_resumed(store, cfg, st, gh, num, info, done)
             continue
         tid = info["task"]
         try:
@@ -1193,9 +1239,13 @@ def _follow_up(store, cfg, st, gh, done):
                 a["id"], a.get("title") or "", _link(cfg, st, tid, "/approvals"), pick, a["id"], a["id"], a["id"]))
             done.append("#{} 에 {} 승인 요청을 알림".format(num, a["id"]))
         if t.get("status") in ("done", "cancelled"):
-            word = "완료되었습니다 🏁" if t["status"] == "done" else "취소되었습니다"
+            word = "완료되었습니다 🏁" if t["status"] == "done" else \
+                "취소되었습니다 — 다시 시작하려면 이 이슈에 `재개` 라고 댓글을 다세요"
             _say(gh, st, num, "**{}** 이(가) {}{}".format(tid, word, _link(cfg, st, tid)))
             _close(gh, num, "completed" if t["status"] == "done" else "not_planned")
             info["closed"] = True
+            if t["status"] == "cancelled":  # 재개하면 다시 연다 — 지켜보던 폴더도 그때 되살린다
+                info["closed_for"] = "cancelled"
+                info["folders"] = {k: v for k, v in st["folders"].items() if str(v.get("issue")) == str(num)}
             _drop_folders(st, num)
             done.append("#{} 닫음 ({} {})".format(num, tid, t["status"]))

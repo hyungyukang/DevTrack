@@ -86,6 +86,7 @@ devtrack done $TID -m "HIP 포팅 완료, 커밋 abc1234"
 # (참고) 사용자의 완료 처리 · 취소 · 삭제 — 사용자가 요청할 때만
 devtrack done $TID --by-user -m "메모" # 끝나지 않은 작업을 사용자가 완료로 넘김 (대기 중인 승인 요청은 철회)
 devtrack cancel $TID -m "사유"        # 기록은 남기고 취소 (대기 중인 승인 요청은 철회)
+devtrack resume $TID -m "메모"        # 취소한 작업을 다시 '대기'로 — 담당 AI 가 [재개] 로 받아 이어서 함
 devtrack delete $TID                  # 완전히 삭제 — 작업 ID 를 다시 입력해 확인 (사용자가 이미 확인했으면 --yes)
 ```
 
@@ -548,6 +549,10 @@ inbox 의 새 작업 줄에 `· 끝나면 Codex 심사 (최대 3번)` 가 보이
 - `[DevTrack 새 작업 지시]` → `devtrack new ...` 로 등록 후 진행
 - `[DevTrack 작업 완료]` → 사용자가 끝나지 않은 작업을 완료로 넘긴 것: `devtrack done <TID> --by-user -m "메모"` 후 그 작업 중단
 - `[DevTrack 작업 취소]` → `devtrack cancel <TID> -m "사유"` 후 그 작업 중단
+- `[DevTrack 작업 재개]` → `devtrack resume <TID> -m "메모"` 후 `devtrack start <TID>` 로 시작해 아래 `[재개]` 처럼 이어서 진행
+- inbox 의 `[재개]` → 사용자가 취소했던 작업을 다시 시작한 것. 새 작업처럼 `devtrack start <TID>` 로 시작하되 처음부터 하지 말고
+  `devtrack show <TID> --brief` (인계 메모 · 주요 결과물)와 지난 기록을 보고 남은 단계부터 이어서 한다. 취소 때 철회된 승인 요청은 필요하면 다시 올린다.
+  취소된 작업에 온 `[메시지]` 는 재개가 아니다 — 다시 시작하라는 뜻이면 사용자에게 **작업 재개**(웹 · `devtrack resume`)를 안내한다
 - `[DevTrack 작업 삭제]` → 사용자가 웹에서 작업 ID 를 입력해 확인한 것이므로 `devtrack delete <TID> --yes` 후 그 작업 중단
 - 웹(로컬 서버)에서 완료로 처리 · 취소 · 삭제하면 `devtrack inbox` 에 `[완료 처리]` · `[취소]` · `[삭제]` 로 표시된다 → 그 작업을 바로 멈춘다
 
@@ -606,9 +611,9 @@ inbox 의 새 작업 줄에 `· 끝나면 Codex 심사 (최대 3번)` 가 보이
 - 코드 리뷰 리포트는 개발자가 아닌 사람도 이해할 수 있게 쓴다: 한 줄 결론, 비개발자용 "한눈에 보기", 항목별 "쉽게 말하면", 용어 풀이.
 - DevTrack 작업의 결과를 저장소에 반영할 때는 git commit/push 를 직접 하지 않고 `devtrack request <TID> "..." --commit -m "..."` 로
   승인을 요청하고, 승인되면 `devtrack apply <TID> <AID>` 로 반영한다. 단, 사용자가 채팅에서 직접 커밋 · 푸시를 지시하면 따른다.
-- 사용자가 `[DevTrack 결정]` / `[DevTrack 메시지]` / `[DevTrack 새 작업 지시]` / `[DevTrack 작업 완료]` / `[DevTrack 작업 취소]` / `[DevTrack 작업 삭제]`
+- 사용자가 `[DevTrack 결정]` / `[DevTrack 메시지]` / `[DevTrack 새 작업 지시]` / `[DevTrack 작업 완료]` / `[DevTrack 작업 취소]` / `[DevTrack 작업 재개]` / `[DevTrack 작업 삭제]`
   메시지를 보내면 각각 `devtrack decide` / `devtrack comment` / `devtrack new` / `devtrack done --by-user` / `devtrack cancel` /
-  `devtrack delete --yes` 로 먼저 기록한 뒤 진행한다.
+  `devtrack resume` / `devtrack delete --yes` 로 먼저 기록한 뒤 진행한다.
 - inbox 에 `[완료 처리]` · `[취소]` · `[삭제]` 가 오거나 도구 실행이 `⛔ DevTrack` 메시지로 막히면 그 작업은 즉시 멈추고, 안내대로 확인만 기록한 뒤
   (`devtrack inbox --task <TID> --ack`) 더 기록하지 않는다. 작업 삭제는 사용자가 요청하고 확인했을 때만 한다.
 ```
@@ -651,9 +656,9 @@ inbox 의 새 작업 줄에 `· 끝나면 Codex 심사 (최대 3번)` 가 보이
 - 코드 리뷰 리포트는 개발자가 아닌 사람도 이해할 수 있게 쓴다: 한 줄 결론, 비개발자용 "한눈에 보기", 항목별 "쉽게 말하면", 용어 풀이.
 - DevTrack 작업의 결과를 저장소에 반영할 때는 git commit/push 를 직접 하지 않고 `devtrack request <TID> "..." --commit -m "..."` 로
   승인을 요청하고, 승인되면 `devtrack apply <TID> <AID>` 로 반영한다. 단, 사용자가 채팅에서 직접 커밋 · 푸시를 지시하면 따른다.
-- 사용자가 `[DevTrack 결정]` / `[DevTrack 메시지]` / `[DevTrack 새 작업 지시]` / `[DevTrack 작업 완료]` / `[DevTrack 작업 취소]` / `[DevTrack 작업 삭제]`
+- 사용자가 `[DevTrack 결정]` / `[DevTrack 메시지]` / `[DevTrack 새 작업 지시]` / `[DevTrack 작업 완료]` / `[DevTrack 작업 취소]` / `[DevTrack 작업 재개]` / `[DevTrack 작업 삭제]`
   메시지를 보내면 각각 `devtrack decide` / `devtrack comment` / `devtrack new` / `devtrack done --by-user` / `devtrack cancel` /
-  `devtrack delete --yes` 로 먼저 기록한 뒤 진행한다.
+  `devtrack resume` / `devtrack delete --yes` 로 먼저 기록한 뒤 진행한다.
 - inbox 에 `[완료 처리]` · `[취소]` · `[삭제]` 가 오거나 도구 실행이 `⛔ DevTrack` 메시지로 막히면 그 작업은 즉시 멈추고, 안내대로 확인만 기록한 뒤
   (`devtrack inbox --task <TID> --ack`) 더 기록하지 않는다. 작업 삭제는 사용자가 요청하고 확인했을 때만 한다.
 ```

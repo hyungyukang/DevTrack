@@ -82,6 +82,7 @@ EN_LOG = [
     (r"모델 지정: (.*)", lambda g: "Model set: {}".format(g[0])),
     (r"(.+) 이\(가\) 작업을 맡았습니다", lambda g: "{} took the task".format(g[0])),
     (r"담당 AI 변경: (.+) → (.+)", lambda g: "Assigned AI: {} → {}".format(g[0], g[1])),
+    (r"작업 재개(?:: (.*))?", lambda g: "Task resumed" + (": " + g[0] if g[0] else "")),
     (r"작업 취소(?:: (.*?))?(?: \(승인 요청 (.+) 철회\))?",
      lambda g: "Task cancelled" + (": " + g[0] if g[0] else "") + _withdrawn(g[1])),
     (r"(사용자가 완료로 처리|완료 처리)(?:: (.*?))?(?: \(승인 요청 (.+) 철회\))?",
