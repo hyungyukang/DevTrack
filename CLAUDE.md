@@ -54,7 +54,12 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   `_split_by_session` 이 다른 대화의 전용 작업을 알림까지 뺌(`held_for`, `--task` 면 알림은 보임), `_guard_dedicated` 가 양쪽 기록을 거절,
   `start --dedicated` · `_bind_key`, `dedicate` · `assign`, `watch --task`(전용 실행기, 기본 watch 는 전용 작업을 건너뜀). `DEVTRACK_TASK` 가
   그 작업인 실행(watch 가 띄운 AI)은 전용으로 봄. 서버 `api/tasks/<T>/agent`, 웹 `agentChip` · `openAgentTask` · `agentField`(직접 입력) ·
-  `dedicatedWaitBox` · `agentListeners`(전용 작업은 그 작업을 기다리는 쪽만), 우편함 `[DevTrack 담당 지정]` · `전용 대화:` 머리말.
+  `dedicatedWaitBox` · `agentListeners`(전용 작업은 그 작업을 기다리는 쪽만), 우편함 `[DevTrack 담당 지정]` · `전용 대화:` 머리말,
+  전용 작업 등록 · 담당 지정 답글의 다음 단계 안내 `mailbox.dedicated_hint`.
+- 우편함 답글은 작업 언어로: `mailbox.TEXT` (ko · en 짝) · `HELP` / `HELP_EN` · `_t(lang, key)`, 작업 언어 `_task_lang`, 작업을 모르면
+  `_issue_lang` (새 작업 지시는 제목 · 지시, 아니면 이슈 글). 해석 단계의 거절은 `reason` + `reason_en` → `apply` 가 `Refusal(en=)` 로 올리고
+  `_err` 가 고름 (Store 의 오류 문구는 한국어 그대로). 받지 못한 파일도 `reason_en`. 대화 이슈 상태에 `lang` 을 적어 작업이 지워진 뒤에도 씀.
+  한쪽 문구를 고치면 다른 쪽도 고칠 것
   담당 AI 이름 규칙은 `store.AGENT_NAME_RE` ↔ app.js `AGENT_NAME_RE` 를 함께 고칠 것
 - 취소한 작업 재개: `Store.resume_task` (`devtrack resume` · 서버 `api/tasks/<T>/resume` · 웹 `openResumeTask` · 우편함 `재개` 댓글 ·
   `[DevTrack 작업 재개]`) — 상태를 '대기'로, `t["resumed"]`, inbox 새 작업 항목의 `resumed` → `[재개]`. 키가 `task:<T>:resumed:<시각>` 이라

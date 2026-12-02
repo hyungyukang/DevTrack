@@ -374,6 +374,8 @@ That conversation works on that task only, and your other conversations and runn
 - **Unattended:** instead of a conversation, run `devtrack watch --claude --task T-0090` in a terminal — a runner that takes this one task only.
   The default runner (`devtrack watch --claude`) does not take dedicated tasks, so both can run at the same time.
 - **If the conversation was closed:** send "Work on T-0090 in this conversation only (dedicated)" in a new conversation and the task moves there (it reads the DevTrack records and handoff note and carries on).
+- **Sent as a GitHub issue (static web):** once the task is registered, the reply on the issue includes step 2 above (how to open the conversation that takes it) and the runner command.
+  After that conversation takes the task, comment on the same issue to send instructions and approvals.
 - **Release it:** click the assigned AI and turn off **Run in a dedicated conversation**, or run `devtrack dedicate T-0090 --off`. It is released by itself when the task is done.
 - **Your own AI names:** choose **Type a name…** in the assigned AI field to use a name such as `Claude-long`.
   Then only conversations (`DEVTRACK_AGENT=Claude-long claude`) and runners (`devtrack watch --agent Claude-long …`) started under that name take the task.
@@ -854,7 +856,7 @@ If you use the **issues of a private GitHub repository as a mailbox**, you can s
 The live mode (localhost — [10-5](#/guide/s10-5)) still saves directly from the web, so it does not need this and shows no button.
 
 > **Flow:** **Send as a GitHub issue** on the static web → a new GitHub issue, already filled in → you check it and **Submit** →
-> `devtrack watch` · wait mode on the HPC system checks every 30 seconds and records it → Claude · Codex starts → a reply on the issue (`✅ T-0045 로 등록했습니다`)
+> `devtrack watch` · wait mode on the HPC system checks every 30 seconds and records it → Claude · Codex starts → a reply on the issue (`✅ Registered as T-0045`)
 
 A free GitHub account is enough; nothing costs money (private repositories, the API and tokens are free; GitHub Actions is not used).
 
@@ -902,7 +904,7 @@ An interactive Claude told to "wait for web instructions" (`devtrack inbox --wai
 2. Press **Send as a GitHub issue** at the top of the send window: a new GitHub issue page opens, filled in with the message below it.
    The assigned AI's label (`claude` · `codex`) is already set, so you can filter the GitHub issue list by AI (no label when unassigned).
 3. Check it (you may edit it) and press **Submit new issue**.
-4. Within 30 seconds to a minute devtrack records it and the assigned AI starts. The issue gets a reply such as `✅ T-0045 로 등록했습니다` ("registered as T-0045" — replies are in Korean) with a link to the web.
+4. Within 30 seconds to a minute devtrack records it and the assigned AI starts. The issue gets a reply such as `✅ Registered as T-0045 …` with a link to the web (replies are in the task's language — English when you wrote the title and instruction in English).
 
 - It works the same on a phone — it opens in a browser signed in to GitHub or in the GitHub app.
   On **Android** the button splits in two: **Send in the GitHub app** opens the GitHub app directly, whatever the browser settings
@@ -927,6 +929,8 @@ An issue registered as a new task stays open until the task ends and becomes tha
 | `재개` / `resume` (`: <note>`) | restart a cancelled task (on an issue closed by the cancellation, the issue reopens too) |
 
 - Comments that were taken get a 👍. If one cannot be handled, the reason is posted as a reply.
+- Replies are in the task's language — English for a task whose title and instruction you wrote in English (`✅ Registered as T-0045 …`, with English commands such as `approve A-1` · `done`).
+  Commands are read in both Korean and English. Errors raised inside DevTrack itself may still be explained in Korean.
 - When the AI posts an **approval request**, a 🔔 comment on this issue says so (with how to answer).
   These replies are posted with your own token, so GitHub treats them as your comments and sends no notification — open the issue or the static web to check.
 - When the task is done, cancelled or deleted, a last reply is posted and the issue is closed. You can also close it yourself on GitHub (no more notices after that).
@@ -965,7 +969,7 @@ The token value does not change. Run `devtrack mailbox <repository>` again and p
    The AI opens the files directly and reads Word or PDF text with `devtrack text`. On the web you can preview them as artifacts.
 
 - **Order does not matter.** If you send the issue first and upload later, DevTrack keeps watching the folder — until the task ends for a new task, for 2 hours for a message —
-  and sends newly uploaded files to the task as a message (the issue gets a `T-0045 에 파일이 왔습니다` reply, "files arrived for T-0045").
+  and sends newly uploaded files to the task as a message (the issue gets a `Files arrived for T-0045` reply).
 - **Uploading the same file name again** makes a new version of the same artifact (handy for a revised manuscript).
 
 **Sending more files to a running task** — the first reply on a task's issue has an **Upload files** link for that task.
@@ -976,7 +980,7 @@ into the issue body or a comment; the link becomes `📎 F-3 file-name` and the 
 
 - Files are taken from new-task instructions and messages (comments on the task's issue, or `T-0041 메시지` issues). Files attached to commands such as approve or done are not taken; the reply says so.
 - Up to 25 MB per file; up to 20 files per folder at a time and 10 links. Only files in the mailbox repository are taken; links to other sites are left as they are.
-- The reply reports what was taken (`📎 보낸 파일 2개를 결과물로 올렸습니다 …` — "2 sent files added as artifacts"). When a file cannot be taken, it says why:
+- The reply reports what was taken (`📎 Added 2 sent file(s) as artifacts …`). When a file cannot be taken, it says why:
   no permission, file not found, too large, or a GitHub drag-and-drop attachment.
 - DevTrack does not delete the files you uploaded to the repository — delete them on GitHub when no longer needed. Downloaded files stay in the records folder as artifacts (they use its space).
 - The GitHub phone app may not upload files to a repository. **Upload files** opens in the phone's browser, so upload there.

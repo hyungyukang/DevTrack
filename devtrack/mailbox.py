@@ -30,6 +30,7 @@ import urllib.parse
 import urllib.request
 
 from . import DevTrackError
+from . import lang as _lang
 
 CONFIG_FILE = ".mailbox.json"
 STATE_FILE = os.path.join(".agent", "mailbox-state.json")
@@ -530,7 +531,9 @@ def _paste(text, task_types):
         what, tid = m.group(1), _task_id(m.group(2))
         if what == "삭제":
             return dict(kind="refuse", task=tid, reason="작업 삭제는 GitHub 이슈로 하지 않습니다 — 되돌릴 수 없어 웹(실시간)이나 "
-                                                         "터미널에서만 합니다 (devtrack delete {})".format(tid))
+                                                          "터미널에서만 합니다 (devtrack delete {})".format(tid),
+                        reason_en="Tasks are not deleted from GitHub issues — it cannot be undone, so it is done "
+                                  "only on the web (live) or in a terminal (devtrack delete {})".format(tid))
         label = "사유:" if what == "취소" else "메모:"
         note = body[len(label):].strip() if body.startswith(label) else body.strip()
         return dict(kind={"취소": "cancel", "완료": "complete", "재개": "resume"}[what], task=tid, note=note)
@@ -567,9 +570,11 @@ def _paste(text, task_types):
             rest = [w for w in words if not w.startswith("--")]
             agent = rest[0] if rest else None
         if agent is None and dedicated is None:
-            return dict(kind="refuse", task=_task_id(m.group(1)), reason="담당 지정 메시지에서 바꿀 내용을 찾지 못했습니다")
+            return dict(kind="refuse", task=_task_id(m.group(1)), reason="담당 지정 메시지에서 바꿀 내용을 찾지 못했습니다",
+                        reason_en="Found nothing to change in the assignment message")
         return dict(kind="assign", task=_task_id(m.group(1)), agent=agent, dedicated=dedicated)
-    return dict(kind="unknown", reason="알 수 없는 DevTrack 메시지: {}".format(first[:60]))
+    return dict(kind="unknown", reason="알 수 없는 DevTrack 메시지: {}".format(first[:60]),
+                reason_en="Unknown DevTrack message: {}".format(first[:60]))
 
 
 def _command(line, rest, task):
@@ -589,14 +594,18 @@ def _command(line, rest, task):
         note = "\n".join(x for x in [(m.group(2) or "").strip(), (rest or "").strip()] if x)
         if word in ("삭제", "delete"):
             return dict(kind="refuse", task=task, reason="작업 삭제는 GitHub 이슈로 하지 않습니다 — 되돌릴 수 없어 웹(실시간)이나 "
-                                                          "터미널에서만 합니다 (devtrack delete {})".format(task))
+                                                          "터미널에서만 합니다 (devtrack delete {})".format(task),
+                        reason_en="Tasks are not deleted from GitHub issues — it cannot be undone, so it is done "
+                                  "only on the web (live) or in a terminal (devtrack delete {})".format(task))
         if word in ("모델", "model"):
             head, _ = split_header(rest)
             model = (head.get("model") or "").strip()
             effort = (head.get("effort") or "").strip().lower() or None
             if not model and not effort:
                 return dict(kind="refuse", task=task, reason="모델 지정은 본문에 `모델: <이름>` · `강도: <강도>` 를 적어 주세요 "
-                                                              "(해제는 `모델: 해제`)")
+                                                              "(해제는 `모델: 해제`)",
+                            reason_en="To set the model, write `Model: <name>` · `Effort: <level>` in the body "
+                                      "(to clear it, `Model: none`)")
             return dict(kind="model", task=task, model=None if model.lower() in CLEAR_WORDS else model.split()[0] or None,
                         effort=effort)
         kind = "complete" if word in ("완료", "done") else "resume" if word in ("재개", "resume") else "cancel"
@@ -611,7 +620,9 @@ def parse_issue(title, body, labels=(), task_types=None, default_agent="Claude")
     body = HTML_COMMENT_RE.sub("", body or "").strip()
     if empty_paste and not body:
         return dict(kind="refuse", reason="본문이 비어 있습니다 — 웹이 클립보드에 복사한 내용을 붙여 넣지 않고 제출했습니다. "
-                                          "보내기 창에서 다시 'GitHub 이슈로 보내기' 를 눌러 새 이슈로 보내 주세요")
+                                          "보내기 창에서 다시 'GitHub 이슈로 보내기' 를 눌러 새 이슈로 보내 주세요",
+                    reason_en="The body is empty — the issue was submitted without pasting what the web copied to the "
+                              "clipboard. Press 'Send as a GitHub issue' again in the send window and send a new issue")
     act = _paste(body, task_types)
     if act:
         if act["kind"] == "new_task" and not act.get("title"):
@@ -626,7 +637,8 @@ def parse_issue(title, body, labels=(), task_types=None, default_agent="Claude")
         head, remain = split_header(body)
         msg = remain.strip() or re.sub(r"^(메시지|message)\s*[:：]?\s*", "", rest, flags=re.I).strip()
         if not msg:
-            return dict(kind="refuse", task=tid, reason="보낼 내용이 없습니다 — 본문에 메시지를 적어 주세요")
+            return dict(kind="refuse", task=tid, reason="보낼 내용이 없습니다 — 본문에 메시지를 적어 주세요",
+                        reason_en="There is nothing to send — write the message in the body")
         return dict(kind="comment", task=tid, message=msg,
                     artifact=_item_id(head["artifact"], "F") if head.get("artifact") else None)
     head, remain = split_header(body)
@@ -657,7 +669,7 @@ def parse_comment(body, task, task_types=None):
     task_types = task_types or {}
     body = HTML_COMMENT_RE.sub("", body or "").strip()
     if not body:
-        return dict(kind="refuse", task=task, reason="댓글이 비어 있습니다")
+        return dict(kind="refuse", task=task, reason="댓글이 비어 있습니다", reason_en="The comment is empty")
     act = _paste(body, task_types)
     if act:
         return act
@@ -716,14 +728,19 @@ def file_links(text, repo):
     return out
 
 
-def _file_error(e):
+def _file_error(e, en=False):
     if e.status in (401, 403):
-        return "토큰에 저장소 파일 읽기 권한(Contents: Read)이 없습니다 — 토큰 설정에서 더해 주세요"
+        return ("The token cannot read repository files (Contents: Read) — add it in the token settings" if en else
+                "토큰에 저장소 파일 읽기 권한(Contents: Read)이 없습니다 — 토큰 설정에서 더해 주세요")
     if e.status == 404:
-        return "파일을 찾지 못했습니다 (지워졌거나 링크가 틀림)"
+        return "File not found (deleted, or the link is wrong)" if en else "파일을 찾지 못했습니다 (지워졌거나 링크가 틀림)"
     if e.status == 413:
-        return "{}MB 를 넘습니다".format(ATTACH_MAX // (1024 * 1024))
+        return ("Larger than {}MB" if en else "{}MB 를 넘습니다").format(ATTACH_MAX // (1024 * 1024))
     return str(e)
+
+
+def _failed(match, url, name, ko, en):
+    return dict(match=match, url=url, name=name, reason=ko, reason_en=en)
 
 
 def fetch_files(gh, text, out_dir):
@@ -733,17 +750,20 @@ def fetch_files(gh, text, out_dir):
     for match, label, url, rest in file_links(text, gh.repo):
         name = os.path.basename(rest[-1]) if rest else (label or urllib.parse.unquote(url.rstrip("/").rsplit("/", 1)[-1]))
         if not rest:
-            failed.append(dict(match=match, url=url, name=name, reason="GitHub 첨부(끌어다 놓기)는 비공개 저장소라 내려받을 수 없습니다 — "
-                                                                       "웹 보내기 창의 '파일 올리기' 나 작업 이슈 첫 답글의 "
-                                                                       "파일 올리기 링크로 보내 주세요"))
+            failed.append(_failed(match, url, name, "GitHub 첨부(끌어다 놓기)는 비공개 저장소라 내려받을 수 없습니다 — "
+                                                    "웹 보내기 창의 '파일 올리기' 나 작업 이슈 첫 답글의 파일 올리기 링크로 보내 주세요",
+                                  "GitHub attachments (drag and drop) cannot be downloaded from a private repository — send "
+                                  "the file with 'Upload files' in the web's send window or the upload link in the task issue's "
+                                  "first reply"))
             continue
         if len(got) >= ATTACH_COUNT:
-            failed.append(dict(match=match, url=url, name=name, reason="한 번에 {}개까지 받습니다".format(ATTACH_COUNT)))
+            failed.append(_failed(match, url, name, "한 번에 {}개까지 받습니다".format(ATTACH_COUNT),
+                                  "Up to {} files at a time".format(ATTACH_COUNT)))
             continue
         try:
             fpath, data = gh.download(rest)
         except GitHubError as e:
-            failed.append(dict(match=match, url=url, name=name, reason=_file_error(e)))
+            failed.append(_failed(match, url, name, _file_error(e), _file_error(e, True)))
             continue
         fname = os.path.basename(fpath) or name
         d = os.path.join(out_dir, str(len(got) + 1))
@@ -777,15 +797,17 @@ def fetch_folder(gh, folder, ref, out_dir, known=None):
         if name.startswith("."):  # .gitkeep 같은 숨은 파일
             continue
         if len(got) >= FOLDER_MAX:
-            failed.append(dict(match=None, url=f["path"], name=name, reason="한 번에 {}개까지 받습니다".format(FOLDER_MAX)))
+            failed.append(_failed(None, f["path"], name, "한 번에 {}개까지 받습니다".format(FOLDER_MAX),
+                                  "Up to {} files at a time".format(FOLDER_MAX)))
             continue
         if f["size"] > ATTACH_MAX:
-            failed.append(dict(match=None, url=f["path"], name=name, reason=_file_error(GitHubError("", 413))))
+            failed.append(_failed(None, f["path"], name, _file_error(GitHubError("", 413)),
+                                  _file_error(GitHubError("", 413), True)))
             continue
         try:
             data = gh.download_path(f["path"], ref)
         except GitHubError as e:
-            failed.append(dict(match=None, url=f["path"], name=name, reason=_file_error(e)))
+            failed.append(_failed(None, f["path"], name, _file_error(e), _file_error(e, True)))
             continue
         d = os.path.join(out_dir, "d{}".format(len(got) + 1))
         os.makedirs(d)
@@ -796,8 +818,8 @@ def fetch_folder(gh, folder, ref, out_dir, known=None):
     return got, failed, known
 
 
-def link_files(text, tid, got, arts, failed):
-    """글 속 링크를 결과물 링크(📎 F-1 이름)로 바꾼다. 글에 없던 링크(머리말 등에 있던 것)는 끝에 모아 붙인다."""
+def link_files(text, tid, got, arts, failed, lang="ko"):
+    """글 속 링크를 결과물 링크(📎 F-1 이름)로 바꾼다. 글에 없던 링크(머리말 등에 있던 것)는 끝에 모아 붙인다 (작업 언어로)."""
     out, extra = text or "", []
     for g, a in zip(got, arts):
         ref = "[📎 {} {}](#/artifact/{}/{})".format(a["id"], a.get("filename") or g["filename"], tid, a["id"])
@@ -806,45 +828,166 @@ def link_files(text, tid, got, arts, failed):
         else:
             extra.append(ref)
     for f in failed:
-        note = "📎 {} (받지 못함)".format(f["name"] or f["url"])
+        note = _t(lang, "file_note", name=f["name"] or f["url"])
         if f.get("match") and f["match"] in out:
             out = out.replace(f["match"], note)
         else:
             extra.append(note)
     if extra:
-        out = "{}\n\n보낸 파일: {}".format(out.rstrip(), " · ".join(extra)).strip()
+        out = "{}\n\n{}".format(out.rstrip(), _t(lang, "sent_files", list=" · ".join(extra))).strip()
     return out
 
 
-def files_summary(arts, failed):
-    """답글에 붙일 보낸 파일 결과 (없으면 빈 글)."""
+def files_summary(arts, failed, lang="ko"):
+    """답글에 붙일 보낸 파일 결과 (없으면 빈 글, 작업 언어로)."""
     lines = []
     if arts:
-        lines.append("📎 보낸 파일 {}개를 결과물로 올렸습니다: {}".format(
-            len(arts), " · ".join("{} {}{}".format(a["id"], a.get("filename"), " (v{})".format(a["version"])
-                                                   if a.get("version", 1) > 1 else "") for a in arts)))
+        lines.append(_t(lang, "files_up", n=len(arts), list=" · ".join(
+            "{} {}{}".format(a["id"], a.get("filename"), " (v{})".format(a["version"]) if a.get("version", 1) > 1 else "")
+            for a in arts)))
     for f in failed:
-        lines.append("⚠️ 받지 못한 파일 **{}** — {}".format(f["name"] or f["url"], f["reason"]))
+        why = f.get("reason_en") if lang == "en" and f.get("reason_en") else f["reason"]
+        lines.append(_t(lang, "file_failed", name=f["name"] or f["url"], why=why))
     return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------------------------- 기록에 반영
+class Refusal(DevTrackError):
+    """처리할 수 없는 이슈 · 댓글. en: 영어 문구 (답글은 작업 · 이슈의 언어로)."""
+
+    def __init__(self, message, en=None):
+        DevTrackError.__init__(self, message)
+        self.en = en
+
+
+def _err(e, lang):
+    """답글에 쓸 오류 문구 — 영어 답글이면 영어 문구가 있을 때 그것 (Store 의 오류는 한국어 그대로)."""
+    return e.en if lang == "en" and getattr(e, "en", None) else str(e)
+
+
+# ---------------------------------------------------------------------------------------------- 답글 문구 (작업 언어)
+# 이슈 답글은 그 작업의 언어로 쓴다 (lang.task_lang — 영어 작업이면 영어). 작업을 모르면 이슈 글의 언어 (_issue_lang).
+# 한쪽을 고치면 다른 쪽도 고칠 것. 명령 낱말은 두 언어 모두 읽는다 (DECISION_WORDS · WORD_CMD_RE · HEADER_KEYS 의 select).
+HELP = ("이 이슈에 댓글을 달면 이 작업에 보내는 메시지가 됩니다 — `승인 A-1` · `수정 요청 A-1: <이유>` · `거절 A-1: <이유>` · "
+        "`완료` · `취소` 도 됩니다. 작업이 끝나면 이 이슈를 닫습니다 (취소로 닫힌 뒤 `재개` 댓글을 달면 다시 엽니다).")
+HELP_EN = ("Comment on this issue to send a message to this task — `approve A-1` · `changes A-1: <reason>` · "
+           "`reject A-1: <reason>` · `done` · `cancel` also work. This issue is closed when the task ends "
+           "(if it was closed by a cancellation, comment `resume` to reopen it).")
+TEXT = {
+    "fail": ("⚠️ 처리하지 못했습니다: {e}", "⚠️ Could not process it: {e}"),
+    "registered": ("✅ **{tid}** 로 등록했습니다 — 담당: {agent} · 유형: {type}{ded}",
+                   "✅ Registered as **{tid}** — assigned AI: {agent} · type: {type}{ded}"),
+    "ded_mark": (" · 전용 대화", " · dedicated conversation"),
+    "sent": ("✅ **{tid}** 에 메시지를 보냈습니다{art}", "✅ Message sent to **{tid}**{art}"),
+    "sent_art": (" (결과물 {a})", " (artifact {a})"),
+    "decided": ("✅ **{tid} {aid}** — {word} 으로 기록했습니다", "✅ **{tid} {aid}** — recorded as {word}"),
+    "completed": ("✅ **{tid}** 를 완료로 처리했습니다", "✅ **{tid}** marked as done"),
+    "cancelled": ("✅ **{tid}** 를 취소했습니다", "✅ **{tid}** cancelled"),
+    "resumed": ("✅ **{tid}** 를 다시 시작했습니다 — {ai} 이(가) 지난 기록에 이어서 진행합니다",
+                "✅ **{tid}** restarted — {ai} carries on from the earlier records"),
+    "assigned": ("✅ **{tid}** 담당: {agent}{ded}", "✅ **{tid}** assigned AI: {agent}{ded}"),
+    "anyone": ("누구나", "anyone"),
+    "model": ("✅ **{tid}** 의 모델을 {spec} 로 정했습니다", "✅ **{tid}** model set to {spec}"),
+    "model_clear": ("지정 해제", "none (any model)"),
+    "upload": ("📎 이 작업에 파일을 보내려면 [파일 올리기]({url}) 로 파일을 끌어다 놓고 **Commit changes** 를 누르세요 — "
+               "올라온 파일은 이 작업에 메시지로 들어갑니다.",
+               "📎 To send files to this task, drag them onto [Upload files]({url}) and press **Commit changes** — "
+               "the uploaded files arrive in this task as a message."),
+    "files_only": ("📎 파일은 새 작업 · 메시지에서만 받습니다 — 파일은 메시지로 다시 보내 주세요",
+                   "📎 Files are only taken with a new task or a message — send them again with a message"),
+    "more_in_thread": ("이어서 보낼 내용은 이 작업의 이슈 #{n} 에 댓글로 달아도 됩니다.",
+                       "You can also send follow-ups as comments on this task's issue #{n}."),
+    "files_up": ("📎 보낸 파일 {n}개를 결과물로 올렸습니다: {list}", "📎 Added {n} sent file(s) as artifacts: {list}"),
+    "file_failed": ("⚠️ 받지 못한 파일 **{name}** — {why}", "⚠️ Could not get **{name}** — {why}"),
+    "file_note": ("📎 {name} (받지 못함)", "📎 {name} (not received)"),
+    "sent_files": ("보낸 파일: {list}", "Sent files: {list}"),
+    "folder_failed": ("⚠️ 올린 파일을 받지 못했습니다 ({folder}) — {why}", "⚠️ Could not get the uploaded files ({folder}) — {why}"),
+    "files_came": ("**{tid}** 에 파일이 왔습니다{link}\n{summary}", "Files arrived for **{tid}**{link}\n{summary}"),
+    "reopened": ("↻ **{tid}** 를 다시 시작했습니다{note} — 이 이슈에서 이어서 주고받습니다{link}",
+                 "↻ **{tid}** restarted{note} — carry on in this issue{link}"),
+    "reopen_note": (" (메모: {note})", " (note: {note})"),
+    "deleted": ("🗑 **{tid}** 이(가) 삭제되어 이 이슈를 닫습니다.", "🗑 **{tid}** was deleted, so this issue is closed."),
+    "approval": ("🔔 **{aid}** 승인 요청: {title}{link}{pick}\n\n답글로 `승인 {aid}` · `수정 요청 {aid}: <이유>` · `거절 {aid}: <이유>`",
+                 "🔔 **{aid}** approval request: {title}{link}{pick}\n\n"
+                 "Reply with `approve {aid}` · `changes {aid}: <reason>` · `reject {aid}: <reason>`"),
+    "pick": ("\n선택할 항목: {items}\n고를 때는 두 번째 줄에 `선택: {ex}` 처럼 적습니다.",
+             "\nItems to choose from: {items}\nTo choose, write `Select: {ex}` on the second line."),
+    "done": ("**{tid}** 이(가) 완료되었습니다 🏁{link}", "**{tid}** is done 🏁{link}"),
+    "cancel_closed": ("**{tid}** 이(가) 취소되었습니다 — 다시 시작하려면 이 이슈에 `재개` 라고 댓글을 다세요{link}",
+                      "**{tid}** was cancelled — to restart it, comment `resume` on this issue{link}"),
+    # 전용 대화 안내 (dedicated_hint)
+    "ded_head": ("🔒 **전용 대화로 진행하는 작업입니다** — 지금 켜 둔 대기 모드 대화와 기본 실행기(`devtrack watch`)는 이 작업을 받지 않습니다. "
+                 "맡을 대화를 따로 열어야 시작됩니다.",
+                 "🔒 **This task runs in a dedicated conversation** — the conversations already in wait mode and the default runner "
+                 "(`devtrack watch`) do not take it. It starts only when you open a conversation for it."),
+    "ded_open": ("1. 작업할 컴퓨터에서 새 대화를 엽니다 (예: tmux 새 창에서 `{launch}`{named}).",
+                 "1. Open a new conversation on the machine where the work runs (e.g. `{launch}` in a new tmux window{named})."),
+    "ded_named": (" — 담당이 **{agent}** 이므로 이 이름으로 열어야 맡을 수 있습니다",
+                  " — the assigned AI is **{agent}**, so open it under that name"),
+    "ded_ask": ("2. 그 대화에 `{ask}` 라고 보냅니다 — 그 대화가 이 작업만 맡습니다.",
+                "2. Send `{ask}` — that conversation then works on this task only."),
+    "ded_wait": ("3. 이어서 `웹 지시 기다려줘` — {what}.", "3. Then send `Wait for web instructions` — {what}."),
+    "ded_wait_thread": ("이 이슈에 다는 댓글(메시지 · `승인 A-1` …)을 그 대화가 받습니다",
+                        "that conversation receives the comments on this issue (messages, `approve A-1` …)"),
+    "ded_wait_task": ("이 작업에 보내는 메시지 · 승인 결정을 그 대화가 받습니다",
+                      "that conversation receives the messages and approval decisions for this task"),
+    "ded_runner": ("사람 없이 돌리려면 대신 이 작업 하나만 맡는 실행기를 켜 두세요: `{cmd}`",
+                   "To run it unattended instead, start a runner for this task only: `{cmd}`"),
+    "ded_runner_only": ("작업할 컴퓨터에서 이 작업 하나만 맡는 실행기를 켜 두세요: `{cmd}`",
+                        "On the machine where the work runs, start a runner for this task only: `{cmd}`"),
+    "ded_model": ("모델이 **{spec}** 로 정해진 작업이라 대화도 그 모델이어야 합니다 (`/model` · `/effort`) — 실행기는 그 모델로 띄웁니다.",
+                  "The model is set to **{spec}**, so the conversation must use that model (`/model` · `/effort`) — "
+                  "the runner starts it with that model."),
+    "ded_moved": ("대화가 닫히면 새 대화에서 같은 말(`{ask}`)을 보내면 그 대화로 옮겨 이어 갑니다.",
+                  "If the conversation closes, send the same line (`{ask}`) in a new conversation and the task moves there."),
+    "ded_ask_text": ("{tid} 전용으로 진행해줘", "Work on {tid} in this conversation only (dedicated)"),
+    "ai_cmd": ("<AI 실행 명령>", "<AI command>"),
+}
+DECISION_LABEL = {"approve": ("승인", "approve"), "changes": ("수정 요청", "request changes"), "reject": ("거절", "reject")}
+
+
+def _t(lang, key, **kw):
+    ko, en = TEXT[key]
+    return (en if lang == "en" else ko).format(**kw)
+
+
+def _task_lang(store, tid):
+    """작업의 언어 (ko · en) — 작업이 없으면 None."""
+    if not tid:
+        return None
+    try:
+        return _lang.task_lang(store.load(tid))
+    except DevTrackError:
+        return None
+
+
+def _issue_lang(store, act, title, body):
+    """오류 답글의 언어: 그 작업의 언어 → 새 작업 지시면 제목 · 지시의 언어 → 이슈 글의 언어."""
+    got = _task_lang(store, act.get("task"))
+    if got:
+        return got
+    if act.get("kind") == "new_task":
+        return _lang.detect("{} {}".format(act.get("title") or "", act.get("instruction") or ""))
+    return _lang.detect("{} {}".format(title or "", HTML_COMMENT_RE.sub("", body or "")))
+
+
 def apply(store, act, issue_no, user, got=None, failed=None):
-    """할 일을 Store 에 기록한다 (웹의 실시간 모드와 같은 호출). → (작업 ID, 답글 한 줄).
+    """할 일을 Store 에 기록한다 (웹의 실시간 모드와 같은 호출). → (작업 ID, 답글 — 작업 언어로).
     got · failed: fetch_files 의 결과 — 새 작업 · 메시지면 '보낸 파일' 결과물로 올리고 글의 링크를 결과물 번호로 바꾼다."""
     got, failed = got or [], failed or []
     from .store import TASK_TYPES, PRIORITIES
     kind = act.get("kind")
     tid = act.get("task")
     if kind in ("refuse", "unknown"):
-        raise DevTrackError(act.get("reason") or "처리할 수 없는 내용입니다")
+        raise Refusal(act.get("reason") or "처리할 수 없는 내용입니다", en=act.get("reason_en") or "This could not be processed")
     if kind == "new_task":
         if not act.get("title"):
-            raise DevTrackError("제목이 없습니다")
+            raise Refusal("제목이 없습니다", en="There is no title")
         if act.get("type") not in TASK_TYPES:
-            raise DevTrackError("알 수 없는 유형: {} — {} 중 하나".format(act.get("type"), ", ".join(TASK_TYPES)))
+            raise Refusal("알 수 없는 유형: {} — {} 중 하나".format(act.get("type"), ", ".join(TASK_TYPES)),
+                          en="Unknown type: {} — one of {}".format(act.get("type"), ", ".join(TASK_TYPES)))
         if act.get("priority", "normal") not in PRIORITIES:
-            raise DevTrackError("우선순위는 높음 · 보통 · 낮음 중 하나")
+            raise Refusal("우선순위는 높음 · 보통 · 낮음 중 하나", en="Priority must be high, normal or low")
         review = None
         if act.get("review"):
             rounds = act.get("review_rounds")
@@ -857,58 +1000,64 @@ def apply(store, act, issue_no, user, got=None, failed=None):
                               status="queued", created_by=user, related=act.get("related") or [],
                               model=act.get("model") or None, effort=act.get("effort") or None, review=review,
                               tags=["issue-{}".format(issue_no)], dedicated=bool(act.get("dedicated")))
+        lg = _lang.task_lang(t)
         arts = []
         if got or failed:
             arts = store.add_sent_files(t["id"], got, issue=issue_no, rewrite=lambda a: link_files(
-                act.get("instruction") or "", t["id"], got, a, failed))
-        return t["id"], "\n".join(x for x in ["✅ **{}** 로 등록했습니다 — 담당: {} · 유형: {}".format(
-            t["id"], t.get("agent") or "-", TASK_TYPES.get(t["type"], t["type"])), files_summary(arts, failed)] if x)
+                act.get("instruction") or "", t["id"], got, a, failed, lang=lg))
+        return t["id"], "\n".join(x for x in [_t(
+            lg, "registered", tid=t["id"], agent=t.get("agent") or "-",
+            type=t["type"] if lg == "en" else TASK_TYPES.get(t["type"], t["type"]),
+            ded=_t(lg, "ded_mark") if t.get("dedicated") else ""),
+            files_summary(arts, failed, lg), dedicated_hint(t)] if x)
     if not tid:
-        raise DevTrackError("작업 번호를 찾지 못했습니다")
+        raise Refusal("작업 번호를 찾지 못했습니다", en="No task number was found")
+    lg = _task_lang(store, tid)
+    if not lg:
+        raise Refusal("{} 작업을 찾지 못했습니다".format(tid), en="Task {} was not found".format(tid))
     if kind == "comment":
         if not (act.get("message") or "").strip():
-            raise DevTrackError("보낼 내용이 없습니다")
-        store.load(tid)  # 없는 작업이면 파일을 올리기 전에 멈춘다
+            raise Refusal("보낼 내용이 없습니다", en="There is nothing to send")
         arts = store.add_sent_files(tid, got, issue=issue_no) if got else []
-        message = link_files(act["message"], tid, got, arts, failed) if (got or failed) else act["message"]
+        message = link_files(act["message"], tid, got, arts, failed, lang=lg) if (got or failed) else act["message"]
         store.add_user_comment(tid, message, artifact=act.get("artifact"), attachments=[a["id"] for a in arts])
-        return tid, "\n".join(x for x in ["✅ **{}** 에 메시지를 보냈습니다{}".format(
-            tid, " (결과물 {})".format(act["artifact"]) if act.get("artifact") else ""), files_summary(arts, failed)] if x)
+        return tid, "\n".join(x for x in [_t(lg, "sent", tid=tid, art=_t(lg, "sent_art", a=act["artifact"])
+                                             if act.get("artifact") else ""),
+                                          files_summary(arts, failed, lg)] if x)
     if kind == "decide":
         if not act.get("decision"):
-            raise DevTrackError("결정을 읽지 못했습니다 (승인 · 수정 요청 · 거절)")
+            raise Refusal("결정을 읽지 못했습니다 (승인 · 수정 요청 · 거절)",
+                          en="Could not read the decision (approve · changes · reject)")
         if act["decision"] == "changes" and not (act.get("comment") or "").strip():
-            raise DevTrackError("수정 요청에는 무엇을 고칠지 적어 주세요 (`수정 요청 A-1: <이유>`)")
+            raise Refusal("수정 요청에는 무엇을 고칠지 적어 주세요 (`수정 요청 A-1: <이유>`)",
+                          en="Say what to change in a change request (`changes A-1: <reason>`)")
         store.decide(tid, act["approval"], act["decision"], comment=act.get("comment") or "", by=user,
                      selected=act.get("selected"))
-        word = {"approve": "승인", "changes": "수정 요청", "reject": "거절"}[act["decision"]]
-        return tid, "✅ **{} {}** — {} 으로 기록했습니다".format(tid, act["approval"], word)
+        word = DECISION_LABEL[act["decision"]][1 if lg == "en" else 0]
+        return tid, _t(lg, "decided", tid=tid, aid=act["approval"], word=word)
     if kind == "complete":
         store.complete_task(tid, note=act.get("note") or "", author=user)
-        return tid, "✅ **{}** 를 완료로 처리했습니다".format(tid)
+        return tid, _t(lg, "completed", tid=tid)
     if kind == "cancel":
         store.cancel_task(tid, reason=act.get("note") or "", author=user)
-        return tid, "✅ **{}** 를 취소했습니다".format(tid)
+        return tid, _t(lg, "cancelled", tid=tid)
     if kind == "resume":
         t = store.resume_task(tid, note=act.get("note") or "", author=user)
-        return tid, "✅ **{}** 를 다시 시작했습니다 — {} 이(가) 지난 기록에 이어서 진행합니다".format(tid, t.get("agent") or "AI")
+        return tid, _t(lg, "resumed", tid=tid, ai=t.get("agent") or "AI")
     if kind == "assign":
         t = store.load(tid)
         if act.get("agent"):
             t = store.set_agent(tid, act["agent"], author=user)
         if act.get("dedicated") is not None:
             t = store.set_dedicated(tid, on=act["dedicated"], author=user)
-        return tid, "✅ **{}** 담당: {}{}".format(tid, t.get("agent") or "누구나",
-                                                 " · 전용 대화" if t.get("dedicated") else "")
+        return tid, "\n".join(x for x in [_t(lg, "assigned", tid=tid, agent=t.get("agent") or _t(lg, "anyone"),
+                                             ded=_t(lg, "ded_mark") if t.get("dedicated") else ""),
+                                          dedicated_hint(t, thread=False) if act.get("dedicated") else ""] if x)
     if kind == "model":
         store.set_model(tid, act.get("model"), act.get("effort"), author=user)
-        return tid, "✅ **{}** 의 모델을 {} 로 정했습니다".format(
-            tid, " · ".join(x for x in (act.get("model"), act.get("effort")) if x) or "지정 해제")
-    raise DevTrackError(act.get("reason") or "처리할 수 없는 내용입니다")
-
-
-HELP = ("이 이슈에 댓글을 달면 이 작업에 보내는 메시지가 됩니다 — `승인 A-1` · `수정 요청 A-1: <이유>` · `거절 A-1: <이유>` · "
-        "`완료` · `취소` 도 됩니다. 작업이 끝나면 이 이슈를 닫습니다 (취소로 닫힌 뒤 `재개` 댓글을 달면 다시 엽니다).")
+        return tid, _t(lg, "model", tid=tid, spec=" · ".join(x for x in (act.get("model"), act.get("effort")) if x)
+                       or _t(lg, "model_clear"))
+    raise Refusal(act.get("reason") or "처리할 수 없는 내용입니다", en=act.get("reason_en") or "This could not be processed")
 
 
 class Poller(object):
@@ -996,6 +1145,44 @@ def _site(cfg, st):
     return s if s.endswith("/") or not s else s + "/"
 
 
+def dedicated_hint(t, thread=True):
+    """전용 대화로 정했고 아직 맡은 대화가 없는 작업이면, 맡을 대화를 여는 방법 (답글에 붙임 — 작업 언어로). 아니면 빈 글.
+    지금 켜 둔 대기 모드 대화 · 기본 실행기는 이 작업을 받지 않으므로 사용자가 따로 열어야 시작된다.
+    thread: 이 이슈가 그 작업의 대화 이슈 (새 작업 이슈) — 아니면(담당 지정 같은 한 번짜리 이슈) 댓글 안내를 빼고 말한다."""
+    from .store import agent_key, dedication, is_unassigned
+    from . import models
+    d = dedication(t)
+    if not d or d.get("key"):
+        return ""
+    lg = _lang.task_lang(t)
+    tid, agent = t["id"], t.get("agent") or "Claude"
+    codex = agent_key(agent) == "codex"
+    plain = is_unassigned(agent) or agent_key(agent) == "claude"
+    if codex:
+        watch = "devtrack watch --codex --task {}".format(tid)
+    elif plain or agent_key(agent).startswith("claude"):
+        watch = "devtrack watch --claude --task {}".format(tid)
+    else:
+        watch = "devtrack watch --agent {} --task {} -- {}".format(shlex.quote(agent), tid, _t(lg, "ai_cmd"))
+    ask = _t(lg, "ded_ask_text", tid=tid)
+    lines = ["", _t(lg, "ded_head")]
+    if not codex:
+        launch = "claude" if plain else "DEVTRACK_AGENT={} claude".format(shlex.quote(agent))
+        lines += [_t(lg, "ded_open", launch=launch, named="" if plain else _t(lg, "ded_named", agent=agent)),
+                  _t(lg, "ded_ask", ask=ask),
+                  _t(lg, "ded_wait", what=_t(lg, "ded_wait_thread" if thread else "ded_wait_task")),
+                  "",
+                  _t(lg, "ded_runner", cmd=watch)]
+    else:
+        lines.append(_t(lg, "ded_runner_only", cmd=watch))
+    spec = models.spec_label(*models.task_spec(t))
+    if spec:
+        lines.append(_t(lg, "ded_model", spec=spec))
+    if not codex:
+        lines.append(_t(lg, "ded_moved", ask=ask))
+    return "\n".join(lines)
+
+
 def _link(cfg, st, tid, page=""):
     s = _site(cfg, st)
     return " — {}#/task/{}{}".format(s, tid, page) if s else ""
@@ -1044,16 +1231,18 @@ def _poll(store, cfg, st, gh, user, done):
                                                branch=_branch(cfg, st, gh) if folder else None, folder=folder)
         except DevTrackError as e:
             st["issues"][key] = {"task": act.get("task"), "kind": "error", "closed": True}
-            _say(gh, st, it["number"], "⚠️ 처리하지 못했습니다: {}".format(e))
+            lg = _issue_lang(store, act, it.get("title"), it.get("body"))
+            _say(gh, st, it["number"], _t(lg, "fail", e=_err(e, lg)))
             _close(gh, it["number"], "not_planned")
             done.append("#{} 처리 실패: {}".format(it["number"], e))
             continue
+        lg = _task_lang(store, tid) or "ko"
         if act["kind"] == "new_task":
-            st["issues"][key] = {"task": tid, "kind": "thread", "closed": False, "notified": []}
+            st["issues"][key] = {"task": tid, "kind": "thread", "closed": False, "notified": [], "lang": lg}
             tf = folder or thread_folder(it["number"])
             if cfg.get("files") is not False:
                 st["folders"][tf] = {"task": tid, "issue": it["number"], "seen": seen or {}}
-            _say(gh, st, it["number"], "{}\n\n{}".format(_linked(msg, _link(cfg, st, tid)), _help(cfg, st, gh, tf)))
+            _say(gh, st, it["number"], "{}\n\n{}".format(_linked(msg, _link(cfg, st, tid)), _help(cfg, st, gh, tf, lg)))
         else:
             if act["kind"] == "resume":
                 _mark_resumed(st, tid)
@@ -1063,7 +1252,7 @@ def _poll(store, cfg, st, gh, user, done):
                                          "until": time.time() + FOLDER_WAIT}
             thread = next((n for n, v in st["issues"].items() if v.get("task") == tid and v.get("kind") == "thread"
                            and not v.get("closed")), None)
-            more = "\n\n이어서 보낼 내용은 이 작업의 이슈 #{} 에 댓글로 달아도 됩니다.".format(thread) if thread else ""
+            more = "\n\n" + _t(lg, "more_in_thread", n=thread) if thread else ""
             _say(gh, st, it["number"], "{}{}".format(_linked(msg, _link(cfg, st, tid)), more))
             _close(gh, it["number"], "completed")
         done.append("#{} → {}".format(it["number"], msg.replace("✅ ", "").replace("**", "")))
@@ -1086,7 +1275,8 @@ def _poll(store, cfg, st, gh, user, done):
         try:
             tid, msg, _ = _apply_with_files(store, gh, act, num, user, c.get("body"))
         except DevTrackError as e:
-            _say(gh, st, num, "⚠️ 처리하지 못했습니다: {}".format(e))
+            lg = _task_lang(store, info["task"]) or info.get("lang") or "ko"
+            _say(gh, st, num, _t(lg, "fail", e=_err(e, lg)))
             done.append("#{} 댓글 처리 실패: {}".format(num, e))
             continue
         if act["kind"] == "resume":
@@ -1110,7 +1300,7 @@ def _apply_with_files(store, gh, act, number, user, body, branch=None, folder=No
     if act.get("kind") not in ("new_task", "comment"):
         tid, msg = apply(store, act, number, user)
         if folder or any(rest for _, _, _, rest in links):
-            msg += "\n📎 파일은 새 작업 · 메시지에서만 받습니다 — 파일은 메시지로 다시 보내 주세요"
+            msg += "\n" + _t(_task_lang(store, tid) or "ko", "files_only")
         return tid, msg, None
     if not links and not folder:
         tid, msg = apply(store, act, number, user)
@@ -1124,7 +1314,7 @@ def _apply_with_files(store, gh, act, number, user, body, branch=None, folder=No
                 more, bad, seen = fetch_folder(gh, folder, branch or "main", tmp)
                 got, failed = got + more, failed + bad
             except GitHubError as e:
-                failed.append(dict(match=None, url=folder, name=folder + "/", reason=_file_error(e)))
+                failed.append(_failed(None, folder, folder + "/", _file_error(e), _file_error(e, True)))
         tid, msg = apply(store, act, number, user, got=got, failed=failed)
         return tid, msg, seen
     finally:
@@ -1143,12 +1333,12 @@ def _branch(cfg, st, gh):
     return b
 
 
-def _help(cfg, st, gh, folder):
-    """새 작업 이슈의 첫 답글 — 댓글로 할 수 있는 일과, 이 작업에 파일을 보내는 '파일 올리기' 주소."""
+def _help(cfg, st, gh, folder, lang="ko"):
+    """새 작업 이슈의 첫 답글 — 댓글로 할 수 있는 일과, 이 작업에 파일을 보내는 '파일 올리기' 주소 (작업 언어로)."""
+    help_text = HELP_EN if lang == "en" else HELP
     if cfg.get("files") is False:
-        return HELP
-    return HELP + ("\n\n📎 이 작업에 파일을 보내려면 [파일 올리기]({}) 로 파일을 끌어다 놓고 **Commit changes** 를 누르세요 — "
-                   "올라온 파일은 이 작업에 메시지로 들어갑니다.".format(upload_url(gh.repo, _branch(cfg, st, gh), folder)))
+        return help_text
+    return help_text + "\n\n" + _t(lang, "upload", url=upload_url(gh.repo, _branch(cfg, st, gh), folder))
 
 
 def _drop_folders(st, number):
@@ -1177,21 +1367,23 @@ def _watch_folders(store, cfg, st, gh, done):
                 if e.status not in (401, 403):
                     raise
                 info["error"] = _file_error(e)
-                _say(gh, st, info["issue"], "⚠️ 올린 파일을 받지 못했습니다 ({}) — {}".format(folder, info["error"]))
+                lg = _task_lang(store, info["task"]) or "ko"
+                _say(gh, st, info["issue"], _t(lg, "folder_failed", folder=folder, why=_file_error(e, lg == "en")))
                 continue
             info["seen"] = seen
             if not got and not failed:
                 continue
             tid = info["task"]
+            lg = _task_lang(store, tid) or "ko"
             try:
                 arts = store.add_sent_files(tid, got, issue=info["issue"]) if got else []
-                store.add_user_comment(tid, link_files("", tid, got, arts, failed),
+                store.add_user_comment(tid, link_files("", tid, got, arts, failed, lang=lg),
                                        attachments=[a["id"] for a in arts])
             except DevTrackError as e:  # 작업이 지워진 경우 등
                 info["error"] = str(e)
                 continue
-            summary = files_summary(arts, failed)
-            _say(gh, st, info["issue"], "**{}** 에 파일이 왔습니다{}\n{}".format(tid, _link(cfg, st, tid), summary))
+            summary = files_summary(arts, failed, lg)
+            _say(gh, st, info["issue"], _t(lg, "files_came", tid=tid, link=_link(cfg, st, tid), summary=summary))
             done.append("#{} 폴더 {} → {}: {}".format(info["issue"], folder, tid, summary.replace("**", "")))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -1240,8 +1432,9 @@ def _reopen_if_resumed(store, cfg, st, gh, num, info, done):
     info.pop("closed_for", None)
     st["folders"].update(info.pop("folders", None) or {})
     note = (t.get("resumed") or {}).get("note")
-    _say(gh, st, num, "↻ **{}** 를 다시 시작했습니다{} — 이 이슈에서 이어서 주고받습니다{}".format(
-        info["task"], " (메모: {})".format(note) if note else "", _link(cfg, st, info["task"])))
+    lg = _lang.task_lang(t)
+    _say(gh, st, num, _t(lg, "reopened", tid=info["task"], note=_t(lg, "reopen_note", note=note) if note else "",
+                         link=_link(cfg, st, info["task"])))
     done.append("#{} 다시 엶 ({} 재개)".format(num, info["task"]))
 
 
@@ -1258,29 +1451,29 @@ def _follow_up(store, cfg, st, gh, done):
         try:
             t = store.load(tid)
         except DevTrackError:
-            _say(gh, st, num, "🗑 **{}** 이(가) 삭제되어 이 이슈를 닫습니다.".format(tid))
+            _say(gh, st, num, _t(info.get("lang") or "ko", "deleted", tid=tid))
             _close(gh, num, "not_planned")
             info["closed"] = True
             _drop_folders(st, num)
             continue
+        lg = _lang.task_lang(t)
+        info["lang"] = lg  # 작업이 지워진 뒤 알릴 때 쓴다
         notified = info.setdefault("notified", [])
         for a in t.get("approvals", []):
             if a.get("status") != "pending" or a["id"] in notified:
                 continue
             notified.append(a["id"])
             choices = a.get("choices") or []
-            pick = ("\n선택할 항목: {}\n고를 때는 두 번째 줄에 `선택: {}` 처럼 적습니다.".format(
-                ", ".join("{}{}".format(x.get("id"), " ({})".format(x.get("label") or x.get("title"))
-                                        if x.get("label") or x.get("title") else "")
-                          for x in choices if isinstance(x, dict)),
-                ", ".join(x.get("id") for x in choices[:2] if isinstance(x, dict))) if choices else "")
-            _say(gh, st, num, "🔔 **{}** 승인 요청: {}{}{}\n\n답글로 `승인 {}` · `수정 요청 {}: <이유>` · `거절 {}: <이유>`".format(
-                a["id"], a.get("title") or "", _link(cfg, st, tid, "/approvals"), pick, a["id"], a["id"], a["id"]))
+            pick = _t(lg, "pick", items=", ".join("{}{}".format(x.get("id"), " ({})".format(x.get("label") or x.get("title"))
+                                                              if x.get("label") or x.get("title") else "")
+                                                for x in choices if isinstance(x, dict)),
+                      ex=", ".join(x.get("id") for x in choices[:2] if isinstance(x, dict))) if choices else ""
+            _say(gh, st, num, _t(lg, "approval", aid=a["id"], title=a.get("title") or "",
+                                 link=_link(cfg, st, tid, "/approvals"), pick=pick))
             done.append("#{} 에 {} 승인 요청을 알림".format(num, a["id"]))
         if t.get("status") in ("done", "cancelled"):
-            word = "완료되었습니다 🏁" if t["status"] == "done" else \
-                "취소되었습니다 — 다시 시작하려면 이 이슈에 `재개` 라고 댓글을 다세요"
-            _say(gh, st, num, "**{}** 이(가) {}{}".format(tid, word, _link(cfg, st, tid)))
+            _say(gh, st, num, _t(lg, "done" if t["status"] == "done" else "cancel_closed", tid=tid,
+                                 link=_link(cfg, st, tid)))
             _close(gh, num, "completed" if t["status"] == "done" else "not_planned")
             info["closed"] = True
             if t["status"] == "cancelled":  # 재개하면 다시 연다 — 지켜보던 폴더도 그때 되살린다
