@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import sys
@@ -166,6 +167,30 @@ def _dedicated_brief(t, keep_done=False):
 # 작업이 완료되면 묶임이 끝난다 (취소한 작업은 재개할 수 있으므로 그대로 둔다).
 def session_key(session):
     return hashlib.sha1(str(session).encode("utf-8")).hexdigest()[:16] if session else None
+
+
+RUNNER_ONLY_AGENTS = ("codex", "gemini")  # 대기 모드 대화가 없어 전용 실행기로만 맡기는 AI
+
+
+def dedicated_launch(agent):
+    """전용 대화를 열 명령 — Claude 대화 (직접 지은 이름이면 DEVTRACK_AGENT 로 그 이름을 줌). Codex · Gemini 는 실행기로만 (None).
+    웹 app.js dedicatedHow 와 같은 규칙 — 함께 고칠 것."""
+    key = agent_key(agent)
+    if key in RUNNER_ONLY_AGENTS:
+        return None
+    if is_unassigned(agent) or key == "claude":
+        return "claude"
+    return "DEVTRACK_AGENT={} claude".format(shlex.quote(agent))
+
+
+def dedicated_runner(agent, tid, ai_cmd="<AI 실행 명령>"):
+    """전용 작업 하나만 맡는 실행기 명령 (담당 AI 에 맞게). 웹 app.js dedicatedHow 와 같은 규칙 — 함께 고칠 것."""
+    key = agent_key(agent)
+    if key == "codex":
+        return "devtrack watch --codex --task {}".format(tid)
+    if is_unassigned(agent) or key.startswith("claude"):
+        return "devtrack watch --claude --task {}".format(tid)
+    return "devtrack watch --agent {} --task {} -- {}".format(shlex.quote(agent), tid, ai_cmd)
 
 
 def dedication(t):

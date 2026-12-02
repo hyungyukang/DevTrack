@@ -22,7 +22,7 @@ from . import DevTrackError, __version__, access, gitops, lang as _lang, mailbox
 from .store import (
     APPROVAL_KINDS, DOC_KINDS, DOC_VERDICT_LABEL, LOG_KINDS, PRIORITIES, SEVERITIES, STATUSES, TASK_TYPES, TYPE_SKILLS, USER,
     REVIEW_ROUNDS_DEFAULT, REVIEW_ROUNDS_MAX, Store, agent_key, is_unassigned, normalize_item_id, normalize_task_id,
-    NOTE_SOFT, NOTE_STALE, dedication, session_key,
+    NOTE_SOFT, NOTE_STALE, dedicated_launch, dedicated_runner, dedication, session_key,
     pid_alive,
     now as now_iso, _choice_labels,
 )
@@ -286,8 +286,7 @@ def cmd_new(store, args):
     if bind:
         _info(DEDICATED_HINT.format(t["id"]))
     elif args.dedicated:
-        _info("→ 전용 대화로 진행: 새 대화를 열어 \"{0} 전용으로 진행해줘\" 라고 보내면 그 대화가 devtrack start {0} --dedicated 로 "
-              "맡습니다 (실행기: devtrack watch --claude --task {0})".format(t["id"]))
+        _info("→ 전용 대화로 진행: " + _dedicated_how(t["id"], t.get("agent")))
     _out(args, t, t["id"])
 
 
@@ -364,7 +363,9 @@ def cmd_dedicate(store, args):
         return
     if args.by_user:
         t = store.set_dedicated(args.task, author=USER)
-        _out(args, t, "{} 전용 대화로 진행 — 맡을 대화가 devtrack start {} --dedicated 로 시작합니다".format(t["id"], t["id"]))
+        _out(args, t, "{} 전용 대화로 진행 — {}".format(t["id"], _dedicated_how(t["id"], t.get("agent")))
+             if not (dedication(t) or {}).get("key") else "{} 전용 대화 — 이미 {} 의 대화가 맡고 있습니다".format(
+                 t["id"], dedication(t).get("agent") or "AI"))
         return
     key = _session_key()
     if not key:
@@ -393,6 +394,8 @@ def cmd_assign(store, args):
          "{} 담당: {}{}".format(t["id"], t.get("agent") or "누구나",
                                " · 전용 대화 ({})".format("{} 의 대화가 맡음".format(d.get("agent") or "AI") if d.get("key")
                                                        else "맡을 대화 기다리는 중") if d else ""))
+    if d and not d.get("key") and not args.json:
+        _info("→ " + _dedicated_how(t["id"], t.get("agent")))
 
 
 def cmd_step(store, args):
@@ -1690,14 +1693,15 @@ def _bind_key(store, args, t):
     d = dedication(t)
     if not (getattr(args, "dedicated", False) or d):
         return None
-    if d and d.get("key") == _session_key():
-        return None
     key = _session_key()
+    if d and d.get("key") and d["key"] == key:
+        return None  # 이미 이 대화가 맡음 (대화를 모를 때 None == None 으로 잘못 맞지 않게)
     if not key:
         if not getattr(args, "dedicated", False):
             return None  # 사람이 터미널에서 시작 — 묶지 않는다
         raise DevTrackError("이 대화를 알 수 없어 전용 대화로 묶을 수 없습니다 — Claude Code · Codex 대화 안에서 실행하세요 "
-                            "(다른 AI 는 DEVTRACK_SESSION=<대화 이름> 을 함께 주거나, 실행기 devtrack watch --task {})".format(t["id"]))
+                            "(다른 AI 는 DEVTRACK_SESSION=<대화 이름> 을 함께 주거나, 실행기 {})".format(
+                                dedicated_runner(t.get("agent"), t["id"])))
     other = store.session_dedication(key)
     if other and other["id"] != t["id"]:
         raise DevTrackError("이 대화는 이미 {} ({}) 전용입니다 — 한 대화는 한 작업만 맡습니다. 새 대화에서 시작하세요".format(
@@ -1767,20 +1771,30 @@ def _session_held_lines(held):
             continue
         seen.append(it["task_id"])
         if it.get("held_for") == "dedicated":
-            out.append(_dedicated_line(it["task_id"], it["title"], it.get("dedicated") or {}))
+            out.append(_dedicated_line(it["task_id"], it["title"], it.get("dedicated") or {}, it.get("agent")))
         else:
             out.append("[다른 대화가 리뷰] {} {} — 이 대화가 개발한 {} 의 리뷰라 다른 대화(실행기 devtrack watch 등)가 처리합니다".format(
                 it["task_id"], it["title"], it.get("review_of")))
     return out
 
 
-def _dedicated_line(tid, title, d):
+def _dedicated_line(tid, title, d, agent=None):
     if d.get("key"):
         return "[전용 대화] {} {} — {} 의 다른 대화가 이 작업만 맡아 진행합니다. 이 대화에서는 손대지 마세요".format(
             tid, title, d.get("agent") or "AI")
-    return ("[전용 대화 대기] {0} {1} — 사용자가 전용 대화로 하기로 한 작업입니다. 이 대화에서는 시작하지 말고, 사용자에게 "
-            "새 대화를 열어 \"{0} 전용으로 진행해줘\" 라고 보내라고 알려 주세요 (그 대화가 devtrack start {0} --dedicated 로 맡음). "
-            "실행기로 돌리려면 devtrack watch --claude --task {0}").format(tid, title)
+    return "[전용 대화 대기] {} {} — 사용자가 전용 대화로 하기로 한 작업입니다. 이 대화에서는 시작하지 말고 사용자에게 알려 주세요: {}".format(
+        tid, title, _dedicated_how(tid, agent))
+
+
+def _dedicated_how(tid, agent):
+    """전용 대화 대기 작업을 맡기는 법 — 담당 AI 에 맞게 (대화를 여는 명령 · 실행기 명령, 웹 · 우편함 답글과 같은 명령)."""
+    launch = dedicated_launch(agent)
+    runner = dedicated_runner(agent, tid)
+    if not launch:
+        return "이 작업 하나만 맡는 실행기를 켜 두면 맡습니다: {}".format(runner)
+    return ("새 대화{0}를 열어 \"{1} 전용으로 진행해줘\" 라고 보내면 그 대화가 맡습니다 (devtrack start {1} --dedicated). "
+            "사람 없이 돌리려면 이 작업 하나만 맡는 실행기: {2}").format(
+                "" if launch == "claude" else "(담당이 {} 이므로 {} 로 연 대화)".format(agent, launch), tid, runner)
 
 
 def _shell_command(tool_input):
@@ -2516,8 +2530,7 @@ def _dedicated_text(t):
     if d.get("key"):
         return "{} 의 대화가 맡음{} — 다른 대화 · 실행기는 이 작업을 받지 않음".format(
             d.get("agent") or "AI", " (이 대화)" if d["key"] == _session_key() else "")
-    return "맡을 대화 기다리는 중 — 새 대화에서 devtrack start {} --dedicated (또는 devtrack watch --task {})".format(
-        t["id"], t["id"])
+    return "맡을 대화 기다리는 중 — " + _dedicated_how(t["id"], t.get("agent"))
 
 
 def _show_brief(store, t):

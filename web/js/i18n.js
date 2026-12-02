@@ -883,6 +883,8 @@ const EN = {
   '전용': 'Dedicated',
   '맡을 전용 대화 없음': 'no dedicated conversation yet',
   '전용 대화가 기다리지 않음': 'dedicated conversation not waiting',
+  '<작업 번호>': '<task ID>',
+  '사람 없이 돌리려면 GitHub 이슈나 터미널 명령으로 등록한 뒤, 등록된 작업 번호로 전용 실행기를 켜 두세요 — <code>{cmd}</code> (이슈 답글에도 나옵니다).': 'To run it unattended, register it with a GitHub issue or the terminal command, then start a dedicated runner with its task ID — <code>{cmd}</code> (the issue reply shows it too).',
   '전용 대화가 맡습니다 — 작업 화면에서 여는 방법을 보세요': 'A dedicated conversation takes it — see the task page for how to open one',
   '전용 대화: 지시문을 붙여 넣은 대화가 이 작업 전용이 됩니다 — 새 대화에 붙여 넣으세요.': 'Dedicated conversation: the conversation you paste this into will work on this task only — paste it into a new conversation.',
 };

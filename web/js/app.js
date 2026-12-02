@@ -2839,13 +2839,14 @@ function dedicatedInfo(t) {
   return { bound: false, label: L('전용 대화 대기'), title: L('전용 대화로 진행합니다 — 맡을 대화가 아직 없습니다') };
 }
 
-/** 전용 대화를 여는 말 · 실행기 명령 (담당 AI 에 맞게) */
+/** 전용 대화를 여는 말 · 실행기 명령 (담당 AI 에 맞게). store.dedicated_launch · dedicated_runner 와 같은 규칙 — 함께 고칠 것.
+ *  codex: 대기 모드 대화가 없어 실행기로만 맡기는 AI (Codex · Gemini) */
 function dedicatedHow(t) {
   const a = String(t.agent ?? '').trim();
   const ask = L('{id} 전용으로 진행해줘', { id: t.id });
-  const codex = sameAgent(a, 'Codex');
+  const codex = sameAgent(a, 'Codex') || sameAgent(a, 'Gemini');
   const plain = isUnassigned(a) || sameAgent(a, 'Claude');
-  const watchCmd = codex ? `devtrack watch --codex --task ${t.id}` : plain || /^claude/i.test(a) ? `devtrack watch --claude --task ${t.id}`
+  const watchCmd = sameAgent(a, 'Codex') ? `devtrack watch --codex --task ${t.id}` : plain || /^claude/i.test(a) ? `devtrack watch --claude --task ${t.id}`
     : `devtrack watch --agent ${shellQuote(a)} --task ${t.id} -- ${L('<AI 실행 명령>')}`;
   const term = `${plain ? '' : `DEVTRACK_AGENT=${shellQuote(a)} `}claude ${shellQuote(ask)}`;
   return { ask, watchCmd, term, codex, plain };
@@ -3119,8 +3120,14 @@ async function submitNewTask(ev) {
   ].filter((x) => x !== null).filter((x, i, arr) => x !== '' || (arr[i - 1] !== '' && i > 0)).join('\n');
   openModal({
     title: L('{ai}에게 보낼 작업 지시', { ai }),
-    body: html`<p>${L('정적 모드에서는 웹에서 직접 저장할 수 없습니다. 아래 지시문을 {ai} 세션에 붙여넣으세요.', { ai })}</p>${data.dedicated ? html`<p class="form-note">${icon('lock')} <span>${L('전용 대화: 지시문을 붙여 넣은 대화가 이 작업 전용이 됩니다 — 새 대화에 붙여 넣으세요.')}</span></p>` : ''}${ghIssueBlock({ title: data.title, body: msg, ai, files: true })}${copyBlock(L('{ai}에게 보낼 메시지', { ai }), msg)}${copyBlock(L('또는 터미널에서 직접 등록'), cmd)}`,
+    body: html`<p>${L('정적 모드에서는 웹에서 직접 저장할 수 없습니다. 아래 지시문을 {ai} 세션에 붙여넣으세요.', { ai })}</p>${data.dedicated ? staticDedicatedNote(data) : ''}${ghIssueBlock({ title: data.title, body: msg, ai, files: true })}${copyBlock(L('{ai}에게 보낼 메시지', { ai }), msg)}${copyBlock(L('또는 터미널에서 직접 등록'), cmd)}`,
   });
+}
+
+/** 정적 모드 새 작업 지시 창의 전용 대화 안내: 붙여 넣은 대화가 맡거나, 등록한 뒤 전용 실행기로 */
+function staticDedicatedNote(data) {
+  const how = dedicatedHow({ id: L('<작업 번호>'), agent: data.agent });
+  return html`<div class="form-note">${icon('lock')}<span>${how.codex ? '' : html`${L('전용 대화: 지시문을 붙여 넣은 대화가 이 작업 전용이 됩니다 — 새 대화에 붙여 넣으세요.')} `}${LH('사람 없이 돌리려면 GitHub 이슈나 터미널 명령으로 등록한 뒤, 등록된 작업 번호로 전용 실행기를 켜 두세요 — <code>{cmd}</code> (이슈 답글에도 나옵니다).', { cmd: how.watchCmd })}</span></div>`;
 }
 
 // ====================================================================== 화면: 오류

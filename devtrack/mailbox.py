@@ -1141,26 +1141,19 @@ def dedicated_hint(t, thread=True):
     """전용 대화로 정했고 아직 맡은 대화가 없는 작업이면, 맡을 대화를 여는 방법 (답글에 붙임 — 작업 언어로). 아니면 빈 글.
     지금 켜 둔 대기 모드 대화 · 기본 실행기는 이 작업을 받지 않으므로 사용자가 따로 열어야 시작된다.
     thread: 이 이슈가 그 작업의 대화 이슈 (새 작업 이슈) — 아니면(담당 지정 같은 한 번짜리 이슈) 댓글 안내를 빼고 말한다."""
-    from .store import agent_key, dedication, is_unassigned
+    from .store import dedicated_launch, dedicated_runner, dedication
     from . import models
     d = dedication(t)
     if not d or d.get("key"):
         return ""
     lg = _lang.task_lang(t)
     tid, agent = t["id"], t.get("agent") or "Claude"
-    codex = agent_key(agent) == "codex"
-    plain = is_unassigned(agent) or agent_key(agent) == "claude"
-    if codex:
-        watch = "devtrack watch --codex --task {}".format(tid)
-    elif plain or agent_key(agent).startswith("claude"):
-        watch = "devtrack watch --claude --task {}".format(tid)
-    else:
-        watch = "devtrack watch --agent {} --task {} -- {}".format(shlex.quote(agent), tid, _t(lg, "ai_cmd"))
+    watch = dedicated_runner(agent, tid, _t(lg, "ai_cmd"))
+    launch = dedicated_launch(agent)
     ask = _t(lg, "ded_ask_text", tid=tid)
     lines = ["", _t(lg, "ded_head")]
-    if not codex:
-        launch = "claude" if plain else "DEVTRACK_AGENT={} claude".format(shlex.quote(agent))
-        lines += [_t(lg, "ded_open", launch=launch, named="" if plain else _t(lg, "ded_named", agent=agent)),
+    if launch:
+        lines += [_t(lg, "ded_open", launch=launch, named="" if launch == "claude" else _t(lg, "ded_named", agent=agent)),
                   _t(lg, "ded_ask", ask=ask),
                   _t(lg, "ded_wait", what=_t(lg, "ded_wait_thread" if thread else "ded_wait_task")),
                   "",
@@ -1170,7 +1163,7 @@ def dedicated_hint(t, thread=True):
     spec = models.spec_label(*models.task_spec(t))
     if spec:
         lines.append(_t(lg, "ded_model", spec=spec))
-    if not codex:
+    if launch:
         lines.append(_t(lg, "ded_moved", ask=ask))
     return "\n".join(lines)
 
