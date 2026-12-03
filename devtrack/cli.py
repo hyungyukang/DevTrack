@@ -2156,7 +2156,7 @@ def find_claude():
     raise DevTrackError("claude 명령을 찾을 수 없습니다 — Claude Code CLI 를 설치하거나 DEVTRACK_CLAUDE 에 경로를 지정하세요")
 
 
-def _watch_prompt(agent, tid, items, fresh=False):
+def _watch_prompt(agent, tid, items, fresh=False, gaps=None):
     lines = [
         "DevTrack 에 {} 에게 온 새 입력이 있습니다. (devtrack watch 가 이 세션을 실행했습니다)".format(agent),
         "이번 실행에서는 {} 작업만 처리하세요. 기록 규칙은 AGENTS.md · CLAUDE.md 의 DevTrack 규칙을 따르고, "
@@ -2171,6 +2171,14 @@ def _watch_prompt(agent, tid, items, fresh=False):
             "파일은 이번 입력에 필요한 것만 엽니다.".format(tid),
             "",
         ]
+        if gaps:  # 이전 대화가 메모를 정리하지 못함 (이어 갈 이전 대화 없음 · 정리 실패 · 직접 적은 명령)
+            lines += [
+                "인계 메모가 아직 최신이 아닙니다 (빠진 것: {1}). 입력을 처리하기 전에 devtrack show {0} 의 기록(특히 메모 뒤)을 "
+                "보고 메모의 '결정 · 사용자 지시' · '주의할 점 (함정 · 실패한 시도)' · '남은 일 · 열린 질문' 을 먼저 채워 "
+                "devtrack note {0} - 로 저장하세요 (지금 메모: devtrack note {0}, 없으면 틀: devtrack note {0} --template). "
+                "기록에 없는 것은 지어내지 말고, 할 말이 없는 칸은 '없음' 이라고 적습니다.".format(tid, ", ".join(gaps)),
+                "",
+            ]
     lines += [
         "- 작업 내용과 지금까지의 기록: devtrack show {}".format(tid),
         "- [새 작업] 이면 devtrack start {} 로 시작하고 지시대로 진행합니다. 지시에 /review-pr 같은 스킬 호출이 있으면 "
@@ -2267,9 +2275,22 @@ def _watch_handoff(store, args, agent, tid, cmd_for, cwd, env, out_path, tick, e
     if after > before:
         _watch_log(store, tid, "새 대화로 넘기기 전에 이전 대화가 인계 메모를 정리했습니다", author=agent)
     else:
-        _watch_log(store, tid, "이전 대화가 인계 메모를 고치지 못했습니다 — 그래도 새 대화로 시작합니다", kind="warning",
+        _watch_log(store, tid, "이전 대화가 인계 메모를 고치지 못했습니다 — 새 대화가 기록을 보고 먼저 채웁니다", kind="warning",
                    detail="메모에서 빠진 것: {} (종료 코드 {})".format(", ".join(gaps), rc), author=agent)
     return None
+
+
+def _fresh_prompt(store, agent, tid, items, handed):
+    """새 대화(watch --fresh)의 프롬프트. 이전 대화의 정리 차례 뒤에도 메모가 최신이 아니거나 정리할 이전 대화가 없었으면
+    (handed=False — VS Code 에서 하던 작업 · 대화 기록이 지워짐 · 직접 적은 명령) 새 대화가 기록을 보고 메모부터 채우게 한다."""
+    try:
+        gaps = store.note_handoff_gaps(store.load(tid))
+    except DevTrackError:
+        gaps = []
+    if gaps and not handed:
+        _watch_log(store, tid, "새 대화가 기록을 보고 인계 메모부터 채웁니다", author=agent,
+                   detail="메모에서 빠진 것: {}".format(", ".join(gaps)))
+    return _watch_prompt(agent, tid, items, fresh=True, gaps=gaps)
 
 
 def _stamp(msg):
@@ -2457,12 +2478,15 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
             if want_effort:
                 c += ["-c", 'model_reasoning_effort="{}"'.format(want_effort)]
             return c + ([session] if session else []) + [text or prompt]
-        if fresh and resume:
+        handed = bool(fresh and resume)
+        if handed:
             stopped = _watch_handoff(store, args, agent, tid, lambda text: codex_cmd(resume, text), cwd, env,
                                      events, tick, _codex_echo)
             if stopped:
                 return _watch_stopped(store, agent, tid, stopped)
             resume = None
+        if fresh:
+            prompt = _fresh_prompt(store, agent, tid, items, handed)
         session = resume
         cmd = codex_cmd(session)
     elif kind == "claude":
@@ -2483,18 +2507,22 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
                 c += ["--effort", want_effort]
             c += ["--add-dir", store.root] + ([store.publish_dir] if store.publish_dir else [])
             return c
-        if fresh and resume:
+        handed = bool(fresh and resume)
+        if handed:
             stopped = _watch_handoff(store, args, agent, tid, lambda text: claude_cmd(resume, True, text), cwd, env,
                                      last_msg, tick, None)
             if stopped:
                 return _watch_stopped(store, agent, tid, stopped)
             resume = None
+        if fresh:
+            prompt = _fresh_prompt(store, agent, tid, items, handed)
         session = resume or str(uuid.uuid4())
         cmd = claude_cmd(session, bool(resume))
     else:
-        cmd = extra + [prompt]
         if fresh:
             env["DEVTRACK_FRESH"] = "1"  # 직접 적은 명령: 이전 대화를 이어 가지 말라는 뜻 (프롬프트에도 적음)
+            prompt = _fresh_prompt(store, agent, tid, items, False)
+        cmd = extra + [prompt]
 
     _stamp("{} 실행 — {} {} (폴더: {}{}{})".format(agent, tid, t["title"], cwd, " · 모델 " + spec if spec else "",
                                                " · 이전 대화 이어 감" if resume else " · 새 대화" if fresh else ""))

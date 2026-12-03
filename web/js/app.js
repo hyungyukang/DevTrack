@@ -46,6 +46,7 @@ const state = {
   pointerDown: false, // 마우스 · 터치를 누르고 있는 중 (그동안 다시 그리면 누르던 버튼의 클릭이 사라짐)
   noteText: new Map(), // 인계 메모 본문 ('작업 ID@판' → 글)
   noteEdit: null, // 고치는 중인 인계 메모 { tid, text } — 다시 그려도 쓰던 글이 남게
+  freshPick: new Set(), // 메시지 칸에서 '새 대화로' 를 고른 작업 (실시간 — 다시 그려도 남게)
 };
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -950,10 +951,50 @@ function feedbackBox(t, title = L('{ai}에게 메시지', { ai: aiName(t) }), { 
       <div class="actions">
         <span class="hint">${feedbackHint(t)}</span>
         ${!artifact && VISUAL_TYPES.includes(t.type) ? html`<button class="btn" data-action="visual-request" data-task="${t.id}" title="${L('문서를 요약하고 도식으로 그려 달라는 메시지를 채웁니다 — 보내기 전에 고칠 수 있습니다')}">${icon('image')} ${L('시각화 요청')}</button>` : ''}
+        ${state.mode === 'live' && freshOpen(t) ? freshPickInline(t) : ''}
         <button class="btn btn-primary" data-action="comment" data-task="${t.id}" data-artifact="${artifact?.id || ''}">${icon('send')} ${L('보내기')}</button>
       </div>
     </div>
   </section>`;
+}
+
+// ---------------------------------------------------------------------- 메시지를 새 대화에서 (watch --fresh + 메시지)
+// 정적: 보내기 창의 체크박스 → 메시지 끝 문단(mailbox.FRESH_TRAILER 와 같은 첫머리 — 우편함이 표시를 먼저 남기고 메시지를 넣음)
+// 실시간: 메시지 칸의 체크박스 → api/tasks/<T>/comments 의 fresh
+const FRESH_TRAILER = '이 메시지는 새 대화에서 처리합니다';
+const freshOpen = (t) => !!t && !['done', 'cancelled'].includes(t.status);
+const FRESH_PICK_HINT = () => L('실행기(devtrack watch)가 인계 메모를 먼저 최신으로 고치고, 그 메모부터 읽는 새 대화에서 이 메시지를 처리합니다 — 긴 작업의 단계가 바뀔 때 토큰 절약');
+
+function freshPickInline(t) {
+  const on = !!t.fresh || state.freshPick.has(t.id);
+  return html`<label class="fresh-pick" title="${t.fresh ? L('이미 예약됨 — 다음 입력은 새 대화로 시작합니다') : FRESH_PICK_HINT()}"><input type="checkbox" data-fresh-pick="${t.id}" ${on ? raw('checked') : ''} ${t.fresh ? raw('disabled') : ''}>${icon('refresh')} ${L('새 대화로')}</label>`;
+}
+
+/** 정적 모드 보내기 창의 메시지 · 명령 (fresh = 새 대화에서 처리) */
+function commentTexts({ task, fid, art, message }, fresh) {
+  const base = `[DevTrack 메시지] ${task}${fid ? ` · 결과물 ${fid} "${art?.title || ''}" 에 대해` : ''}\n${message}`;
+  const comment = `devtrack comment ${task}${fid ? ` --artifact ${fid}` : ''} ${shellQuote(message)}`;
+  return {
+    // AI 에게 가는 글이라 한국어 그대로
+    msg: fresh ? `${base}\n\n${FRESH_TRAILER} — 먼저 인계 메모를 최신으로 쓰고(devtrack note ${task} -, 특히 '결정 · 사용자 지시' · '주의할 점' · '남은 일') devtrack watch --fresh ${task} 로 기록한 뒤 메시지를 남겨 주세요 (실행기가 이전 대화를 이어 가지 않고 인계 메모부터 읽음).` : base,
+    cmd: fresh ? `devtrack watch --fresh ${task} && ${comment}` : comment,
+    title: `${task} 메시지${fid ? ` (${fid})` : ''}${fresh ? ' · 새 대화' : ''}`,
+  };
+}
+let commentModal = null; // 열린 보내기 창의 메시지 (체크박스를 바꾸면 다시 만듦)
+
+/** 보내기 창의 '새 대화로' 체크 → GitHub 이슈 단추 · 복사 칸의 글을 바꾼다 (파일 올리기 폴더는 그대로) */
+function syncFreshPick(on) {
+  if (!commentModal) return;
+  const tx = commentTexts(commentModal, on);
+  const root = $('#modal-root');
+  $$('[data-action="gh-issue"]', root).forEach((b) => { b.dataset.body = tx.msg; b.dataset.title = tx.title; });
+  for (const [role, text] of [['msg', tx.msg], ['cmd', tx.cmd]]) {
+    const box = $(`.copy-block[data-role="${role}"]`, root);
+    if (!box) continue;
+    $('pre', box).textContent = text;
+    $('button', box).dataset.copy = text;
+  }
 }
 
 function commitBox(act) {
@@ -3360,8 +3401,8 @@ function fabScroll(where) {
 }
 
 // ====================================================================== 모달 / 복사
-function copyBlock(label, text) {
-  return html`<div class="copy-block"><div class="lbl">${label}</div><pre>${text}</pre><button class="btn btn-sm" data-action="copy" data-copy="${text}">${icon('copy')} ${L('복사')}</button></div>`;
+function copyBlock(label, text, role = '') {
+  return html`<div class="copy-block" data-role="${role}"><div class="lbl">${label}</div><pre>${text}</pre><button class="btn btn-sm" data-action="copy" data-copy="${text}">${icon('copy')} ${L('복사')}</button></div>`;
 }
 
 function openModal({ title, body }) {
@@ -3713,23 +3754,28 @@ async function actComment(btn) {
   const ta = document.getElementById(`fb-${task}`);
   const message = ta?.value.trim();
   if (!message) { ta?.focus(); return; }
-  const art = fid ? state.tasks.get(task)?.artifacts.find((a) => a.id === fid) : null;
+  const t = state.tasks.get(task);
+  const art = fid ? t?.artifacts.find((a) => a.id === fid) : null;
   if (state.mode !== 'live') {
-    const cmd = `devtrack comment ${task}${fid ? ` --artifact ${fid}` : ''} ${shellQuote(message)}`;
-    // AI 에게 가는 글이라 한국어 그대로
-    const msg = `[DevTrack 메시지] ${task}${fid ? ` · 결과물 ${fid} "${art?.title || ''}" 에 대해` : ''}\n${message}`;
-    const ai = aiName(state.tasks.get(task));
+    const ai = aiName(t);
+    commentModal = { task, fid, art, message };
+    const on = !!t?.fresh; // 이미 예약된 작업은 켠 채로 (공개된 기록이 늦을 수 있어 바꿀 수 있게)
+    const tx = commentTexts(commentModal, on);
     openModal({
       title: L('{ai}에게 메시지 전달', { ai }),
-      body: html`<p>${L('정적 모드에서는 웹에서 직접 저장할 수 없습니다. 아래 내용을 {ai} 세션에 붙여넣으세요.', { ai })}</p>${ghIssueBlock({ title: `${task} 메시지${fid ? ` (${fid})` : ''}`, body: msg, ai, files: true })}${copyBlock(L('{ai}에게 보낼 메시지', { ai }), msg)}${copyBlock(L('또는 터미널에서 직접 기록'), cmd)}`,
+      body: html`<p>${L('정적 모드에서는 웹에서 직접 저장할 수 없습니다. 아래 내용을 {ai} 세션에 붙여넣으세요.', { ai })}</p>${freshOpen(t) ? html`<label class="check-field fresh-check"><input type="checkbox" data-change="fresh-pick" ${on ? raw('checked') : ''}>
+        <span><b>${icon('refresh')} ${L('이 메시지는 새 대화에서 처리')}</b> — ${FRESH_PICK_HINT()}</span></label>` : ''}${ghIssueBlock({ title: tx.title, body: tx.msg, ai, files: true })}${copyBlock(L('{ai}에게 보낼 메시지', { ai }), tx.msg, 'msg')}${copyBlock(L('또는 터미널에서 직접 기록'), tx.cmd, 'cmd')}`,
     });
     return;
   }
+  const pick = btn.closest('.actions')?.querySelector('[data-fresh-pick]');
+  const fresh = !!(pick && pick.checked && !pick.disabled);
   btn.disabled = true;
   try {
-    await api(`api/tasks/${task}/comments`, fid ? { message, artifact: fid } : { message });
+    await api(`api/tasks/${task}/comments`, { message, ...(fid ? { artifact: fid } : {}), ...(fresh ? { fresh: true } : {}) });
     ta.value = ''; // 다시 그릴 때 보낸 글이 초안으로 남지 않게 (saveDrafts)
-    toast({ title: L('메시지를 보냈습니다'), meta: `${task}${fid ? ` · ${fid}` : ''} — ${L('{ai}에게 devtrack inbox 로 전달됩니다', { ai: aiName(state.tasks.get(task)) })}`, tone: 'green' });
+    state.freshPick.delete(task);
+    toast({ title: fresh ? L('메시지를 보냈습니다 — 새 대화에서 처리합니다') : L('메시지를 보냈습니다'), meta: `${task}${fid ? ` · ${fid}` : ''} — ${L('{ai}에게 devtrack inbox 로 전달됩니다', { ai: aiName(t) })}`, tone: 'green' });
     await poll({ force: true });
   } catch (e) {
     toast({ title: L('보내지 못했습니다'), meta: e.message, tone: 'red' });
@@ -3883,6 +3929,8 @@ function bindEvents() {
   document.addEventListener('change', (ev) => {
     const el = ev.target.closest('[data-change]');
     if (el?.dataset.change === 'type-filter') location.hash = tasksHref({ ...parseRoute().q, type: el.value });
+    if (el?.dataset.change === 'fresh-pick') syncFreshPick(el.checked);
+    if (ev.target.matches('[data-fresh-pick]')) state.freshPick[ev.target.checked ? 'add' : 'delete'](ev.target.dataset.freshPick);
     if (ev.target.matches('#new-task-form select[name="type"]')) syncTypeFields(ev.target.form);
     if (ev.target.matches('#new-task-form [data-rel-add]')) addRelated(ev.target);
     if (ev.target.matches('.agent-field select[name="agent"]')) syncAgentCustom(ev.target);

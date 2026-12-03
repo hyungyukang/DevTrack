@@ -924,4 +924,10 @@ const EN = {
   '다음 입력은 새 대화로 시작합니다': 'The next input starts a new conversation',
   '새 대화 예약을 취소했습니다': 'New conversation cancelled',
   '바꾸지 못했습니다': 'Could not change it',
+  // 메시지를 새 대화에서 (보내기 창 · 메시지 칸의 체크박스)
+  '새 대화로': 'New conversation',
+  '이미 예약됨 — 다음 입력은 새 대화로 시작합니다': 'Already set — the next input starts a new conversation',
+  '이 메시지는 새 대화에서 처리': 'Handle this message in a new conversation',
+  '실행기(devtrack watch)가 인계 메모를 먼저 최신으로 고치고, 그 메모부터 읽는 새 대화에서 이 메시지를 처리합니다 — 긴 작업의 단계가 바뀔 때 토큰 절약': 'The runner (devtrack watch) first brings the handoff note up to date, then handles this message in a new conversation that starts from that note — saves tokens when a long task moves to its next stage',
+  '메시지를 보냈습니다 — 새 대화에서 처리합니다': 'Message sent — it is handled in a new conversation',
 };

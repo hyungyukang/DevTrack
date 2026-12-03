@@ -6,7 +6,8 @@
 API
   GET  /api/health
   POST /api/tasks                               {title, instruction, type, agent, repo, branch, priority}
-  POST /api/tasks/<T>/comments                  {message, artifact?: F-ID}  (artifact = 결과물 화면에서 보낸 수정 요청 · 추가 지시)
+  POST /api/tasks/<T>/comments                  {message, artifact?: F-ID, fresh?: bool}  (artifact = 결과물 화면에서 보낸 수정 요청 · 추가 지시,
+                                                 fresh = 이 메시지를 실행기의 새 대화에서 처리 — watch --fresh 를 먼저)
   POST /api/tasks/<T>/approvals/<A>/decision    {decision: approve|changes|reject, comment, selected?: [ID]}
   POST /api/tasks/<T>/cancel                     {reason}
   POST /api/tasks/<T>/complete                   {note}   끝나지 않은 작업을 사용자가 완료로 처리
@@ -178,6 +179,13 @@ def make_handler(store, web_root, verbose=False):
                         return self._json({"ok": True, "task": {"id": t["id"]}}, 201)
                     m = re.match(r"^/api/tasks/(T-\d+)/comments$", path)
                     if m:
+                        if body.get("fresh"):  # 새 대화 표시를 먼저 (실행기가 메시지를 보기 전에)
+                            if store.load(m.group(1)).get("status") in ("done", "cancelled"):
+                                raise DevTrackError("끝난 작업에는 새 대화를 정하지 않습니다",
+                                                    en="A new conversation is only set for tasks that are still open")
+                            if not (body.get("message") or "").strip():
+                                raise DevTrackError("메시지가 비어 있습니다", en="The message is empty")
+                            store.set_fresh(m.group(1), on=True, author=USER)
                         e = store.add_user_comment(m.group(1), body.get("message") or "",
                                                    artifact=(body.get("artifact") or "").strip() or None)
                         return self._json({"ok": True, "entry": e}, 201)

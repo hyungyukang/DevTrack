@@ -283,7 +283,14 @@ devtrack watch --codex       # Codex: runs codex exec -m … (step 11)
   `devtrack watch --fresh T-0012`; with the GitHub mailbox, comment `fresh` on the task's issue). From the next input the runner opens a new conversation that
   reads the handoff note instead of continuing the old one. If the note is out of date, or its 'Decisions · user instructions' or 'Pitfalls' section is empty,
   the old conversation updates the note first (one call), so what was only decided in the conversation, and the attempts that were dropped, carry over.
+  If there is no old conversation to continue (the task was worked on in a VS Code conversation, or the conversation record is gone) or it could not
+  update the note, the new conversation fills in the note from the records before it handles the input. If the note is already up to date, it goes
+  straight to the new conversation.
   Pick a point where the results are in files and records rather than the middle of a multi-step edit. Cancel with `--fresh T-0012 --off`.
+  To set it together with the next instruction, choose it when you send the message: on the static web, the **Handle this message in a new conversation**
+  checkbox in the window that opens when you press **Send** (one GitHub issue carries both, so they cannot arrive out of order); on the live web, the
+  **New conversation** checkbox in the message box; in a mailbox comment, `fresh` on the first line and the message from the next line.
+  The handoff note is brought up to date automatically, as above.
 - The runner's Claude has no chat window to ask for permissions, so it runs in the `auto` permission mode. To change it, put the option after `--`
   (`devtrack watch --claude -- --permission-mode <mode>`).
 - Keep this terminal window open (stop with Ctrl+C). If both the runner and a chat in waiting mode are on, both can receive the same instruction, so keep only one on.
@@ -945,7 +952,7 @@ An issue registered as a new task stays open until the task ends and becomes tha
 | `완료` / `done` (`: <note>`) | mark as done |
 | `취소` / `cancel` (`: <reason>`) | cancel the task |
 | `재개` / `resume` (`: <note>`) | restart a cancelled task (on an issue closed by the cancellation, the issue reopens too) |
-| `새 대화` / `fresh` | start the runner's (`devtrack watch`) next input in a new conversation that reads the handoff note instead of the old one (saves tokens on long tasks, 6-1) |
+| `새 대화` / `fresh` | start the runner's (`devtrack watch`) next input in a new conversation that reads the handoff note instead of the old one (saves tokens on long tasks, 6-1). Write a message from the next line to have that message handled in the new conversation |
 
 - Comments that were taken get a 👍. If one cannot be handled, the reason is posted as a reply.
 - Replies are in the task's language — English for a task whose title and instruction you wrote in English (`✅ Registered as T-0045 …`, with English commands such as `approve A-1` · `done`).

@@ -113,8 +113,12 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   이전 실행기 대화를 이어 가지 않는다: `store.note_handoff_gaps`(메모 없음 · 메모 뒤 AI 기록 — 사용자 · 다른 AI 메시지와 meta `runner`·`fresh`·
   `note_version` 은 뺌 · `HANDOFF_SECTIONS` 칸이 빔)가 있으면 먼저 `_watch_handoff` 가 이전 대화에 `_handoff_prompt`(메모만 정리, ack 안 함)를
   보낸 뒤, `_watch_prompt(fresh=True)` 로 새 대화를 열고 새 대화가 기록되면 `_fresh_done` 이 표시를 푼다 (직접 적은 명령은 `DEVTRACK_FRESH=1`).
+  정리할 이전 대화가 없거나(VS Code 에서 하던 작업 · 기록이 지워짐 · 직접 적은 명령) 정리 뒤에도 빠진 게 있으면 `_fresh_prompt` 가
+  `_watch_prompt(gaps=)` 로 새 대화에 메모부터 채우게 한다. '메모 뒤 기록' 은 `Store._after_note` (메모 저장 기록 다음 — 같은 초에 남긴 기록도 셈)
   `_watch_log` 는 meta `runner` 를 붙인다. 서버 `api/tasks/<T>/fresh` {on}, 웹 `freshRow`(인계 메모 칸) · `actFresh`, 우편함 `새 대화` · `fresh`
-  낱말(`WORD_CMD_RE`) · `[DevTrack 새 대화]` 붙여 넣기
+  낱말(`WORD_CMD_RE` — 뒤에 글이 있으면 새 대화로 처리할 메시지) · `[DevTrack 새 대화]` 붙여 넣기. 메시지와 함께: 정적 웹 보내기 창의 체크박스 →
+  메시지 끝 문단 `FRESH_TRAILER`(app.js ↔ mailbox.py 같은 첫머리, 우편함이 표시를 먼저 남기고 메시지를 넣음), 실시간 메시지 칸의 체크박스 →
+  `api/tasks/<T>/comments` 의 `fresh`
 - 토큰 사용량: `devtrack/usage.py` (`devtrack usage`) — 대화 ↔ 작업은 `.agent/sessions` · `watch-sessions-*` (`--scan` 은 모든 대화 기록),
   Claude Code 기록(`message.id` 로 한 번만, 서브에이전트 `<대화>/subagents/`) · Codex rollout(누적 `token_count` 가 바뀐 것)을 읽어
   호출마다 작업 명령(`TASK_WORK_CMDS`, heredoc 본문 · 다른 `--data` 는 뺌)이 가리킨 작업으로 나눈다. 진행 방식 `chat` · `wait`(`inbox --wait`) ·
@@ -262,7 +266,8 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
   `serve` 의 `api/tasks/<T>/runs/<R>/stop` 을 본다. 웹은 데모 T-0006(실행 중) · T-0003(실패) · T-0008(끝남)의 **실행** 칸 (390px · 다크 · 정적)
 - 새 대화(`watch --fresh`) 변경 후: 가짜 claude(`DEVTRACK_CLAUDE`, 받은 `--resume` · `--session-id` 와 프롬프트 종류를 파일에 적고, 메모 정리
   프롬프트면 `devtrack note <T> -`)로 첫 입력 → 다음 입력(이어 감) → `--fresh`(메모 없음) → 메모 정리 차례(이전 대화) + 새 대화(새 ID, 표시 풀림) →
-  메모가 최신이면 바로 새 대화 → `--off` 면 이어 감 → 메모 뒤 AI 기록 + 메모를 못 고친 경우 경고. 가짜 codex(`exec resume` · `thread.started`) ·
+  메모가 최신이면 바로 새 대화 → `--off` 면 이어 감 → 메모 뒤 AI 기록 + 메모를 못 고친 경우 경고 + 새 대화 프롬프트에 메모 채우기 지시,
+  실행기 대화 없이 AI 기록만 있는 작업(VS Code 에서 하던 것)도 채우기 지시, 이전 대화가 고친 경우엔 지시 없음. 가짜 codex(`exec resume` · `thread.started`) ·
   `-- 명령`(`DEVTRACK_FRESH`) 도. 서버 `api/tasks/<T>/fresh` (끝난 작업 거절), 우편함 `T-0001 새 대화` · 대화 이슈 `새 대화` 댓글 · 붙여 넣기,
   웹 인계 메모 칸의 단추 · 예약 표시 · 취소 (정적은 메시지 · 명령, 390px · 다크 · 영어)
 - 토큰 사용량(`usage.py`) 변경 후: `CLAUDE_CONFIG_DIR` · `CODEX_HOME` 을 임시 폴더로 두고 가짜 대화 기록을 만든다 — 대기 모드 대화 하나가

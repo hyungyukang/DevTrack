@@ -1037,6 +1037,13 @@ table.tex-tabular { border-collapse: collapse; border-top: 1.6px solid #222; bor
 .fresh-row.on { color: var(--text); }
 .fresh-row.on > span { flex: 1 1 220px; min-width: 0; }
 .fresh-row.on .icon { color: var(--accent); }
+/* 메시지를 새 대화에서: 메시지 칸(실시간) · 보내기 창(정적)의 체크박스 */
+.fresh-pick { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font-size: 12.5px; color: var(--text-2); cursor: pointer; white-space: nowrap; }
+.fresh-pick input { margin: 0; width: 14px; height: 14px; accent-color: var(--accent); }
+.fresh-pick:has(input:checked) { color: var(--text); }
+.fresh-pick:has(input:checked) .icon, .fresh-check b .icon { color: var(--accent); }
+.fresh-pick:has(input:disabled) { cursor: default; }
+.fresh-check { padding: 10px 12px; margin: 4px 0 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2, var(--surface)); }
 /* AI 토큰 사용량 (usageCard) */
 .usage-total { font-size: 15px; }
 .usage-total b { font-size: 20px; font-variant-numeric: tabular-nums; }

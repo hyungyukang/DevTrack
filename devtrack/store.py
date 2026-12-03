@@ -1328,7 +1328,7 @@ class Store:
         if not text:
             return ["메모 없음"]
         gaps = []
-        after = [e for e in t.get("log", []) if e.get("ts", "") > n["updated_at"] and e.get("kind") not in ("user", "agent")
+        after = [e for e in self._after_note(t) if e.get("kind") not in ("user", "agent")
                  and not set(e.get("meta") or {}) & {"note_version", "fresh", "runner"}]
         if after:
             gaps.append("메모 뒤 기록 {}건".format(len(after)))
@@ -1370,13 +1370,23 @@ class Store:
                 continue
         return out
 
+    @staticmethod
+    def _after_note(t):
+        """지금 메모를 쓴 뒤의 기록 — 메모 저장 기록(meta note_version) 다음부터. 시각은 초 단위라 메모와 같은 초에 남긴
+        기록도 세려고 순서로 본다 (저장 기록이 없는 예전 메모만 시각으로)."""
+        n = t.get("note") or {}
+        log = t.get("log", [])
+        for i in range(len(log) - 1, -1, -1):
+            if (log[i].get("meta") or {}).get("note_version") == n.get("version"):
+                return log[i + 1:]
+        return [e for e in log if e.get("ts", "") > n.get("updated_at", "")]
+
     def note_stale(self, t):
         """메모를 쓴 뒤 쌓인 기록 수 (메모가 없으면 None)."""
         n = t.get("note") or {}
         if not n.get("updated_at"):
             return None
-        return sum(1 for e in t.get("log", []) if e.get("ts", "") > n["updated_at"]
-                   and not (e.get("meta") or {}).get("note_version"))
+        return sum(1 for e in self._after_note(t) if not (e.get("meta") or {}).get("note_version"))
 
     def add_user_comment(self, tid, message, artifact=None, attachments=None):
         """사용자 메시지 (사용자 → 담당 AI). artifact: 이 메시지가 가리키는 결과물 (결과물 화면의 수정 요청 · 추가 지시) —

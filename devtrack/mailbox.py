@@ -345,8 +345,10 @@ WORD_CMD_RE = re.compile(r"^(완료|done|취소|cancel|재개|resume|삭제|dele
 TITLE_TASK_RE = re.compile(r"^\s*\[?\s*(T-?\d{1,6})\s*\]?\s*[:\-—·]?\s*(.*)$", re.I)
 HEADER_RE = re.compile(r"^\s*([^:：\n]{1,24}?)\s*[:：]\s*(.*?)\s*$")
 NEW_ARGS_RE = re.compile(r"\(devtrack new 에 (.+)\)\s*$")
+# 웹 메시지 보내기 창의 '다음 입력은 새 대화로' 체크 → 메시지 끝 문단 (app.js FRESH_TRAILER 와 같은 첫머리)
+FRESH_TRAILER = "이 메시지는 새 대화에서 처리합니다"
 TRAILERS = ("위 결정을 기록하고", "이 작업을 취소로 기록하고", "이 작업을 재개로 기록하고", "사용자가 이 작업을 완료로 처리했습니다", "이 작업을 삭제하고",
-            "이 지정을 기록해 주세요", "devtrack 으로 작업을 등록하고")
+            "이 지정을 기록해 주세요", "devtrack 으로 작업을 등록하고", FRESH_TRAILER)
 PRIORITY_WORDS = {"높음": "high", "high": "high", "낮음": "low", "low": "low", "보통": "normal", "normal": "normal"}
 CLEAR_WORDS = ("해제", "없음", "지정 해제", "clear", "none", "-")
 
@@ -553,7 +555,8 @@ def _paste(text, task_types):
     m = re.match(r"^\[DevTrack 메시지\]\s*(T-?\d+)(?:\s*·\s*결과물\s*(F-?\d+))?", first)
     if m:
         return dict(kind="comment", task=_task_id(m.group(1)),
-                    artifact=_item_id(m.group(2), "F") if m.group(2) else None, message=body.strip())
+                    artifact=_item_id(m.group(2), "F") if m.group(2) else None, message=body.strip(),
+                    fresh=trailer.startswith(FRESH_TRAILER))
     m = re.match(r"^\[DevTrack 모델 지정\]\s*(T-?\d+)", first)
     if m:
         c = re.search(r"\(devtrack model (.+?) --by-user\)", trailer or text)
@@ -622,7 +625,8 @@ def _command(line, rest, task):
             return dict(kind="model", task=task, model=None if model.lower() in CLEAR_WORDS else model.split()[0] or None,
                         effort=effort)
         if word == "fresh" or word.startswith("새"):  # 실행기의 다음 입력을 새 대화로 (watch --fresh)
-            return dict(kind="fresh", task=task)
+            # 뒤에 글이 있으면 ('새 대화: 3장 써 주세요' · 다음 줄들) 새 대화로 처리할 메시지
+            return dict(kind="comment", task=task, message=note, fresh=True) if note else dict(kind="fresh", task=task)
         kind = "complete" if word in ("완료", "done") else "resume" if word in ("재개", "resume") else "cancel"
         return dict(kind=kind, task=task, note=note)
     return None
@@ -877,11 +881,11 @@ def _err(e, lang):
 # 한쪽을 고치면 다른 쪽도 고칠 것. 명령 낱말은 두 언어 모두 읽는다 (DECISION_WORDS · WORD_CMD_RE · HEADER_KEYS 의 select).
 HELP = ("이 이슈에 댓글을 달면 이 작업에 보내는 메시지가 됩니다 — `승인 A-1` · `수정 요청 A-1: <이유>` · `거절 A-1: <이유>` · "
         "`완료` · `취소` 도 됩니다. `새 대화` 는 실행기(devtrack watch)의 다음 입력을 이전 대화 대신 인계 메모부터 읽는 새 대화로 "
-        "시작하게 합니다 (긴 작업의 토큰 절약). 작업이 끝나면 이 이슈를 닫습니다 (취소로 닫힌 뒤 `재개` 댓글을 달면 다시 엽니다).")
+        "시작하게 합니다 (긴 작업의 토큰 절약 — 다음 줄에 메시지를 함께 적으면 그 메시지를 새 대화에서 처리). 작업이 끝나면 이 이슈를 닫습니다 (취소로 닫힌 뒤 `재개` 댓글을 달면 다시 엽니다).")
 HELP_EN = ("Comment on this issue to send a message to this task — `approve A-1` · `changes A-1: <reason>` · "
            "`reject A-1: <reason>` · `done` · `cancel` also work. `fresh` makes the runner (devtrack watch) start the next "
            "input in a new conversation that reads the handoff note instead of continuing the old one (saves tokens on "
-           "long tasks). This issue is closed when the task ends (if it was closed by a cancellation, comment `resume` "
+           "long tasks — write a message on the next lines to have it handled in that new conversation). This issue is closed when the task ends (if it was closed by a cancellation, comment `resume` "
            "to reopen it).")
 TEXT = {
     "fail": ("⚠️ 처리하지 못했습니다: {e}", "⚠️ Could not process it: {e}"),
@@ -890,6 +894,10 @@ TEXT = {
     "ded_mark": (" · 전용 대화", " · dedicated conversation"),
     "sent": ("✅ **{tid}** 에 메시지를 보냈습니다{art}", "✅ Message sent to **{tid}**{art}"),
     "sent_art": (" (결과물 {a})", " (artifact {a})"),
+    "sent_fresh": ("🔄 새 대화에서 처리합니다 — 실행기(devtrack watch)가 인계 메모를 먼저 최신으로 고치고 그 메모부터 읽는 "
+                   "새 대화를 엽니다",
+                   "🔄 It is handled in a new conversation — the runner (devtrack watch) first brings the handoff note "
+                   "up to date, then opens a new conversation that starts from it"),
     "decided": ("✅ **{tid} {aid}** — {word} 으로 기록했습니다", "✅ **{tid} {aid}** — recorded as {word}"),
     "completed": ("✅ **{tid}** 를 완료로 처리했습니다", "✅ **{tid}** marked as done"),
     "cancelled": ("✅ **{tid}** 를 취소했습니다", "✅ **{tid}** cancelled"),
@@ -1032,11 +1040,16 @@ def apply(store, act, issue_no, user, got=None, failed=None):
     if kind == "comment":
         if not (act.get("message") or "").strip():
             raise DevTrackError("보낼 내용이 없습니다", en="There is nothing to send")
+        # 새 대화로 처리할 메시지면 표시를 먼저 (실행기가 메시지를 보기 전에) — 끝난 작업이면 메시지만
+        fresh = bool(act.get("fresh")) and store.load(tid).get("status") not in ("done", "cancelled")
+        if fresh:
+            store.set_fresh(tid, on=True, author=user)
         arts = store.add_sent_files(tid, got, issue=issue_no) if got else []
         message = link_files(act["message"], tid, got, arts, failed, lang=lg) if (got or failed) else act["message"]
         store.add_user_comment(tid, message, artifact=act.get("artifact"), attachments=[a["id"] for a in arts])
         return tid, "\n".join(x for x in [_t(lg, "sent", tid=tid, art=_t(lg, "sent_art", a=act["artifact"])
                                              if act.get("artifact") else ""),
+                                          _t(lg, "sent_fresh") if fresh else "",
                                           files_summary(arts, failed, lg)] if x)
     if kind == "decide":
         if not act.get("decision"):
