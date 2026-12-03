@@ -278,6 +278,12 @@ devtrack watch --codex       # Codex: runs codex exec -m … (step 11)
 
 - Later messages and approval decisions on the same task **continue the same conversation** (both Claude and Codex), so the task keeps its context to the end.
   If the conversation record is gone and it cannot continue, it runs in a new conversation, which picks up from the DevTrack records.
+- **A long task can move to a new conversation at each stage** (saves tokens). A task's conversation grows with every message, and every call re-reads all of it.
+  When a stage is done — a chapter, a review round — press **Next input in a new conversation** in the handoff note card on the task page (in a terminal
+  `devtrack watch --fresh T-0012`; with the GitHub mailbox, comment `fresh` on the task's issue). From the next input the runner opens a new conversation that
+  reads the handoff note instead of continuing the old one. If the note is out of date, or its 'Decisions · user instructions' or 'Pitfalls' section is empty,
+  the old conversation updates the note first (one call), so what was only decided in the conversation, and the attempts that were dropped, carry over.
+  Pick a point where the results are in files and records rather than the middle of a multi-step edit. Cancel with `--fresh T-0012 --off`.
 - The runner's Claude has no chat window to ask for permissions, so it runs in the `auto` permission mode. To change it, put the option after `--`
   (`devtrack watch --claude -- --permission-mode <mode>`).
 - Keep this terminal window open (stop with Ctrl+C). If both the runner and a chat in waiting mode are on, both can receive the same instruction, so keep only one on.
@@ -939,6 +945,7 @@ An issue registered as a new task stays open until the task ends and becomes tha
 | `완료` / `done` (`: <note>`) | mark as done |
 | `취소` / `cancel` (`: <reason>`) | cancel the task |
 | `재개` / `resume` (`: <note>`) | restart a cancelled task (on an issue closed by the cancellation, the issue reopens too) |
+| `새 대화` / `fresh` | start the runner's (`devtrack watch`) next input in a new conversation that reads the handoff note instead of the old one (saves tokens on long tasks, 6-1) |
 
 - Comments that were taken get a 👍. If one cannot be handled, the reason is posted as a reply.
 - Replies are in the task's language — English for a task whose title and instruction you wrote in English (`✅ Registered as T-0045 …`, with English commands such as `approve A-1` · `done`).
@@ -1231,6 +1238,8 @@ The text DevTrack commands print is about 4% of the tokens in a work conversatio
 - **Do not run many tasks in one long conversation.** When a waiting-mode conversation gets long, carrying it along alone costs about 26% more. When a task is done, open a new chat
   and say "Wait for web instructions" again — the records, handoff notes and pending approvals are in DevTrack, so nothing is lost.
 - When you send many tasks from the web at once, `devtrack watch --claude` gives each task its own conversation.
+  For a long task, press **Next input in a new conversation** (`devtrack watch --fresh T-0012`) when a stage ends and that task's conversation also restarts from the handoff note (6-1).
+  VS Code conversations are the same — when one gets long, open a new chat (`/clear`) and carry on from the handoff note.
 - Turn waiting mode off if you will be away for more than an hour. Waking after a long break writes the whole long conversation to the cache again.
 - On Claude's side the rules save tokens by themselves: it checks the inbox only when a `📬` line appears instead of after every step, chains recording commands,
   and reads the short rules (`devtrack rules`) plus only the sections it needs. If your rule text from 5-1 is the old one, replace it with the new one.
@@ -1266,6 +1275,7 @@ Commands you use yourself:
 | `devtrack usage` | AI token usage per task — measured from this computer's Claude Code and Codex conversation records and compared by way of working (direct chat · wait mode · watch). `usage T-0012` per conversation, `--type paper` like with like, `--save` keeps it on the task page (12. FAQ) |
 | `devtrack runs` | See commands running under `devtrack run` — `runs T-0012 R-1` summary · `--log 80` last output · `--stop` stop it (7-1) |
 | `devtrack watch --claude` | Handle instructions sent to Claude on the web, with each task's model (6-1) |
+| `devtrack watch --fresh T-0012` | Start the task's next input in a new conversation that reads the handoff note instead of the old conversation (saves tokens on long tasks; if the note is out of date the old conversation updates it first; `--off` cancels; 6-1) |
 | `devtrack watch --codex` | Handle instructions sent to Codex on the web with Codex (step 11) |
 | `devtrack model T-0001 opus-5.5 --effort xhigh` | Set the AI model and effort for a task (`--clear` removes it, `--list` shows the models and levels, 6-1) |
 | `devtrack review-request T-0001 --reviewer Codex` | Have another AI review the code changed so far (build outputs left out). The result comes as an [AI 메시지] (6-2) |

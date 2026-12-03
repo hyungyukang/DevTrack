@@ -1808,8 +1808,47 @@ function noteCard(t) {
     <div class="card-head"><h2>${icon('book')} ${L('인계 메모')}</h2>
       <span class="muted note-meta">${meta}</span>
       ${live && !editing ? html`<button class="btn btn-sm" data-action="note-edit" data-task="${t.id}">${icon('edit')} ${n ? L('고치기§메모') : L('쓰기§메모')}</button>` : ''}</div>
-    <div class="card-body">${body}</div>
+    <div class="card-body">${body}${editing ? '' : freshRow(t)}</div>
   </section>`;
+}
+
+// ---------------------------------------------------------------------- 새 대화 (devtrack watch --fresh)
+/** 실행기(devtrack watch)가 이 작업의 다음 입력을 이전 대화 대신 인계 메모부터 읽는 새 대화로 시작하게 — 긴 작업의 토큰 절약 */
+function freshRow(t) {
+  if (t.fresh) {
+    return html`<div class="fresh-row on">${icon('refresh')}<span>${L('다음 입력은 새 대화로 시작합니다 — 실행기가 이전 대화 대신 이 메모부터 읽습니다')} <span class="muted">${authorName(t.fresh.by)} · ${fmtAbs(t.fresh.at)}</span></span>
+      <button class="btn btn-sm btn-ghost" data-action="fresh-off" data-task="${t.id}">${L('취소§새 대화')}</button></div>`;
+  }
+  if (['done', 'cancelled'].includes(t.status)) return '';
+  return html`<div class="fresh-row"><button class="btn btn-sm" data-action="fresh" data-task="${t.id}">${icon('refresh')} ${L('다음 입력은 새 대화로')}</button>
+    <span class="hint">${L('긴 작업의 토큰 절약 — 실행기(devtrack watch)가 이전 대화를 이어 가지 않고 이 메모부터 읽는 새 대화를 엽니다. 메모가 최신이 아니면 이전 대화가 먼저 정리합니다.')}</span></div>`;
+}
+
+async function actFresh(el, on) {
+  const id = el.dataset.task;
+  const t = state.tasks.get(id);
+  const ai = aiName(t);
+  if (state.mode !== 'live') {
+    const cmd = `devtrack watch --fresh ${id}${on ? '' : ' --off'}`;
+    const msg = on
+      ? `[DevTrack 새 대화] ${id} "${t?.title || ''}"\n\n이 작업의 다음 입력은 새 대화로 시작하도록 기록해 주세요 (${cmd}). 지금 이 작업을 하던 대화라면 먼저 인계 메모의 '결정 · 사용자 지시' · '주의할 점' · '남은 일' 을 최신으로 써 주세요.`
+      : `${id} 의 새 대화 예약을 취소해 주세요 (${cmd}).`;
+    openModal({
+      title: `${on ? L('다음 입력은 새 대화로') : L('새 대화 예약 취소')} — ${id}`,
+      body: html`<p>${L('정적 모드에서는 웹에서 직접 저장할 수 없습니다. 아래 메시지를 {ai} 세션에 붙여넣으세요.', { ai })}</p>${on ? ghIssueBlock({ title: `${id} 새 대화`, body: msg, ai }) : ''}${copyBlock(L('{ai}에게 보낼 메시지', { ai }), msg)}${copyBlock(L('또는 터미널에서 직접 기록'), cmd)}`,
+    });
+    return;
+  }
+  if (on && !confirm(L('{id} 의 다음 입력을 새 대화로 시작할까요? 실행기(devtrack watch)가 이전 대화를 이어 가지 않고 인계 메모부터 읽는 대화를 엽니다. 메모가 최신이 아니면 먼저 이전 대화에서 메모를 정리합니다 (호출 한 번).', { id }))) return;
+  el.disabled = true;
+  try {
+    await api(`api/tasks/${id}/fresh`, { on });
+    toast({ title: on ? L('다음 입력은 새 대화로 시작합니다') : L('새 대화 예약을 취소했습니다'), meta: id, tone: 'green' });
+    await poll({ force: true });
+  } catch (e) {
+    toast({ title: L('바꾸지 못했습니다'), meta: e.message, tone: 'red' });
+    el.disabled = false;
+  }
 }
 
 async function noteText(tid, ver) {
@@ -3722,6 +3761,8 @@ async function onAction(el, ev) {
     case 'fab': return fabScroll(el.dataset.fab);
     case 'note-edit': return actNote(el, 'edit');
     case 'note-cancel': return actNote(el, 'cancel');
+    case 'fresh': return actFresh(el, true);
+    case 'fresh-off': return actFresh(el, false);
     case 'note-save': return actNote(el, 'save');
     case 'run-stop': return actRunStop(el);
     case 'task-complete': return openCompleteTask(el.dataset.task);

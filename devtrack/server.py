@@ -11,6 +11,7 @@ API
   POST /api/tasks/<T>/cancel                     {reason}
   POST /api/tasks/<T>/complete                   {note}   끝나지 않은 작업을 사용자가 완료로 처리
   POST /api/tasks/<T>/resume                     {note}   취소한 작업을 다시 시작 ('대기' → 담당 AI 가 [재개] 로 받음)
+  POST /api/tasks/<T>/fresh                      {on}     실행기(watch)의 다음 입력을 새 대화로 (인계 메모부터) · on=false 는 취소
   POST /api/tasks/<T>/agent                      {agent?, dedicated?: bool}  담당 AI 바꾸기 · 전용 대화 켜기/끄기
   POST /api/tasks/<T>/delete                     {confirm: "<작업 ID>"}  (ID 가 일치해야 삭제)
   POST /api/tasks/<T>/runs/<R>/stop               실행(devtrack run) 중지 요청 — 실행기가 몇 초 안에 멈춘다
@@ -207,6 +208,14 @@ def make_handler(store, web_root, verbose=False):
                     if m:
                         t = store.resume_task(m.group(1), note=body.get("note") or "", author=USER)
                         return self._json({"ok": True, "task": {"id": t["id"], "status": t["status"]}})
+                    m = re.match(r"^/api/tasks/(T-\d+)/fresh$", path)
+                    if m:
+                        on = body.get("on", True) is not False
+                        if on and store.load(m.group(1)).get("status") in ("done", "cancelled"):
+                            raise DevTrackError("끝난 작업에는 새 대화를 정하지 않습니다",
+                                                en="A new conversation is only set for tasks that are still open")
+                        t = store.set_fresh(m.group(1), on=on, author=USER)
+                        return self._json({"ok": True, "task": {"id": t["id"], "fresh": t.get("fresh")}})
                     m = re.match(r"^/api/tasks/(T-\d+)/complete$", path)
                     if m:
                         t = store.complete_task(m.group(1), note=body.get("note") or "", author=USER)

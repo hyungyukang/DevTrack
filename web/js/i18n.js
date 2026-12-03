@@ -914,4 +914,14 @@ const EN = {
   '환산 = 입력 1 · 캐시 쓰기 1.25–2 · 캐시 읽기 0.1 · 출력 5 (Claude, Codex 는 캐시 입력 0.1 · 출력 8) — API 가격 비율로 더한 값입니다. 캐시 다시 쓰기는 쉬었다 깨어나 캐시가 식었거나 압축한 뒤 문맥을 새로 읽은 호출입니다.': 'Equivalent = input 1 · cache write 1.25–2 · cache read 0.1 · output 5 (Claude; Codex: cached input 0.1 · output 8), summed by API price ratio. A cache rewrite is a call that re-read the context after the cache went cold during a pause, or after compaction.',
   '측정': 'Measured',
   '갱신': 'Refresh',
+  // 새 대화 (freshRow)
+  '다음 입력은 새 대화로 시작합니다 — 실행기가 이전 대화 대신 이 메모부터 읽습니다': 'The next input starts a new conversation — the runner reads this note instead of continuing the old conversation',
+  '취소§새 대화': 'Cancel',
+  '다음 입력은 새 대화로': 'Next input in a new conversation',
+  '긴 작업의 토큰 절약 — 실행기(devtrack watch)가 이전 대화를 이어 가지 않고 이 메모부터 읽는 새 대화를 엽니다. 메모가 최신이 아니면 이전 대화가 먼저 정리합니다.': 'Saves tokens on long tasks — the runner (devtrack watch) opens a new conversation that reads this note instead of continuing the old one. If the note is out of date, the old conversation updates it first.',
+  '새 대화 예약 취소': 'Cancel the new conversation',
+  '{id} 의 다음 입력을 새 대화로 시작할까요? 실행기(devtrack watch)가 이전 대화를 이어 가지 않고 인계 메모부터 읽는 대화를 엽니다. 메모가 최신이 아니면 먼저 이전 대화에서 메모를 정리합니다 (호출 한 번).': 'Start the next input of {id} in a new conversation? The runner (devtrack watch) opens a conversation that reads the handoff note instead of continuing the old one. If the note is out of date, the old conversation updates it first (one call).',
+  '다음 입력은 새 대화로 시작합니다': 'The next input starts a new conversation',
+  '새 대화 예약을 취소했습니다': 'New conversation cancelled',
+  '바꾸지 못했습니다': 'Could not change it',
 };

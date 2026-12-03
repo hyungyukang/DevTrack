@@ -1031,6 +1031,12 @@ table.tex-tabular { border-collapse: collapse; border-top: 1.6px solid #222; bor
 .note-card textarea { width: 100%; min-height: 260px; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; }
 
 /* 오래 걸리는 실행 (devtrack run) */
+/* 새 대화 (freshRow — devtrack watch --fresh) */
+.fresh-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border); font-size: 13px; }
+.fresh-row .hint { font-size: 12px; flex: 1 1 260px; min-width: 0; }
+.fresh-row.on { color: var(--text); }
+.fresh-row.on > span { flex: 1 1 220px; min-width: 0; }
+.fresh-row.on .icon { color: var(--accent); }
 /* AI 토큰 사용량 (usageCard) */
 .usage-total { font-size: 15px; }
 .usage-total b { font-size: 20px; font-variant-numeric: tabular-nums; }

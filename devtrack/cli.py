@@ -2156,12 +2156,22 @@ def find_claude():
     raise DevTrackError("claude 명령을 찾을 수 없습니다 — Claude Code CLI 를 설치하거나 DEVTRACK_CLAUDE 에 경로를 지정하세요")
 
 
-def _watch_prompt(agent, tid, items):
+def _watch_prompt(agent, tid, items, fresh=False):
     lines = [
         "DevTrack 에 {} 에게 온 새 입력이 있습니다. (devtrack watch 가 이 세션을 실행했습니다)".format(agent),
         "이번 실행에서는 {} 작업만 처리하세요. 기록 규칙은 AGENTS.md · CLAUDE.md 의 DevTrack 규칙을 따르고, "
         "더 필요하면 devtrack rules (짧은 규칙 — 상세는 devtrack rules <주제> 로 그 절만) 를 봅니다.".format(tid),
         "",
+    ]
+    if fresh:
+        lines += [
+            "이 작업의 이전 대화는 이어 가지 않고 새 대화로 시작했습니다 (사용자가 devtrack watch --fresh 로 정함). "
+            "먼저 devtrack show {0} --brief 로 인계 메모 · 상태 · 주요 결과물을 읽고, 메모 뒤에 쌓인 기록은 "
+            "devtrack show {0} 의 최근 기록에서 확인하세요. 메모의 '결정 · 사용자 지시' 와 '주의할 점' 을 그대로 따르고, "
+            "파일은 이번 입력에 필요한 것만 엽니다.".format(tid),
+            "",
+        ]
+    lines += [
         "- 작업 내용과 지금까지의 기록: devtrack show {}".format(tid),
         "- [새 작업] 이면 devtrack start {} 로 시작하고 지시대로 진행합니다. 지시에 /review-pr 같은 스킬 호출이 있으면 "
         "그 이름의 스킬 지침(Codex: ~/.codex/skills/<이름>/SKILL.md, Claude: ~/.claude/skills/<이름>/SKILL.md)을 "
@@ -2213,11 +2223,53 @@ def _terminate(proc):
         pass
 
 
+def _handoff_prompt(agent, tid, gaps):
+    return "\n".join([
+        "DevTrack: 사용자가 {} 작업의 다음 입력부터 이 대화를 이어 가지 않고 새 대화로 시작하게 했습니다 "
+        "(devtrack watch --fresh). 새 대화는 이 대화를 보지 못하고 인계 메모(devtrack show {} --brief)부터 읽습니다.".format(tid, tid),
+        "이번 실행에서는 다른 일은 하지 말고 인계 메모만 최신으로 써 주세요 (지금 메모에서 빠진 것: {}).".format(", ".join(gaps)),
+        "",
+        "- 지금 메모: devtrack note {0} (없으면 틀: devtrack note {0} --template)".format(tid),
+        "- 특히 빠짐없이: '결정 · 사용자 지시' — 이 대화에서 사용자와 정한 것, 하지 말라고 한 것, 표현 · 형식 선호 / "
+        "'주의할 점 (함정 · 실패한 시도)' — 해 보고 버린 방법과 그 이유 / '남은 일 · 열린 질문' — 새 대화가 바로 할 일. "
+        "할 말이 없는 칸은 '없음' 이라고 적습니다.",
+        "- 저장: devtrack note {} - (표준입력)".format(tid),
+        "- 받은 입력이 있어도 처리하지 말고 devtrack inbox --ack 도 하지 마세요 — 새 대화가 처리합니다.",
+        "- 마지막에 메모에 무엇을 더했는지 한 문장으로 알려 주세요.",
+    ])
+
+
 def _watch_log(store, tid, message, kind="info", detail=None, author=None):
-    try:
-        store.add_log(tid, message, kind=kind, detail=detail, author=author)
+    try:  # meta runner: 실행기가 남긴 기록 — 인계 메모가 최신인지 볼 때(note_handoff_gaps) 빼고 센다
+        store.add_log(tid, message, kind=kind, detail=detail, author=author, meta={"runner": True})
     except DevTrackError:
         pass  # 그사이 삭제된 작업
+
+
+def _watch_handoff(store, args, agent, tid, cmd_for, cwd, env, out_path, tick, echo):
+    """새 대화로 넘기기 전 (watch --fresh): 인계 메모가 최신이 아니면 이전 대화에서 메모만 먼저 정리하게 한다.
+    cmd_for(글) = 이전 대화를 이어 가는 명령. → 사용자가 작업을 멈추게 했으면 그 이유, 아니면 None."""
+    t = store.load(tid)
+    gaps = store.note_handoff_gaps(t)
+    if not gaps:
+        _watch_log(store, tid, "인계 메모가 최신이라 바로 새 {} 대화로 시작합니다".format(agent), author=agent)
+        return None
+    before = (t.get("note") or {}).get("version") or 0
+    _stamp("{} — 새 대화로 넘기기 전에 이전 대화에서 인계 메모 정리 ({})".format(tid, ", ".join(gaps)))
+    rc, stopped = _run_ai(store, args, tid, cmd_for(_handoff_prompt(agent, tid, gaps)), cwd, env,
+                          stdout_path=out_path, tick=tick, echo=echo)
+    if stopped:
+        return stopped
+    try:
+        after = (store.load(tid).get("note") or {}).get("version") or 0
+    except DevTrackError:
+        return "deleted"
+    if after > before:
+        _watch_log(store, tid, "새 대화로 넘기기 전에 이전 대화가 인계 메모를 정리했습니다", author=agent)
+    else:
+        _watch_log(store, tid, "이전 대화가 인계 메모를 고치지 못했습니다 — 그래도 새 대화로 시작합니다", kind="warning",
+                   detail="메모에서 빠진 것: {} (종료 코드 {})".format(", ".join(gaps), rc), author=agent)
+    return None
 
 
 def _stamp(msg):
@@ -2355,7 +2407,8 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
     want_model, want_effort = models.task_spec(t)
     spec = models.spec_label(want_model, want_effort)
     kind, exe = runner or (None, None)
-    prompt = _watch_prompt(agent, tid, items)
+    fresh = bool(t.get("fresh"))  # watch --fresh: 이전 대화를 이어 가지 않고 인계 메모부터 읽는 새 대화로
+    prompt = _watch_prompt(agent, tid, items, fresh=fresh)
     tmpdir = tempfile.mkdtemp(prefix="devtrack-watch-")
     last_msg = os.path.join(tmpdir, "last-message.txt")
     # watch 를 실행한 쪽(예: Claude 대화)의 세션 ID 가 넘어가면 실행한 AI 의 작업이 그 세션 것으로 적힌다
@@ -2383,7 +2436,7 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
             resume = sess["id"]
         roots = [store.root] + ([store.publish_dir] if store.publish_dir else [])
 
-        def codex_cmd(session):
+        def codex_cmd(session, text=None):
             if session:
                 # -c 의 writable_roots 는 config.toml 의 목록을 덮어쓰므로, 앞 차례에 쓰던 목록(config 의 폴더 + --add-dir)을 함께 넘긴다
                 sandbox = models.codex_turn_context(session).get("sandbox_policy")
@@ -2403,7 +2456,13 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
                 c += ["-m", want_model]
             if want_effort:
                 c += ["-c", 'model_reasoning_effort="{}"'.format(want_effort)]
-            return c + ([session] if session else []) + [prompt]
+            return c + ([session] if session else []) + [text or prompt]
+        if fresh and resume:
+            stopped = _watch_handoff(store, args, agent, tid, lambda text: codex_cmd(resume, text), cwd, env,
+                                     events, tick, _codex_echo)
+            if stopped:
+                return _watch_stopped(store, agent, tid, stopped)
+            resume = None
         session = resume
         cmd = codex_cmd(session)
     elif kind == "claude":
@@ -2412,8 +2471,8 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
         if sess and sess.get("cwd") == cwd and models.claude_transcript(sess["id"]):
             resume = sess["id"]
 
-        def claude_cmd(session, cont):
-            c = [exe, "-p", prompt, "--output-format", "json"]
+        def claude_cmd(session, cont, text=None):
+            c = [exe, "-p", text or prompt, "--output-format", "json"]
             c += ["--resume", session] if cont else ["--session-id", session]
             if not _has_flag(extra, "--permission-mode", "--dangerously-skip-permissions"):
                 c += ["--permission-mode", "auto"]  # 대화창이 없어 허락을 물을 수 없다
@@ -2424,13 +2483,21 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
                 c += ["--effort", want_effort]
             c += ["--add-dir", store.root] + ([store.publish_dir] if store.publish_dir else [])
             return c
+        if fresh and resume:
+            stopped = _watch_handoff(store, args, agent, tid, lambda text: claude_cmd(resume, True, text), cwd, env,
+                                     last_msg, tick, None)
+            if stopped:
+                return _watch_stopped(store, agent, tid, stopped)
+            resume = None
         session = resume or str(uuid.uuid4())
         cmd = claude_cmd(session, bool(resume))
     else:
         cmd = extra + [prompt]
+        if fresh:
+            env["DEVTRACK_FRESH"] = "1"  # 직접 적은 명령: 이전 대화를 이어 가지 말라는 뜻 (프롬프트에도 적음)
 
     _stamp("{} 실행 — {} {} (폴더: {}{}{})".format(agent, tid, t["title"], cwd, " · 모델 " + spec if spec else "",
-                                               " · 이전 대화 이어 감" if resume else ""))
+                                               " · 이전 대화 이어 감" if resume else " · 새 대화" if fresh else ""))
     print(_indent("\n".join(_format_inbox(items))))
     sys.stdout.flush()
     summary = ""
@@ -2439,6 +2506,8 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
             out_path = last_msg if kind == "claude" else events if kind == "codex" else None
             echo = _codex_echo if kind == "codex" else None
             rc, stopped = _run_ai(store, args, tid, cmd, cwd, env, stdout_path=out_path, tick=tick, echo=echo)
+            if not kind and not stopped:
+                _fresh_done(store, agent, tid, fresh)
             if kind == "codex":
                 got = _codex_thread(events)
                 if resume and rc not in (0, None) and not got:
@@ -2454,6 +2523,7 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
                 if got:
                     store.set_runner_session(agent, tid, {"id": got, "cwd": cwd, "model": want_model,
                                                           "effort": want_effort})
+                    _fresh_done(store, agent, tid, fresh)
                 try:
                     with open(last_msg, encoding="utf-8", errors="replace") as fh:
                         summary = fh.read().strip()
@@ -2476,6 +2546,7 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
                 if got or models.claude_transcript(session):
                     store.set_runner_session(agent, tid, {"id": got or session, "cwd": cwd, "model": want_model,
                                                           "effort": want_effort})
+                    _fresh_done(store, agent, tid, fresh)
                 if summary:
                     print(_indent(summary))
         except OSError as e:
@@ -2487,14 +2558,7 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
         shutil.rmtree(tmpdir, ignore_errors=True)
 
     if stopped:
-        # 취소 · 삭제 알림은 실행을 멈춘 것으로 처리됨
-        store.ack_inbox([it for it in store.inbox(agent=agent, task=tid) if it["type"] in NOTICE_TYPES])
-        if stopped in ("cancelled", "completed"):
-            _watch_log(store, tid, "작업이 {} {} 실행을 중단했습니다".format(
-                "취소되어" if stopped == "cancelled" else "완료로 처리되어", agent), kind="warning", author=agent)
-        _stamp("{} — 사용자가 작업을 {} {} 실행을 중단했습니다".format(
-            tid, {"cancelled": "취소해", "completed": "완료로 처리해"}.get(stopped, "삭제해"), agent))
-        return None
+        return _watch_stopped(store, agent, tid, stopped)
     if rc != 0:
         _watch_log(store, tid, "{} 실행이 실패했습니다 (종료 코드 {}) — 이번 입력은 처리되지 않은 채 남아 있습니다".format(agent, rc),
                    kind="warning", detail=summary[:6000] or None, author=agent)
@@ -2517,10 +2581,67 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
     return 0
 
 
+def _watch_stopped(store, agent, tid, stopped):
+    """사용자가 실행 중에 작업을 취소 · 삭제 · 완료 처리함 — 그 알림은 실행을 멈춘 것으로 처리된다."""
+    store.ack_inbox([it for it in store.inbox(agent=agent, task=tid) if it["type"] in NOTICE_TYPES])
+    if stopped in ("cancelled", "completed"):
+        _watch_log(store, tid, "작업이 {} {} 실행을 중단했습니다".format(
+            "취소되어" if stopped == "cancelled" else "완료로 처리되어", agent), kind="warning", author=agent)
+    _stamp("{} — 사용자가 작업을 {} {} 실행을 중단했습니다".format(
+        tid, {"cancelled": "취소해", "completed": "완료로 처리해"}.get(stopped, "삭제해"), agent))
+    return None
+
+
+def _fresh_done(store, agent, tid, fresh):
+    """watch --fresh 로 예약한 새 대화를 열었음 — 표시를 풀고 기록한다 (다음 입력부터는 이 새 대화를 이어 감)."""
+    if not fresh:
+        return
+    try:
+        store.set_fresh(tid, on=False, log=False)
+    except DevTrackError:
+        return
+    _watch_log(store, tid, "새 {} 대화로 시작했습니다 — 이전 대화는 이어 가지 않고 인계 메모부터 읽습니다".format(agent),
+               author=agent)
+
+
+def _watch_fresh(store, args):
+    """devtrack watch --fresh T: 실행기가 이 작업의 다음 입력을 새 대화로 시작하게 표시만 하고 끝낸다 (--off 는 취소)."""
+    tid = normalize_task_id(args.fresh)
+    t = store.load(tid)
+    if args.off:
+        store.set_fresh(tid, on=False, author=args.author)
+        return _out(args, {"task": tid, "fresh": False},
+                    "{} 새 대화 예약을 취소했습니다 — 다음 입력도 이전 대화로 이어 갑니다".format(tid))
+    if t.get("status") in ("done", "cancelled"):
+        raise DevTrackError("{} 은(는) {} 작업입니다 — 새 대화는 진행 중인 작업에만 정합니다".format(
+            tid, STATUSES.get(t["status"], t["status"])))
+    t = store.set_fresh(tid, on=True, author=args.author)
+    agents = store.runner_agents(tid)
+    gaps = store.note_handoff_gaps(t)
+    lines = ["{} 의 다음 입력은 새 대화로 시작합니다 — 실행기(devtrack watch)가 이전 대화 대신 인계 메모부터 읽는 대화를 엽니다".format(tid)]
+    if not agents:
+        lines.append("  이 작업을 이어 가던 실행기 대화는 아직 없습니다 (다음 실행도 새 대화)")
+    elif gaps:
+        lines.append("  인계 메모가 최신이 아니어서({}) 새 대화를 열기 전에 이전 {} 대화가 메모부터 정리합니다 (호출 한 번)".format(
+            ", ".join(gaps), " · ".join(agents)))
+    else:
+        lines.append("  인계 메모가 최신이라 이전 대화를 거치지 않고 바로 새 대화를 엽니다")
+    d = dedication(t)
+    if d and d.get("key"):
+        lines.append("  이 작업은 {} 의 대화가 전용으로 맡고 있습니다 — 그 대화를 바꾸려면 새 채팅에서 devtrack dedicate {} --take".format(
+            d.get("agent") or "AI", tid))
+    lines.append("  대기 모드 · VS Code 대화에는 상관없습니다 (새 채팅을 열면 새 대화) · 취소: devtrack watch --fresh {} --off".format(tid))
+    return _out(args, {"task": tid, "fresh": True, "runner_agents": agents, "note_gaps": gaps}, "\n".join(lines))
+
+
 _pid_alive = pid_alive
 
 
 def cmd_watch(store, args):
+    if args.off and not args.fresh:
+        raise DevTrackError("--off 는 --fresh 와 함께 씁니다 (새 대화 예약 취소: devtrack watch --fresh T-0001 --off)")
+    if args.fresh:
+        return _watch_fresh(store, args)
     if args.codex and args.claude:
         raise DevTrackError("--codex 와 --claude 는 함께 쓸 수 없습니다 — AI 마다 devtrack watch 를 하나씩 켜세요")
     agent = (args.agent or ("Codex" if args.codex else "Claude" if args.claude else args.author) or "").strip()
@@ -2864,6 +2985,8 @@ def cmd_show(store, args):
         print("  모델: {} (이 모델의 세션 · devtrack watch 만 처리)".format(spec))
     if _dedicated_text(t):
         print("  전용 대화: {}".format(_dedicated_text(t)))
+    if t.get("fresh"):
+        print("  새 대화 예약: 실행기(devtrack watch)의 다음 입력부터 인계 메모로 시작 — 취소: devtrack watch --fresh {} --off".format(t["id"]))
     loop = t.get("review_loop") or {}
     if loop.get("reviewer"):
         from .store import REVIEW_STATES
@@ -3607,6 +3730,10 @@ def build_parser():
     sp.add_argument("--task", metavar="T-ID",
                     help="이 작업 하나만 맡는 전용 실행기 (오래 걸리는 작업) — 작업을 전용으로 정해 다른 대화 · 실행기가 받지 않게 하고, "
                          "담당 AI 이름은 작업의 것을 씀. 기본 실행기와 함께 켤 수 있음")
+    sp.add_argument("--fresh", metavar="T-ID",
+                    help="이 작업의 다음 입력은 이전 대화를 이어 가지 않고 인계 메모부터 읽는 새 대화로 (긴 작업의 토큰 절약) — "
+                         "표시만 하고 끝남. 메모가 최신이 아니면 실행기가 새 대화를 열기 전에 이전 대화에서 메모부터 정리함")
+    sp.add_argument("--off", action="store_true", help="--fresh 와 함께: 새 대화 예약 취소")
     sp.add_argument("--once", action="store_true", help="들어온 입력을 한 번 처리하고 끝내기")
     sp.add_argument("--timeout", type=int, default=0, help="새 입력을 기다리는 최대 초 (0 = 무제한, 시간 초과 시 exit 3)")
     sp.add_argument("--interval", type=int, default=3, help="확인 간격 초")

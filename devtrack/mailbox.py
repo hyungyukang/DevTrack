@@ -340,7 +340,8 @@ DECISION_WORDS = (("수정 요청", "changes"), ("수정요청", "changes"), ("�
                   ("reject", "reject"))
 _DEC = "|".join(re.escape(w) for w, _ in DECISION_WORDS)
 DECISION_RE = re.compile(r"^(?:({0})\s+(A-?\d+)|(A-?\d+)\s+({0}))\s*(?:[:：]\s*(.*))?$".format(_DEC), re.I)
-WORD_CMD_RE = re.compile(r"^(완료|done|취소|cancel|재개|resume|삭제|delete|모델|model)\s*(?:[:：]\s*(.*))?$", re.I)
+WORD_CMD_RE = re.compile(r"^(완료|done|취소|cancel|재개|resume|삭제|delete|모델|model|새\s*대화|fresh)\s*(?:[:：]\s*(.*))?$",
+                         re.I)
 TITLE_TASK_RE = re.compile(r"^\s*\[?\s*(T-?\d{1,6})\s*\]?\s*[:\-—·]?\s*(.*)$", re.I)
 HEADER_RE = re.compile(r"^\s*([^:：\n]{1,24}?)\s*[:：]\s*(.*?)\s*$")
 NEW_ARGS_RE = re.compile(r"\(devtrack new 에 (.+)\)\s*$")
@@ -546,6 +547,9 @@ def _paste(text, task_types):
         label = "사유:" if what == "취소" else "메모:"
         note = body[len(label):].strip() if body.startswith(label) else body.strip()
         return dict(kind={"취소": "cancel", "완료": "complete", "재개": "resume"}[what], task=tid, note=note)
+    m = re.match(r"^\[DevTrack 새 대화\]\s*(T-?\d+)", first)
+    if m:
+        return dict(kind="fresh", task=_task_id(m.group(1)))
     m = re.match(r"^\[DevTrack 메시지\]\s*(T-?\d+)(?:\s*·\s*결과물\s*(F-?\d+))?", first)
     if m:
         return dict(kind="comment", task=_task_id(m.group(1)),
@@ -617,6 +621,8 @@ def _command(line, rest, task):
                                       "(to clear it, `Model: none`)")
             return dict(kind="model", task=task, model=None if model.lower() in CLEAR_WORDS else model.split()[0] or None,
                         effort=effort)
+        if word == "fresh" or word.startswith("새"):  # 실행기의 다음 입력을 새 대화로 (watch --fresh)
+            return dict(kind="fresh", task=task)
         kind = "complete" if word in ("완료", "done") else "resume" if word in ("재개", "resume") else "cancel"
         return dict(kind=kind, task=task, note=note)
     return None
@@ -870,10 +876,13 @@ def _err(e, lang):
 # 이슈 답글은 그 작업의 언어로 쓴다 (lang.task_lang — 영어 작업이면 영어). 작업을 모르면 이슈 글의 언어 (_issue_lang).
 # 한쪽을 고치면 다른 쪽도 고칠 것. 명령 낱말은 두 언어 모두 읽는다 (DECISION_WORDS · WORD_CMD_RE · HEADER_KEYS 의 select).
 HELP = ("이 이슈에 댓글을 달면 이 작업에 보내는 메시지가 됩니다 — `승인 A-1` · `수정 요청 A-1: <이유>` · `거절 A-1: <이유>` · "
-        "`완료` · `취소` 도 됩니다. 작업이 끝나면 이 이슈를 닫습니다 (취소로 닫힌 뒤 `재개` 댓글을 달면 다시 엽니다).")
+        "`완료` · `취소` 도 됩니다. `새 대화` 는 실행기(devtrack watch)의 다음 입력을 이전 대화 대신 인계 메모부터 읽는 새 대화로 "
+        "시작하게 합니다 (긴 작업의 토큰 절약). 작업이 끝나면 이 이슈를 닫습니다 (취소로 닫힌 뒤 `재개` 댓글을 달면 다시 엽니다).")
 HELP_EN = ("Comment on this issue to send a message to this task — `approve A-1` · `changes A-1: <reason>` · "
-           "`reject A-1: <reason>` · `done` · `cancel` also work. This issue is closed when the task ends "
-           "(if it was closed by a cancellation, comment `resume` to reopen it).")
+           "`reject A-1: <reason>` · `done` · `cancel` also work. `fresh` makes the runner (devtrack watch) start the next "
+           "input in a new conversation that reads the handoff note instead of continuing the old one (saves tokens on "
+           "long tasks). This issue is closed when the task ends (if it was closed by a cancellation, comment `resume` "
+           "to reopen it).")
 TEXT = {
     "fail": ("⚠️ 처리하지 못했습니다: {e}", "⚠️ Could not process it: {e}"),
     "registered": ("✅ **{tid}** 로 등록했습니다 — 담당: {agent} · 유형: {type}{ded}",
@@ -887,6 +896,10 @@ TEXT = {
     "resumed": ("✅ **{tid}** 를 다시 시작했습니다 — {ai} 이(가) 지난 기록에 이어서 진행합니다",
                 "✅ **{tid}** restarted — {ai} carries on from the earlier records"),
     "assigned": ("✅ **{tid}** 담당: {agent}{ded}", "✅ **{tid}** assigned AI: {agent}{ded}"),
+    "fresh": ("✅ **{tid}** 의 다음 입력은 새 대화로 시작합니다 — 실행기(devtrack watch)가 이전 대화 대신 인계 메모부터 읽습니다 "
+              "(메모가 최신이 아니면 이전 대화가 먼저 정리)",
+              "✅ **{tid}** starts its next input in a new conversation — the runner (devtrack watch) reads the handoff note "
+              "instead of continuing the old conversation (if the note is out of date, the old conversation updates it first)"),
     "anyone": ("누구나", "anyone"),
     "model": ("✅ **{tid}** 의 모델을 {spec} 로 정했습니다", "✅ **{tid}** model set to {spec}"),
     "model_clear": ("지정 해제", "none (any model)"),
@@ -1042,6 +1055,12 @@ def apply(store, act, issue_no, user, got=None, failed=None):
     if kind == "cancel":
         store.cancel_task(tid, reason=act.get("note") or "", author=user)
         return tid, _t(lg, "cancelled", tid=tid)
+    if kind == "fresh":
+        if store.load(tid).get("status") in ("done", "cancelled"):
+            raise DevTrackError("끝난 작업에는 새 대화를 정하지 않습니다",
+                                en="A new conversation is only set for tasks that are still open")
+        store.set_fresh(tid, on=True, author=user)
+        return tid, _t(lg, "fresh", tid=tid)
     if kind == "resume":
         t = store.resume_task(tid, note=act.get("note") or "", author=user)
         return tid, _t(lg, "resumed", tid=tid, ai=t.get("agent") or "AI")

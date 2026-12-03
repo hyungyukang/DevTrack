@@ -145,6 +145,8 @@ NOTE_PREV = "notes.prev.md"   # 바로 전 판 (AI 가 사용자가 고친 메�
 NOTE_SOFT = 6000              # 자 — 넘으면 줄이라고 알린다 (대략 2–3천 토큰)
 NOTE_MAX = 40000
 NOTE_STALE = 15               # 메모를 쓴 뒤 기록이 이만큼 쌓이면 고쳐 두라고 알린다
+# 새 대화로 넘기기 전(watch --fresh)에 꼭 채워 둘 메모 칸 — 대화 속에서만 정한 것 · 버린 시도는 새 대화가 알 수 없다
+HANDOFF_SECTIONS = ((("결정", "decision"), "결정 · 사용자 지시"), (("주의", "pitfall", "caution", "gotcha"), "주의할 점"))
 NOTE_SECTIONS = ("목적", "결론 (지금까지)", "핵심 숫자 (단위 · 기간 · 기준 포함)", "파일 · 데이터 위치", "재현 · 실행 명령",
                  "결정 · 사용자 지시", "주의할 점 (함정 · 실패한 시도)", "남은 일 · 열린 질문")
 
@@ -557,6 +559,23 @@ def norm_artifact_id(value):
         raise DevTrackError("결과물 ID 형식이 아닙니다: {} (예: F-3)".format(value),
                             en="Not an artifact ID: {} (e.g. F-3)".format(value))
     return "F-{}".format(int(m.group(1)))
+
+
+def note_section_filled(text, keys):
+    """인계 메모에서 제목에 keys 중 하나가 든 칸(## …)에 글이 있는지 (목록 기호 · 빈 줄만이면 비었음)."""
+    inside, filled = False, False
+    for line in (text or "").splitlines():
+        m = re.match(r"^\s*#{1,6}\s*(.*)$", line)
+        if m:
+            if inside and filled:
+                return True
+            head = m.group(1).lower()
+            inside = any(k in head for k in keys)
+            filled = False
+            continue
+        if inside and re.sub(r"^[\s\-*+>\d.)]*", "", line).strip():
+            filled = True
+    return inside and filled
 
 
 def normalize_task_id(value):
@@ -1236,9 +1255,9 @@ class Store:
             self._sync_publish()
         return {"id": tid, "title": t["title"], "artifacts": len(t.get("artifacts", [])), "unlinked": touched}
 
-    def add_log(self, tid, message, kind="info", detail=None, author=None):
+    def add_log(self, tid, message, kind="info", detail=None, author=None, meta=None):
         with self.edit(tid) as t:
-            return self._log(t, message, kind=kind, author=author, detail=detail)
+            return self._log(t, message, kind=kind, author=author, detail=detail, meta=meta)
 
     # ------------------------------------------------------------------ 인계 메모
     def note_path(self, tid, prev=False):
@@ -1299,6 +1318,57 @@ class Store:
             except OSError:
                 pass
         return t, old.get("by")
+
+    def note_handoff_gaps(self, t):
+        """새 대화로 넘기기 전(watch --fresh) 인계 메모에 빠진 것 — 빈 목록이면 메모만 읽고 이어 가도 된다.
+        메모가 없거나, 메모를 쓴 뒤 AI 의 기록이 쌓였거나(사용자 · 다른 AI 의 메시지 · 실행기 기록은 빼고),
+        '결정 · 사용자 지시' · '주의할 점' 칸이 비었으면 그 이유들."""
+        n = t.get("note") or {}
+        text = self.read_note(t["id"]) if n.get("updated_at") else None
+        if not text:
+            return ["메모 없음"]
+        gaps = []
+        after = [e for e in t.get("log", []) if e.get("ts", "") > n["updated_at"] and e.get("kind") not in ("user", "agent")
+                 and not set(e.get("meta") or {}) & {"note_version", "fresh", "runner"}]
+        if after:
+            gaps.append("메모 뒤 기록 {}건".format(len(after)))
+        for keys, label in HANDOFF_SECTIONS:
+            if not note_section_filled(text, keys):
+                gaps.append("'{}' 칸 비어 있음".format(label))
+        return gaps
+
+    # ------------------------------------------------------------------ 새 대화 (devtrack watch --fresh)
+    def set_fresh(self, tid, on=True, author=None, log=True):
+        """실행기(devtrack watch)가 이 작업의 다음 입력을 이전 대화 대신 새 대화로 시작하게 한다 (인계 메모부터 읽음).
+        실행기가 새 대화를 열면 푼다 (log=False). 대기 모드 · VS Code 대화에는 상관없다 — 새 채팅을 열면 된다."""
+        with self.edit(tid) as t:
+            had = t.get("fresh")
+            if on:
+                t["fresh"] = {"at": now(), "by": author or t.get("agent") or "agent"}
+                if log and not had:
+                    self._log(t, "다음 입력부터 새 대화로 시작합니다 — 실행기(devtrack watch)가 이전 대화를 이어 가지 않고 "
+                                 "인계 메모부터 읽는 대화를 엽니다", author=author, meta={"fresh": True})
+            elif had:
+                t.pop("fresh", None)
+                if log:
+                    self._log(t, "새 대화 예약을 취소했습니다 — 다음 입력도 이전 대화로 이어 갑니다", author=author,
+                              meta={"fresh": False})
+            return t
+
+    def runner_agents(self, tid):
+        """이 작업을 이어 가던 실행기 대화가 있는 AI 들 (.agent/watch-sessions-<AI>.json)."""
+        tid = normalize_task_id(tid)
+        out = []
+        for path in sorted(glob.glob(os.path.join(self.root, ".agent", "watch-sessions-*.json"))):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                info = (data.get("tasks") or {}).get(tid)
+                if isinstance(info, dict) and info.get("id"):
+                    out.append(data.get("agent") or os.path.basename(path)[len("watch-sessions-"):-5])
+            except (OSError, ValueError, AttributeError):
+                continue
+        return out
 
     def note_stale(self, t):
         """메모를 쓴 뒤 쌓인 기록 수 (메모가 없으면 None)."""
