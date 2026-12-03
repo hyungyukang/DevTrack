@@ -145,7 +145,10 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   분야별 '리포트 · 기타' 목록은 묶은 결과물만, 종류 필터 · 그림 모음은 연관 결과물도(`↳ F-3`). `Store.add_artifact(parent=, group=)` → `_place`:
   리포트(`_REF_DOC_EXT` · 같은 이름 PDF 는 `_TWIN_DOC_EXT`)가 가리키는 파일(`file_refs` — md 링크 · 그림 · `` `이름` `` · HTML src/href ·
   LaTeX `\includegraphics` · `\input` · `.bib`)이면 자동으로 묶음 (같은 분류 `GROUP_CATEGORIES` 끼리, 빌드 · 원고 그림 · 보낸 파일 제외,
-  사용자가 뺀 것 `ungrouped` · `--no-group` 은 다시 묶지 않음). cli `artifact --with` · `--parent` · `--no-group`, `group` (`--release` · `--auto` · `--all`)
+  사용자가 뺀 것 `ungrouped` · `--no-group` 은 다시 묶지 않음). 자기 파일을 부르는 문서(`_hub` — 올린 결과물이 아니라 글이 부르는 이름 `_file_like` 로 봐서
+  올린 순서와 무관)는 다른 문서 아래로 가지 않고, 원고가 `\input` 하는 장(`_doc_includes`)만 예외 (`_adopt` 가 장의 자동 묶음도 원고로 올림).
+  연관 결과물의 `grouped` = auto · manual — `group --auto --redo` 는 auto 만 풀고 다시 계산 (표시가 없던 예전 것은 `_auto_kids` 가 기록의 meta.group 으로 판단).
+  cli `artifact --with` · `--parent` · `--no-group`, `group` (`--release` · `--auto` · `--all` · `--redo`)
 - 결과물에 대한 메시지: 결과물 화면 맨 아래 `feedbackBox(t, …, { artifact })` → `add_user_comment(artifact=)` 가 로그 `ref` · `meta.artifact`(보낼 때 버전)로 남긴다.
   결과물은 새 버전도 같은 ID 라 `ref` 로 그 결과물의 요청 · 버전 기록(`artifactThread`)이 이어지고, inbox 항목에는 `_comment_artifact` 가 지금 파일과
   새 버전으로 올리는 명령(`artifact --replace` · `review`)을 붙인다. 사용자 메시지의 `ack` 는 웹에 'AI 확인함 / 확인 전' 으로 표시

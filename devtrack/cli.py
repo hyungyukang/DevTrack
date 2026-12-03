@@ -658,18 +658,28 @@ def cmd_group(store, args):
         out = store.ungroup_artifacts(tids[0], args.release, author=args.author)
         return _out(args, {"task": tids[0], "released": out},
                     "묶음에서 뺌: {} (결과물 목록에 따로 보임)".format(", ".join(out)) if out else "묶여 있던 결과물이 없습니다")
+    if args.redo and not args.auto:
+        raise DevTrackError("--redo 는 --auto 와 함께 씁니다 (자동으로 묶은 것을 풀고 지금 규칙으로 다시 묶음)")
     if args.auto:
         if args.ids:
             raise DevTrackError("--auto 에는 결과물 ID 를 적지 않습니다")
         res = {}
         for tid in tids:
-            got = store.auto_group(tid, author=args.author)
-            if got:
+            got = store.auto_group(tid, author=args.author, redo=args.redo)
+            if got["grouped"] or got["released"]:
                 res[tid] = got
-                for owner, ids in got.items():
+                moved = {i for ids in got["grouped"].values() for i in ids}
+                out = [x for x in got["released"] if x not in moved]
+                if out:
+                    _info("{} 묶음에서 풀림: {}".format(tid, ", ".join(out)))
+                for owner, ids in got["grouped"].items():
                     _info("{} {} ← {}".format(tid, owner, ", ".join(ids)))
-        n = sum(len(ids) for g in res.values() for ids in g.values())
-        return _out(args, res, "연관 결과물 {}개를 묶었습니다".format(n) if n else "새로 묶을 결과물이 없습니다")
+        n = sum(len(ids) for g in res.values() for ids in g["grouped"].values())
+        r = sum(1 for g in res.values() for x in g["released"]
+                if not any(x in ids for ids in g["grouped"].values()))
+        text = ("연관 결과물 {}개를 묶었습니다".format(n) if n else "새로 묶을 결과물이 없습니다") + \
+            (" · 묶음에서 풀린 것 {}개".format(r) if r else "")
+        return _out(args, res, text)
     if args.ids:
         if len(args.ids) < 2:
             raise DevTrackError("묶을 결과물과 그 아래에 둘 결과물을 적으세요: devtrack group {} F-3 F-4 F-5".format(tids[0]))
@@ -3257,6 +3267,8 @@ def build_parser():
     sp.add_argument("--auto", action="store_true",
                     help="예전에 올린 결과물도 리포트가 가리키는 파일 · 같은 이름의 PDF 로 묶기")
     sp.add_argument("--all", action="store_true", help="--auto 를 모든 작업에")
+    sp.add_argument("--redo", action="store_true",
+                    help="--auto 와 함께: 자동으로 묶었던 것을 풀고 지금 규칙으로 다시 묶기 (직접 묶은 것 · 뺀 것은 그대로)")
 
     sp = add("review", cmd_review, "코드 · 문서 리뷰 리포트(markdown/pdf) 등록 · 검토 항목(R1, R2…) 기록 "
                                    "(같은 이름의 리포트를 다시 등록하면 새 버전으로 교체)")

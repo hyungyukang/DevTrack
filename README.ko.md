@@ -210,7 +210,7 @@ devtrack inbox                              # 웹에서 온 새 지시 · 메시
 | `send` | 다른 AI 가 맡은 작업에 메시지 보내기 (그 AI 의 inbox 에 `[AI 메시지]`) |
 | `issue` / `resolve` | 문제 기록 / 해결 |
 | `artifact` / `review` | 결과물 첨부 (파일, `--url`, `--git-diff`, `--source` = 문서 리뷰의 검토할 원본) / 코드 · 문서 리뷰 리포트 등록 + `--findings` 로 검토 항목(R1, R2…) 기록 (문서 리뷰는 `doc` · `checks` · `strengths` 도), `--pdf` 로 PDF 도 만들어 첨부. 같은 이름으로 다시 올리면 새 버전으로 교체(이전 버전 보관, `artifact --replace` 도 동일). `artifact report.md --with fig.png run.py` 는 리포트 아래에 연관 결과물을 묶어 올림 (리포트가 가리키는 파일 · 같은 이름 PDF 는 저절로 묶임, `--parent F-n` · `--no-group`) |
-| `group` | 결과물 묶음 보기 · 묶기(`group T F-3 F-4`) · 빼기(`--release`) · 예전 결과물 정리(`--auto`, `--all --auto`) — 결과물 목록에는 리포트만, 리포트 화면 아래에 연관 결과물 |
+| `group` | 결과물 묶음 보기 · 묶기(`group T F-3 F-4`) · 빼기(`--release`) · 예전 결과물 정리(`--auto`, `--all --auto`, 다시 계산 `--redo`) — 결과물 목록에는 리포트만, 리포트 화면 아래에 연관 결과물 |
 | `text` | 문서의 글자 뽑기 — Word(`.docx`) → Markdown (표준 라이브러리), PDF → 글자 (`pdftotext` 가 있을 때). 문서 리뷰에서 AI 가 원본을 읽는 용도 |
 | `pdf` | Markdown 문서를 PDF 로 변환 (A4, 한글 글꼴, 웹과 같은 모양 — 헤드리스 Chrome/Chromium 사용, `DEVTRACK_CHROME` 으로 경로 지정) |
 | `latex` | LaTeX 컴파일 → 성공하면 PDF 를 빌드로 기록(쪽수, 정의 안 된 인용/참조, overfull 경고), 실패하면 오류 위치와 로그 기록. `--pdf` 로 다른 곳에서 만든 PDF 기록 |
