@@ -112,6 +112,8 @@ EN_LOG = [
     (r"(\d+)차 (리뷰|심사) 결과: (.+) \(열린 항목 (\d+)개\) → (\S+)",
      lambda g: "Round {} {} result: {} ({} open) → {}".format(g[0], "journal review" if g[1] == "심사" else "review",
                                                                 _verdict(g[2]), g[3], g[4])),
+    (r"연관 결과물로 묶음: (\S+) ← (.*)", lambda g: "Grouped under {}: {}".format(g[0], g[1])),
+    (r"연관 결과물 묶음 해제: (.*)", lambda g: "Ungrouped: {}".format(g[0])),
     (r"단계 완료 취소: (.*)", lambda g: "Step undone: {}".format(g[0])),
     (r"단계 완료: (.*)", lambda g: "Step done: {}".format(g[0])),
     (r"문제 발견: (.*)", lambda g: "Issue: {}".format(g[0])),

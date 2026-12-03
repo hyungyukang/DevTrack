@@ -56,9 +56,9 @@ devtrack log $TID "빌드 성공, 경고 2개" -k success -d "상세 내용 (mar
 devtrack issue $TID "스트림 동기화 누락으로 NaN" -s high -d "재현 조건 ..."
 devtrack resolve $TID I-1 -m "hipStreamSynchronize 추가"
 
-# 4. 결과물
-devtrack artifact $TID perf_report.md -n "성능 측정 리포트"
-devtrack artifact $TID fig/speedup.png -n "가속비 그림"
+# 4. 결과물 — 리포트와 그에 딸린 그림 · 표 · 스크립트는 한 묶음으로 (결과물 목록에는 리포트만, 리포트 화면 아래에 연관 결과물)
+devtrack artifact $TID perf_report.md -n "성능 측정 리포트" --with fig/speedup.png bench.csv run_bench.sh
+devtrack artifact $TID fig/scaling.png --parent F-1   # 나중에 만든 것도 그 리포트(F-1) 아래로
 devtrack artifact $TID --git-diff ~/cfd-solver -n "현재 변경사항"
 devtrack artifact $TID --url https://github.com/org/repo/pull/12 -n "PR"
 devtrack latex    $TID paper/main.tex                 # 논문: 컴파일 → PDF/오류 기록 (TeX 없으면 --pdf 로 기록)
@@ -89,6 +89,16 @@ devtrack cancel $TID -m "사유"        # 기록은 남기고 취소 (대기 중
 devtrack resume $TID -m "메모"        # 취소한 작업을 다시 '대기'로 — 담당 AI 가 [재개] 로 받아 이어서 함
 devtrack delete $TID                  # 완전히 삭제 — 작업 ID 를 다시 입력해 확인 (사용자가 이미 확인했으면 --yes)
 ```
+
+결과물 묶음 (리포트 + 연관 결과물):
+- 정리한 결과물(리포트 · 원고 · 요약)이 하나 있고 그것을 만든 그림 · 표 · 스크립트 · 노트북 · PDF 판이 딸려 있으면, 리포트를 올릴 때
+  `--with <파일…>` 로 함께 올린다 (명령 하나, 출력은 리포트 ID). 따로 올린 것은 `--parent F-n`, 이미 올린 것은 `devtrack group <TID> F-1 F-3 F-4`.
+- 자동으로도 묶인다: 리포트(Markdown · HTML · LaTeX)가 가리키는 파일(`![](fig.png)` · `[링크](a.csv)` · `` `analyze.py` `` · `\includegraphics` ·
+  `\input` · `.bib`)과 이름이 같은 PDF 판(report.md ↔ report.pdf)은 먼저 올렸든 나중에 올렸든 그 리포트 아래로 들어간다 (같은 분류끼리 —
+  리뷰 리포트 · 검토할 문서 · 보낸 파일 · 빌드 결과물은 묶지 않음). 따로 보여야 하는 결과물은 `--no-group`, 묶인 것을 빼려면 `group <TID> --release F-n`.
+- 한 단계만 묶는다 (연관 결과물 아래에 또 묶지 않음). 예전 작업은 `devtrack group <TID> --auto` (모든 작업 `--all --auto`) 로 정리한다.
+- 결과물 목록 · 작업의 결과물 탭에는 묶은 결과물만 나오고(📎 연관 수), 그림 · 데이터처럼 종류를 골라 보는 곳에는 연관 결과물도 나온다.
+  승인 요청의 `-a` 에는 리포트 ID 를 붙인다 (`devtrack show` · `group <TID>` 가 묶음을 보여 줌).
 
 ## 인계 메모 (토큰 아끼기)
 

@@ -140,6 +140,12 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
 - 마크다운 리포트 안의 그림 · 링크: 결과물은 `artifacts/F-<n>_<이름>` 으로 저장되므로 `![](fig.png)` 같은 상대 경로는 그대로면 깨진다.
   `renderMarkdown(…, { resolveFile })` (viewers.js `linkLocalFiles`) 가 app.js `resolveFile` 로 같은 이름의 결과물(index.json `filename` = 올릴 때 이름,
   없던 기록은 `_safe_name` 과 같은 `safeName`)에 잇는다 — 이름 정리 규칙은 두 쪽을 함께 고칠 것. `devtrack pdf` 는 `<base>` 를 원본 .md 폴더로 둔다
+- 결과물 묶음: 결과물의 `parent` (같은 작업의 다른 결과물 ID, 한 단계만) — 연관 결과물(그림 · 표 · 스크립트 · PDF 판)은 목록에 따로 두지 않고
+  묶은 결과물 화면 아래에 (웹 `topArts` · `kidCount` · `kidBadge` · `groupNav`, 화면 `viewArtifact` 의 **연관 결과물**). 전체 목록 · 작업의 결과물 탭 ·
+  분야별 '리포트 · 기타' 목록은 묶은 결과물만, 종류 필터 · 그림 모음은 연관 결과물도(`↳ F-3`). `Store.add_artifact(parent=, group=)` → `_place`:
+  리포트(`_REF_DOC_EXT` · 같은 이름 PDF 는 `_TWIN_DOC_EXT`)가 가리키는 파일(`file_refs` — md 링크 · 그림 · `` `이름` `` · HTML src/href ·
+  LaTeX `\includegraphics` · `\input` · `.bib`)이면 자동으로 묶음 (같은 분류 `GROUP_CATEGORIES` 끼리, 빌드 · 원고 그림 · 보낸 파일 제외,
+  사용자가 뺀 것 `ungrouped` · `--no-group` 은 다시 묶지 않음). cli `artifact --with` · `--parent` · `--no-group`, `group` (`--release` · `--auto` · `--all`)
 - 결과물에 대한 메시지: 결과물 화면 맨 아래 `feedbackBox(t, …, { artifact })` → `add_user_comment(artifact=)` 가 로그 `ref` · `meta.artifact`(보낼 때 버전)로 남긴다.
   결과물은 새 버전도 같은 ID 라 `ref` 로 그 결과물의 요청 · 버전 기록(`artifactThread`)이 이어지고, inbox 항목에는 `_comment_artifact` 가 지금 파일과
   새 버전으로 올리는 명령(`artifact --replace` · `review`)을 붙인다. 사용자 메시지의 `ack` 는 웹에 'AI 확인함 / 확인 전' 으로 표시

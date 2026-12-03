@@ -407,6 +407,14 @@ That conversation works on that task only, and your other conversations and runn
 - **Artifact order** — switch it with the **Newest** · **By task** buttons next to it. It starts as **Newest**: the artifact added or updated to a new version most recently is at the top.
   **By task** groups artifacts under a heading for each task, highest task number first, and lists each task's artifacts in the order they were made (F-1, F-2 …).
   A task's **Artifacts** tab offers **Newest** · **Created order**. The browser remembers this choice too.
+- **Artifact groups** — a consolidated artifact such as a report goes together with the figures, tables, scripts and PDF version it was made from.
+  The artifact list and a task's Artifacts tab show only the consolidated artifact (the number next to 📎 counts its related files); open it and the **Related files** are listed below it.
+  A related file shows a bar at the top that leads back to the artifact it belongs to, with **Previous** · **Next** buttons.
+  - Files a report points to (figures `![](fig.png)`, links `[link](table.csv)`, file names written like `` `analyze.py` ``, and LaTeX `\includegraphics` · `\input` · `.bib`)
+    and a PDF with the same name (`report.md` ↔ `report.pdf`) go under that report by themselves. The AI may also upload them with the report using `--with`.
+  - Kind filters such as **Figures · visualizations** and the figure gallery in Data analysis also show related files, marked `↳ F-3` with the report they belong to.
+  - To change a group, ask the AI in a message (e.g. "Show F-5 on its own", "Put F-7 to F-9 under the F-6 report").
+    Artifacts uploaded earlier can be grouped in one go with `devtrack group T-0001 --auto` (all tasks: `devtrack group --all --auto`).
 - **Display language (English / 한국어)** — the page opens in English. Click **한** at the top right to switch the page frame — menus, headings, buttons, status labels — and this guide to Korean;
   click **EN** to switch back to English. The browser remembers your choice. Task titles, instructions, progress logs, artifacts and review reports stay in the language they were written in (usually Korean).
   Messages for the AI (the paste-in text in static mode) are also generated in Korean.
@@ -597,6 +605,7 @@ Have Claude read a paper, report or proposal and give you a **summary** and **wh
 2. The **Data analysis** menu shows a figure gallery, tables (CSV), notebooks and summary reports. The **For paper** filter shows only analyses linked to a paper.
    A figure inside a summary report (Markdown), such as `![Figure 1](figs/fig1.png)`, shows the figure artifact uploaded under the same file name (this task first, then linked tasks),
    and a link such as `[script](analyze.py)` opens that artifact. If no figure artifact has that name, a note appears in its place.
+   Figures, tables and scripts the report points to are grouped under it, so the artifact list shows only the report ([step 7](#/guide/s7), artifact groups).
 3. Results that need interpretation are posted by Claude as approval requests (result checks).
 
 ### Brainstorming
@@ -1240,6 +1249,7 @@ Commands you use yourself:
 | `devtrack note T-0001` | Show a task's handoff note (the AI writes it with `devtrack note T-0001 -`, `--template` for the outline) — other tasks read it first with `devtrack show T-0001 --brief` |
 | `devtrack mailbox <owner>/<repo>` | Turn on the mailbox that receives the static web's 'Send as a GitHub issue' (status without arguments, `--check` to check now, `--off` to turn off, 10-8) |
 | `devtrack list` · `devtrack show T-0001` | View the task list · a task's details in the terminal |
+| `devtrack group T-0001` | Show artifact groups — `group T-0001 F-3 F-4 F-5` puts F-4 · F-5 under F-3, `--release F-4` takes one out, `--auto` groups earlier artifacts under their reports (`--all --auto` for every task, step 7) |
 | `devtrack paper T-0005` | Rebuild a paper task's manuscript folder (`tasks/T-0005/paper`) and check for missing figures (9. Paper writing) |
 | `devtrack doc T-0010` | Path of the document a task is about (manuscript under review, manuscript folder, original under review, in that order; `--all` lists every candidate) |
 | `devtrack pptx deck.json --pdf` | Make a PowerPoint from a slide or poster spec (JSON) with the standard library, check for text overflow and render a preview PDF (`--example slides` or `poster` shows the format; 9. Paper writing, item 6) |

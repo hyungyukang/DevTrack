@@ -558,6 +558,25 @@ table.data .t-prog span { font-size: 12px; color: var(--text-2); font-variant-nu
 .art-group-head .mono { color: var(--text-3); margin-right: 2px; }
 .art-group-head .n { flex: none; font-size: 12px; font-weight: 600; color: var(--text-3); }
 .art-list .art-row { align-items: flex-start; }
+/* 결과물 묶음: 연관 결과물(그림 · 표 · 스크립트)은 묶은 결과물(리포트) 화면 아래에 */
+.art-tools { flex-wrap: wrap; gap: 8px; }
+.art-tools .art-note { margin-right: auto; align-self: center; font-size: 12.5px; color: var(--text-3); display: inline-flex; gap: 6px; align-items: center; }
+.art-note .icon { width: 14px; height: 14px; flex: none; }
+.kid-badge .icon { width: 12px; height: 12px; }
+.art-kids { margin-top: 16px; overflow: hidden; }
+.art-kids .card-head { flex-wrap: wrap; gap: 4px 10px; }
+.art-kids .kids-sub { font-size: 12.5px; }
+.art-kids .art-row { border-top: 1px solid var(--border); }
+.group-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; margin-bottom: 12px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); font-size: 13px; box-shadow: var(--shadow-sm); }
+.group-nav .gn-lbl { color: var(--text-3); display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.group-nav .gn-lbl .icon { width: 14px; height: 14px; }
+.group-nav .gn-up { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 160px; }
+.group-nav .gn-up .mono { color: var(--text-3); font-weight: 500; margin-right: 4px; }
+.group-nav .gn-pos { color: var(--text-3); white-space: nowrap; }
+.group-nav .gn-step { display: inline-flex; gap: 6px; }
+.group-nav .btn[aria-disabled] { opacity: .45; pointer-events: none; }
+.icon.flip { transform: rotate(180deg); }
 .art-list .art-row .ic { width: 40px; height: 40px; }
 .art-list .art-row .title { white-space: normal; overflow-wrap: anywhere; }
 .art-list .art-row > .icon { align-self: center; }

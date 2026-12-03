@@ -453,6 +453,101 @@ def _safe_name(name):
     return (stem[:100] + ext[:12])
 
 
+# ---------------------------------------------------------------- 결과물 묶음 (리포트 아래의 연관 결과물)
+# 결과물의 parent = 같은 작업의 다른 결과물 ID. 연관 결과물(그림 · 표 · 스크립트 …)은 결과물 목록에 따로 나오지 않고
+# 묶은 결과물(리포트) 화면 아래에 나온다 (웹 app.js 의 topArts · artKids). 한 단계만 묶는다.
+# 자동으로 묶는 것: 리포트(Markdown · HTML · LaTeX)가 가리키는 파일(그림 · 링크 · `코드 이름` · \includegraphics · \input · .bib)과
+# 이름이 같은 PDF 판 (report.md ↔ report.pdf, Word · PowerPoint 도). 같은 분류(결과물 · 시각화)끼리만 — 리뷰 리포트 ·
+# 검토할 문서 · 보낸 파일 · 빌드 결과물은 묶지 않는다.
+GROUP_CATEGORIES = ("result", "visual")
+_REF_DOC_EXT = (".md", ".markdown", ".html", ".htm", ".tex")
+_TWIN_DOC_EXT = _REF_DOC_EXT + (".docx", ".pptx")
+_MD_LINK_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
+_MD_DEF_RE = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)", re.M)
+_HTML_REF_RE = re.compile(r"""\b(?:src|href|data)\s*=\s*["']([^"']+)["']""", re.I)
+_CODE_REF_RE = re.compile(r"`([^`\s]+\.[A-Za-z0-9]{1,8})`")
+_TEX_FILE_RE = re.compile(r"\\(?:lstinputlisting|verbatiminput|VerbatimInput|inputminted\s*\{[^}]*\})\s*"
+                          r"(?:\[[^\]]*\]\s*)?\{([^}]+)\}")
+_SCHEME_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*:|#|//)")
+_DOC_READ_MAX = 4 * 1024 * 1024
+
+
+def _lower_ext(name):
+    return os.path.splitext(name or "")[1].lower()
+
+
+def _lower_stem(name):
+    return os.path.splitext(os.path.basename(name or ""))[0].lower()
+
+
+def file_refs(text, ext):
+    """문서 글이 가리키는 파일 → (파일 이름 집합, 확장자 없이 부른 이름 집합) — 소문자, 폴더 · ?쿼리 · #앵커는 뗀다.
+    ext: 문서의 확장자 (.md · .html · .tex). 다른 사이트 주소(http: · mailto: …)와 문서 안 앵커는 세지 않는다."""
+    from urllib.parse import unquote
+    names, stems = set(), set()
+
+    def add(ref, default_ext=None, graphic=False):
+        ref = (ref or "").strip().split("#")[0].split("?")[0]
+        if not ref or _SCHEME_RE.match(ref):
+            return
+        base = os.path.basename(unquote(ref).replace("\\", "/")).strip().lower()
+        if not base or base in (".", ".."):
+            return
+        if graphic:  # \includegraphics{figs/fig1} · {fig1.pdf} — 확장자는 달라도 같은 그림 (manuscript.find_graphic)
+            stems.add(manuscript.graphic_stem(base))
+        if _lower_ext(base):
+            names.add(base)
+        elif default_ext:
+            names.add(base + default_ext)
+        else:
+            stems.add(base)
+
+    text = text or ""
+    if ext == ".tex":
+        body = manuscript.strip_comments(text)
+        for ref in manuscript.graphics(body)[1]:
+            add(ref, graphic=True)
+        for m in manuscript._INPUT_RE.finditer(body):
+            add(m.group(1), default_ext=".tex")
+        for name in manuscript.bibliographies(body):
+            add(name)
+        for m in _TEX_FILE_RE.finditer(body):
+            add(m.group(1))
+        return names, stems
+    for m in _HTML_REF_RE.finditer(text):
+        add(m.group(1))
+    if ext in (".md", ".markdown"):
+        for rx in (_MD_LINK_RE, _MD_DEF_RE, _CODE_REF_RE):
+            for m in rx.finditer(text):
+                add(m.group(1))
+    return names, stems
+
+
+def _owns(doc, a, refs):
+    """문서 doc 이 결과물 a 를 가리키는가 — 가리키는 파일 이름이거나, doc 과 이름이 같은 PDF 판."""
+    n = (a.get("filename") or "").lower()
+    if not n:
+        return False
+    names, stems = refs
+    if n in names:
+        return True
+    stem, ext = os.path.splitext(n)
+    if stem in stems and (ext in manuscript.FIGURE_EXT or ext == ".tex"):
+        return True
+    dn = doc.get("filename") or ""
+    return ext == ".pdf" and _lower_ext(dn) in _TWIN_DOC_EXT and stem == _lower_stem(dn) and _lower_ext(dn) != ".pdf"
+
+
+def norm_artifact_id(value):
+    """F-3 · f3 · 3 → F-3"""
+    s = str(value or "").strip().upper()
+    m = re.match(r"^(?:F-?)?(\d+)$", s)
+    if not m:
+        raise DevTrackError("결과물 ID 형식이 아닙니다: {} (예: F-3)".format(value),
+                            en="Not an artifact ID: {} (e.g. F-3)".format(value))
+    return "F-{}".format(int(m.group(1)))
+
+
 def normalize_task_id(value):
     s = str(value).strip().upper()
     m = re.match(r"^(?:T-?)?(\d+)$", s)
@@ -2291,10 +2386,12 @@ class Store:
                           ref=bid, detail=detail or None, meta={"build": bid})
             return build
 
-    def add_artifact(self, tid, replace_same_name=False, **kw):
+    def add_artifact(self, tid, replace_same_name=False, parent=None, group=True, **kw):
         """replace_same_name: 같은 작업 · 같은 분류에 같은 파일 이름의 결과물이 있으면 새 결과물을 만들지 않고
         그 결과물의 새 버전으로 교체한다 (이전 파일은 versions 에 남김). 내용이 같으면 그대로 둔다.
-        SVG 는 실행 코드 · 외부 주소가 없어야 올린다 — 웹에서 새 탭으로 직접 열릴 수 있다 (svgcheck.unsafe_file)."""
+        SVG 는 실행 코드 · 외부 주소가 없어야 올린다 — 웹에서 새 탭으로 직접 열릴 수 있다 (svgcheck.unsafe_file).
+        parent: 이 결과물을 그 결과물(리포트)의 연관 결과물로. 없으면 group=True 일 때 자동으로 묶는다 (_place).
+        돌려주는 결과물에 adopted (이 문서 아래로 데려온 결과물 ID) 가 붙을 수 있다."""
         path = kw.get("path")
         name = kw.get("filename") or (os.path.basename(path.rstrip("/")) if path else "")
         if path and name.lower().endswith(".svg") and os.path.isfile(os.path.expanduser(path)):
@@ -2302,16 +2399,185 @@ class Store:
             if bad:
                 raise DevTrackError("SVG 를 올리지 않습니다 — {} (devtrack svgcheck 로 확인)".format(" · ".join(bad[:3])))
         with self.edit(tid) as t:
+            if parent:
+                parent = self._parent_ok(t, parent)["id"]  # 파일을 복사하기 전에 확인
             path = kw.get("path")
+            art = None
             if replace_same_name and path and kw.get("copy", True):
                 name = kw.get("filename") or os.path.basename(path.rstrip("/"))
                 old = next((a for a in reversed(t.get("artifacts", []))
                             if a.get("path") and a.get("filename") == name
                             and a.get("category") == kw.get("category", "result")), None)
+                if old and parent and old.get("parent") != parent and (parent == old["id"] or self._kids(t, old["id"])):
+                    self._set_parent(t, dict(old), parent)  # 묶을 수 없으면 새 버전을 쓰기 전에 오류
                 if old:
-                    return self._new_version(t, old, path, title=kw.get("title"),
-                                             description=kw.get("description"), author=kw.get("author"))
-            return self._add_artifact(t, **kw)
+                    art = self._new_version(t, old, path, title=kw.get("title"),
+                                            description=kw.get("description"), author=kw.get("author"))
+                    if art.get("unchanged"):
+                        if parent and old.get("parent") != parent:
+                            self._set_parent(t, old, parent)
+                            self._log(t, "연관 결과물로 묶음: {} ← {}".format(parent, old["id"]),
+                                      author=kw.get("author"), ref=parent, meta={"group": [old["id"]]})
+                        return dict(art, parent=old.get("parent"))
+            if art is None:
+                art = self._add_artifact(t, **kw)
+            log = t.get("log") or [None]
+            added = log[-1] if log[-1] and log[-1].get("ref") == art["id"] and log[-1].get("kind") == "artifact" else None
+            if not group and not parent:
+                art["ungrouped"] = True  # --no-group: 나중에 올리는 리포트도 데려가지 않음
+            adopted = self._place(t, art, parent=parent, auto=group, author=kw.get("author"))
+            if added is not None and art.get("parent"):  # 추가 · 새 버전 기록에 묶음을 적어 둠 (웹 · inbox 가 볼 수 있게)
+                added.setdefault("meta", {})["parent"] = art["parent"]
+            return dict(art, adopted=adopted) if adopted else dict(art)
+
+    # ---------------------------------------------------------------- 결과물 묶음
+    def _art(self, t, fid):
+        fid = norm_artifact_id(fid)
+        a = next((x for x in t.get("artifacts", []) if x["id"] == fid), None)
+        if a is None:
+            raise DevTrackError("{} 에 결과물 {} 이(가) 없습니다".format(t["id"], fid),
+                                en="{} has no artifact {}".format(t["id"], fid))
+        return a
+
+    @staticmethod
+    def _kids(t, fid):
+        return [a for a in t.get("artifacts", []) if a.get("parent") == fid]
+
+    def _parent_ok(self, t, pid):
+        """묶을 결과물(리포트)이 될 수 있는가 — 그 자신이 연관 결과물이면 안 됨 (한 단계만 묶음)."""
+        p = self._art(t, pid)
+        if p.get("parent"):
+            raise DevTrackError("{0} 은(는) {1} 의 연관 결과물입니다 — 묶을 결과물로 {1} 을(를) 쓰세요 (한 단계만 묶습니다)".format(
+                p["id"], p["parent"]), en="{0} is grouped under {1} — group under {1} instead (one level only)".format(
+                p["id"], p["parent"]))
+        return p
+
+    def _set_parent(self, t, art, pid):
+        """art 를 pid 의 연관 결과물로 (한 단계만 — 묶은 결과물 아래에 또 묶지 않음)."""
+        p = self._parent_ok(t, pid)
+        if p["id"] == art["id"]:
+            raise DevTrackError("{} 을(를) 자기 아래에 묶을 수 없습니다".format(art["id"]),
+                                en="Cannot group {} under itself".format(art["id"]))
+        if self._kids(t, art["id"]):
+            raise DevTrackError("{0} 아래에 연관 결과물이 있어 다른 결과물 아래로 옮길 수 없습니다 — 먼저 "
+                                "devtrack group {1} --release {2}".format(
+                                    art["id"], t["id"], " ".join(a["id"] for a in self._kids(t, art["id"]))),
+                                en="{} has grouped artifacts of its own, so it cannot go under another one".format(art["id"]))
+        art["parent"] = p["id"]
+        art.pop("ungrouped", None)
+
+    def _doc_refs(self, t, d):
+        """결과물 d (리포트)가 가리키는 파일 — file_refs. 글을 읽을 수 없거나 문서가 아니면 빈 것."""
+        ext = _lower_ext(d.get("filename"))
+        f = self._artifact_file(t["id"], d) if ext in _REF_DOC_EXT else None
+        if not f or not os.path.isfile(f):
+            return set(), set()
+        try:
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                text = fh.read(_DOC_READ_MAX)
+        except OSError:
+            return set(), set()
+        return file_refs(text, ".md" if ext == ".markdown" else ".html" if ext == ".htm" else ext)
+
+    def _group_refs(self, t, d):
+        """묶은 결과물 d 와 그 아래 문서들(\\input 한 장 · 딸린 리포트)이 가리키는 파일."""
+        names, stems = self._doc_refs(t, d)
+        for k in self._kids(t, d["id"]):
+            if _lower_ext(k.get("filename")) in _REF_DOC_EXT:
+                n, s = self._doc_refs(t, k)
+                names |= n
+                stems |= s
+        return names, stems
+
+    @staticmethod
+    def _groupable(a):
+        return (a.get("category", "result") in GROUP_CATEGORIES and not a.get("build") and not a.get("figure")
+                and not a.get("sent"))
+
+    def _free(self, t, a):
+        """자동으로 다른 결과물 아래에 넣어도 되는가 — 아직 묶이지 않았고, 사용자가 뺀 적 없고, 자기 연관 결과물이 없음."""
+        return (self._groupable(a) and not a.get("parent") and not a.get("ungrouped")
+                and not self._kids(t, a["id"]))
+
+    def _is_doc(self, a):
+        return bool(a.get("path")) and _lower_ext(a.get("filename")) in _TWIN_DOC_EXT and self._groupable(a)
+
+    def _place(self, t, art, parent=None, auto=True, author=None):
+        """올린 결과물의 자리를 정한다. parent 가 있으면 그 아래. 아니면 (auto) 이 결과물을 가리키는 리포트가 있으면 그 아래.
+        이 결과물이 리포트면 그 리포트가 가리키는 결과물 · 이름이 같은 PDF 를 아래로 데려온다 (리포트가 연관 결과물이면
+        그 묶음으로). → 데려온 결과물 ID 목록"""
+        arts = t.get("artifacts", [])
+        if parent:
+            if art.get("parent") != parent:
+                self._set_parent(t, art, parent)
+        elif auto and self._free(t, art):
+            for d in reversed(arts):
+                if d is not art and not d.get("parent") and self._is_doc(d) \
+                        and d.get("category", "result") == art.get("category", "result") \
+                        and _owns(d, art, self._group_refs(t, d)):
+                    art["parent"] = d["id"]
+                    break
+        if not (auto or parent) or not self._is_doc(art):
+            return []
+        owner = art.get("parent") or art["id"]
+        refs = self._doc_refs(t, art)
+        adopted = [a["id"] for a in arts
+                   if a is not art and a["id"] != owner and self._free(t, a)
+                   and a.get("category", "result") == art.get("category", "result") and _owns(art, a, refs)]
+        for a in arts:
+            if a["id"] in adopted:
+                a["parent"] = owner
+        if adopted:
+            self._log(t, "연관 결과물로 묶음: {} ← {}".format(owner, ", ".join(adopted)), author=author, ref=owner,
+                      meta={"group": adopted})
+        return adopted
+
+    def group_artifacts(self, tid, parent, children, author=None):
+        """children 을 parent 의 연관 결과물로 (사용자 · AI 가 직접 묶음). → 묶은 ID 목록"""
+        with self.edit(tid) as t:
+            p = self._art(t, parent)
+            moved = []
+            for c in children:
+                a = self._art(t, c)
+                if a.get("parent") == p["id"]:
+                    continue
+                self._set_parent(t, a, p["id"])
+                moved.append(a["id"])
+            if moved:
+                self._log(t, "연관 결과물로 묶음: {} ← {}".format(p["id"], ", ".join(moved)), author=author, ref=p["id"],
+                          meta={"group": moved})
+            return moved
+
+    def ungroup_artifacts(self, tid, ids, author=None):
+        """묶음에서 빼서 결과물 목록에 따로 보이게 — 다시 자동으로 묶지 않는다 (ungrouped). → 뺀 ID 목록"""
+        with self.edit(tid) as t:
+            out = []
+            for fid in ids:
+                a = self._art(t, fid)
+                if a.pop("parent", None):
+                    out.append(a["id"])
+                a["ungrouped"] = True
+            if out:
+                self._log(t, "연관 결과물 묶음 해제: {}".format(", ".join(out)), author=author, meta={"ungroup": out})
+            return out
+
+    def auto_group(self, tid, author=None):
+        """예전에 올린 결과물도 리포트 아래로 묶는다 — 리포트(오래된 것부터)마다 _place 와 같은 규칙.
+        → {묶은 결과물 ID: [새로 묶은 ID …]}"""
+        with self.edit(tid) as t:
+            out = {}
+            for d in list(t.get("artifacts", [])):
+                if not self._is_doc(d):
+                    continue
+                was = d.get("parent")
+                adopted = self._place(t, d, auto=True, author=author)  # 데려온 것은 _place 가 기록
+                if d.get("parent") and not was:  # 이 리포트를 가리키는 다른 리포트 아래로 들어감
+                    self._log(t, "연관 결과물로 묶음: {} ← {}".format(d["parent"], d["id"]), author=author,
+                              ref=d["parent"], meta={"group": [d["id"]]})
+                    out.setdefault(d["parent"], []).append(d["id"])
+                for fid in adopted:
+                    out.setdefault(d.get("parent") or d["id"], []).append(fid)
+            return out
 
     def _new_version(self, t, art, path, title=None, description=None, author=None, log=True):
         src = os.path.abspath(os.path.expanduser(path))
@@ -3048,7 +3314,8 @@ class Store:
                 item = {"task_id": t["id"], "task_title": t["title"], "task_type": t["type"]}
                 item.update({k: a.get(k) for k in ("id", "title", "kind", "category", "path", "url",
                                                    "created_at", "author", "size", "description", "lang", "build",
-                                                   "version", "updated_at", "preview", "filename", "sent", "pptx")})
+                                                   "version", "updated_at", "preview", "filename", "sent", "pptx",
+                                                   "parent")})
                 if item.get("kind") == "pptx" and not item.get("pptx") and item.get("path"):  # 예전에 올린 pptx
                     from .pptx import pptx_info
                     item["pptx"] = pptx_info(self._artifact_file(t["id"], a))

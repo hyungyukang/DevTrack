@@ -29,6 +29,7 @@ TID=$(devtrack new "제목" -t code --repo . --plan "분석" "구현" "테스트
 devtrack step $TID "지금 하는 일" -p 30           # 의미 있는 단계마다 (다른 명령과 묶어서)
 devtrack issue $TID "문제" -s high -d "상세"      # 막히거나 예상과 다를 때
 devtrack artifact $TID out.png -n "결과 그림"     # 결과물 (리뷰 리포트는 devtrack review)
+devtrack artifact $TID report.md --with fig1.png data.csv run.py   # 리포트 + 연관 결과물 한 묶음 (목록엔 리포트만)
 devtrack note $TID - < notes.md                  # 인계 메모: 결론 · 숫자 · 파일 · 명령 · 주의점 (틀: --template)
 AID=$(devtrack request $TID "커밋" --commit -m "메시지")   # 결정 전에 변경을 더하면 devtrack withdraw 후 다시
 devtrack apply $TID $AID                         # 승인되면

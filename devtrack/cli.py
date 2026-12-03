@@ -588,7 +588,9 @@ def cmd_artifact(store, args, category=None):
                             "review" if getattr(args, "review", False) else
                             "visual" if getattr(args, "visual", False) else "result")
     common = dict(title=args.title, description=_text(args.desc, args.desc_file), category=category,
-                  author=args.author)
+                  author=args.author, parent=getattr(args, "parent", None), group=not getattr(args, "no_group", False))
+    if getattr(args, "with_files", None) and common["parent"]:
+        raise DevTrackError("--with 와 --parent 는 함께 쓸 수 없습니다 (--with 는 이 결과물 아래에 묶음)")
     if getattr(args, "git_diff", None):
         repo = gitops.require_repo(os.path.expanduser(args.git_diff))
         text = gitops.capture_diff(repo, args.files)
@@ -614,11 +616,76 @@ def cmd_artifact(store, args, category=None):
     if art.get("kind") == "docx" and not art.get("unchanged"):
         _info("  Word 미리보기: {}".format("만듦 (웹에서 글자 · 표를 볼 수 있음)" if art.get("preview")
                                         else "만들지 못함 — 웹에서는 내려받아 보세요"))
+    _group_lines(art, store.load(args.task)["id"])
+    kids = []
+    for path in getattr(args, "with_files", None) or []:  # --with: 이 결과물(리포트) 아래에 묶을 그림 · 표 · 스크립트
+        k = store.add_artifact(args.task, path=path, category=category, author=args.author, parent=art["id"],
+                               copy=not getattr(args, "no_copy", False),
+                               replace_same_name=getattr(args, "replace", False))
+        _info("  └ 연관 결과물{}: {} — {} ({})".format(
+            " (변경 없음)" if k.get("unchanged") else " v{}".format(k["version"]) if k.get("version", 1) > 1 else "",
+            k["id"], k["title"], k["kind"]))
+        kids.append(k)
+    if kids:
+        art = dict(art, children=[k["id"] for k in kids])
     for st in store.paper_status.values():  # 논문 원고 · 그림이면 원고 폴더를 다시 만들었다 (.tex 가 아직 없으면 조용히)
         has_tex = any(f.lower().endswith(".tex") for f in st["files"])
         for line in _paper_lines(st, brief=True) if has_tex else []:
             _info("  " + line)
     _out(args, art, art["id"])
+
+
+def _group_lines(art, tid):
+    """결과물을 올린 뒤 묶음 안내 — 다른 리포트 아래로 들어갔거나, 이 리포트가 연관 결과물을 데려왔을 때."""
+    if art.get("parent"):
+        _info("  → {} 의 연관 결과물 (웹에서는 {} 화면 아래에 나옴 · 따로 두려면 devtrack group {} --release {})".format(
+            art["parent"], art["parent"], tid, art["id"]))
+    if art.get("adopted"):
+        _info("  └ 연관 결과물로 묶음: {} (이 결과물이 가리키는 파일 · 같은 이름의 PDF)".format(", ".join(art["adopted"])))
+
+
+def cmd_group(store, args):
+    """결과물 묶기: 연관 결과물(그림 · 표 · 스크립트 …)을 리포트 아래로. 보기 · 직접 묶기 · 빼기 · 자동."""
+    if args.all:
+        if not args.auto:
+            raise DevTrackError("--all 은 --auto 와 함께 씁니다 (모든 작업의 예전 결과물을 리포트 아래로)")
+        tids = [t["id"] for t in store.all_tasks()]
+    elif not args.task:
+        raise DevTrackError("작업 ID 를 적으세요 (모든 작업은 --all --auto)")
+    else:
+        tids = [args.task]
+    if args.release:
+        out = store.ungroup_artifacts(tids[0], args.release, author=args.author)
+        return _out(args, {"task": tids[0], "released": out},
+                    "묶음에서 뺌: {} (결과물 목록에 따로 보임)".format(", ".join(out)) if out else "묶여 있던 결과물이 없습니다")
+    if args.auto:
+        if args.ids:
+            raise DevTrackError("--auto 에는 결과물 ID 를 적지 않습니다")
+        res = {}
+        for tid in tids:
+            got = store.auto_group(tid, author=args.author)
+            if got:
+                res[tid] = got
+                for owner, ids in got.items():
+                    _info("{} {} ← {}".format(tid, owner, ", ".join(ids)))
+        n = sum(len(ids) for g in res.values() for ids in g.values())
+        return _out(args, res, "연관 결과물 {}개를 묶었습니다".format(n) if n else "새로 묶을 결과물이 없습니다")
+    if args.ids:
+        if len(args.ids) < 2:
+            raise DevTrackError("묶을 결과물과 그 아래에 둘 결과물을 적으세요: devtrack group {} F-3 F-4 F-5".format(tids[0]))
+        moved = store.group_artifacts(tids[0], args.ids[0], args.ids[1:], author=args.author)
+        return _out(args, {"task": tids[0], "parent": args.ids[0], "grouped": moved},
+                    "{} 아래에 묶음: {}".format(args.ids[0].upper(), ", ".join(moved)) if moved else "이미 묶여 있습니다")
+    t = store.load(tids[0])
+    groups = [(a, [k for k in t.get("artifacts", []) if k.get("parent") == a["id"]]) for a in t.get("artifacts", [])
+              if not a.get("parent")]
+    if args.json:
+        return _out(args, [{"id": a["id"], "title": a["title"], "children": [k["id"] for k in ks]} for a, ks in groups])
+    for a, ks in groups:
+        print("{} [{}] {}{}".format(a["id"], a.get("kind"), a["title"], "  (연관 {})".format(len(ks)) if ks else ""))
+        for k in ks:
+            print("  └ {} [{}] {}".format(k["id"], k.get("kind"), k["title"]))
+    return 0
 
 
 def _load_json(path):
@@ -1586,7 +1653,7 @@ def cmd_rules(store, args):
 
 # ---------------------------------------------------------------------------- 취소 · 삭제를 일하는 중인 AI 에 알리기
 # 작업에 기록하는 명령 — 실행한 AI 세션을 그 작업에 적어 두고, 사용자가 취소 · 삭제한 작업이면 거절한다
-TASK_WORK_CMDS = ("start", "step", "status", "link", "log", "plan", "check", "issue", "resolve", "artifact",
+TASK_WORK_CMDS = ("start", "step", "status", "link", "log", "plan", "check", "issue", "resolve", "artifact", "group",
                   "review", "latex", "request", "apply", "done", "review-request", "review-done", "run", "dedicate")
 # 훅이 막지 않는 명령: devtrack 과 출력을 다듬는 정도만 (확인 기록 · 상태 보기는 할 수 있게)
 HOOK_SAFE_CMDS = ("devtrack", "echo", "printf", "true", "cd", "head", "tail", "grep", "cat")
@@ -2556,11 +2623,13 @@ def _show_brief(store, t):
     opened = [i for i in t.get("issues", []) if i["status"] == "open"]
     if opened:
         print("  열린 문제: " + " · ".join("{} {}".format(i["id"], i["title"]) for i in opened[:5]))
-    docs = [a for a in t.get("artifacts", []) if a.get("kind") in BRIEF_KINDS and a.get("category") != "source"]
+    arts = t.get("artifacts", [])
+    docs = [a for a in arts if a.get("kind") in BRIEF_KINDS and a.get("category") != "source" and not a.get("parent")]
     if docs:
         print("  주요 결과물 (리포트 · 문서):")
         for a in docs[-5:]:
-            print("    {} [{}] {}".format(a["id"], a["kind"], a["title"]))
+            n = sum(1 for k in arts if k.get("parent") == a["id"])
+            print("    {} [{}] {}{}".format(a["id"], a["kind"], a["title"], "  (연관 결과물 {}개)".format(n) if n else ""))
     print("  결과물 {}개 · 기록 {}건 — 전체: devtrack show {}".format(len(t.get("artifacts", [])), len(t.get("log", [])),
                                                                  t["id"]))
     if _print_note(store, t):
@@ -2699,10 +2768,20 @@ def cmd_show(store, args):
             print("    {} [{}] {}".format(a["id"], a["status"], a["title"]))
     if t.get("artifacts"):
         print("  결과물:")
-        for a in t["artifacts"]:
+        arts = t["artifacts"]
+        ids = {a["id"] for a in arts}
+
+        def line(a, pre):
             cat = ", 보낸 파일" if a.get("sent") else {"review": ", 리뷰", "source": ", 검토할 문서",
                                                      "visual": ", 시각화"}.get(a.get("category"), "")
-            print("    {} [{}{}] {}".format(a["id"], a["kind"], cat, a["title"]))
+            print("{}{} [{}{}] {}".format(pre, a["id"], a["kind"], cat, a["title"]))
+        for a in arts:
+            if a.get("parent") in ids:
+                continue
+            line(a, "    ")
+            for k in arts:
+                if k.get("parent") == a["id"]:
+                    line(k, "      └ ")
     print("  최근 기록:")
     for e in t.get("log", [])[-args.lines:]:
         print("    {} [{}] {}: {}".format(e["ts"][5:16].replace("T", " "), e["kind"], e["author"], e["message"]))
@@ -3164,6 +3243,20 @@ def build_parser():
     sp.add_argument("--no-copy", action="store_true", help="복사하지 않고 경로만 기록 (웹에서는 볼 수 없음)")
     sp.add_argument("--replace", action="store_true",
                     help="같은 이름의 결과물이 있으면 새로 추가하지 않고 새 버전으로 교체 (이전 버전 보관)")
+    sp.add_argument("--with", dest="with_files", nargs="+", metavar="FILE",
+                    help="이 결과물(리포트) 아래에 묶을 연관 결과물 — 그림 · 표 · 스크립트 · PDF 판. "
+                         "결과물 목록에는 리포트만 보이고, 리포트 화면 아래에 나열됨")
+    sp.add_argument("--parent", metavar="F-ID", help="이미 올린 결과물(리포트)의 연관 결과물로 올림")
+    sp.add_argument("--no-group", action="store_true",
+                    help="자동으로 묶지 않음 (기본: 리포트가 가리키는 파일 · 같은 이름의 PDF 는 그 리포트 아래로 묶음)")
+
+    sp = add("group", cmd_group, "결과물 묶기 — 연관 결과물(그림 · 표 · 스크립트)을 리포트 아래로: 보기 · 묶기 · 빼기 · 자동")
+    sp.add_argument("task", nargs="?", help="작업 ID")
+    sp.add_argument("ids", nargs="*", metavar="F-ID", help="묶을 결과물(리포트) 다음에 그 아래에 둘 결과물들: F-3 F-4 F-5")
+    sp.add_argument("--release", nargs="+", metavar="F-ID", help="묶음에서 빼기 (결과물 목록에 따로 보이고, 다시 자동으로 묶지 않음)")
+    sp.add_argument("--auto", action="store_true",
+                    help="예전에 올린 결과물도 리포트가 가리키는 파일 · 같은 이름의 PDF 로 묶기")
+    sp.add_argument("--all", action="store_true", help="--auto 를 모든 작업에")
 
     sp = add("review", cmd_review, "코드 · 문서 리뷰 리포트(markdown/pdf) 등록 · 검토 항목(R1, R2…) 기록 "
                                    "(같은 이름의 리포트를 다시 등록하면 새 버전으로 교체)")

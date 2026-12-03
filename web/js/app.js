@@ -779,12 +779,31 @@ function issueItem(i) {
   </div>`;
 }
 
-function artRow(tid, a, { showTask = false, thumb = false } = {}) {
+// ---- 결과물 묶음: 연관 결과물(parent 가 있는 것 — 리포트가 가리키는 그림 · 표 · 스크립트, 같은 이름의 PDF 판)은
+// 결과물 목록에 따로 두지 않고 묶은 결과물(리포트) 화면 아래에 나열한다 (store.GROUP_CATEGORIES · devtrack group).
+// 그림 · 데이터처럼 종류를 골라 보는 곳(필터 · 그림 모음)에는 그대로 나오고 '↳ F-3' 으로 묶은 결과물을 알린다
+const topArts = (items) => items.filter((a) => !a.parent);
+let kidMemo = null;
+/** 결과물의 연관 결과물 수 (index 기준) */
+function kidCount(tid, a) {
+  const all = state.index?.artifacts || [];
+  if (!kidMemo || kidMemo.all !== all) {
+    const m = new Map();
+    for (const x of all) if (x.parent) m.set(`${x.task_id}/${x.parent}`, (m.get(`${x.task_id}/${x.parent}`) || 0) + 1);
+    kidMemo = { all, m };
+  }
+  return kidMemo.m.get(`${tid}/${a.id}`) || 0;
+}
+/** 목록에서 빠진 연관 결과물 안내 (몇 개가 리포트 아래에 있는지) */
+const kidsNote = (n) => (n ? html`<span class="art-note">${icon('clip')} ${L('연관 결과물 {n}개는 묶은 결과물(리포트)을 열면 아래에 나옵니다', { n })}</span>` : '');
+
+function artRow(tid, a, { showTask = false, thumb = false, inGroup = false } = {}) {
   const k = pick(ART_KIND, a.kind, 'file');
   const img = thumb && a.kind === 'image' && a.path ? artifactUrl(tid, a) : null;
+  const kids = kidCount(tid, a);
   return html`<a class="art-row" href="#/artifact/${tid}/${a.id}">
     <span class="ic ${img ? 'has-img' : ''}">${img ? html`<img src="${img}" alt="" loading="lazy">` : icon(k.icon)}</span>
-    <div class="body"><div class="title">${a.title}</div><div class="meta">${showTask ? `${tid} · ` : `${a.id} · `}${k.label}${a.category === 'review' ? ` · ${L('리뷰')}` : a.category === 'source' ? ` · ${sourceLabel(a)}` : a.category === 'visual' ? ` · ${L('시각화')}` : ''}${a.version > 1 ? ` · v${a.version}` : ''} · ${ago(a.updated_at || a.created_at)}${a.size ? ` · ${fmtBytes(a.size)}` : ''}${showTask && a.task_title ? ` · ${a.task_title}` : ''}</div></div>
+    <div class="body"><div class="title">${a.title}</div><div class="meta">${showTask ? `${tid} · ` : `${a.id} · `}${k.label}${a.category === 'review' ? ` · ${L('리뷰')}` : a.category === 'source' ? ` · ${sourceLabel(a)}` : a.category === 'visual' ? ` · ${L('시각화')}` : ''}${a.version > 1 ? ` · v${a.version}` : ''} · ${ago(a.updated_at || a.created_at)}${a.size ? ` · ${fmtBytes(a.size)}` : ''}${kids ? ` · ${L('연관 결과물 {n}개', { n: kids })}` : ''}${a.parent && !inGroup ? ` · ${L('{id} 의 연관 결과물', { id: a.parent })}` : ''}${showTask && a.task_title ? ` · ${a.task_title}` : ''}</div></div>
     ${icon('chev')}
   </a>`;
 }
@@ -798,6 +817,14 @@ function catBadge(a) {
   return '';
 }
 
+/** 카드의 묶음 표시: 묶은 결과물이면 📎 연관 결과물 수, 연관 결과물이면 ↳ 묶은 결과물 ID */
+function kidBadge(a) {
+  const n = kidCount(a.task_id, a);
+  if (n) return html`<span class="badge tone-teal kid-badge" title="${L('연관 결과물 {n}개 — 열면 아래에 나옵니다', { n })}">${icon('clip')}${n}</span>`;
+  if (a.parent) return html`<span class="badge" title="${L('{id} 의 연관 결과물', { id: a.parent })}">↳ ${a.parent}</span>`;
+  return '';
+}
+
 function artCard(a) {
   const k = pick(ART_KIND, a.kind, 'file');
   const url = a.path ? artifactUrl(a.task_id, a) : null;
@@ -805,7 +832,7 @@ function artCard(a) {
     <div class="thumb">${a.kind === 'image' && url ? html`<img src="${url}" alt="" loading="lazy">` : icon(k.icon)}</div>
     <div class="info">
       <div class="title" title="${a.title}">${a.title}</div>
-      <div class="meta"><span class="badge">${k.label}</span>${catBadge(a)}${a.version > 1 ? html`<span class="badge tone-accent" title="${L('이전 버전 {n}개 보관', { n: a.version - 1 })}">v${a.version}</span>` : ''}<span>${a.task_id}</span>${ago(a.updated_at || a.created_at)}</div>
+      <div class="meta"><span class="badge">${k.label}</span>${catBadge(a)}${a.version > 1 ? html`<span class="badge tone-accent" title="${L('이전 버전 {n}개 보관', { n: a.version - 1 })}">v${a.version}</span>` : ''}${kidBadge(a)}<span>${a.task_id}</span>${ago(a.updated_at || a.created_at)}</div>
     </div>
   </a>`;
 }
@@ -1442,7 +1469,7 @@ async function viewTask({ rest }) {
     ['overview', L('개요')],
     ['log', L('진행 기록'), t.log.length],
     ['issues', L('문제점'), openIssues.length || null, openIssues.length > 0],
-    ['artifacts', L('결과물'), t.artifacts.length],
+    ['artifacts', L('결과물'), topArts(t.artifacts).length],
     ...(t.builds?.length ? [['builds', L('빌드§탭'), t.builds.length, t.builds[t.builds.length - 1].status !== 'ok']] : []),
     ['approvals', L('승인§탭'), pend.length || t.approvals.length || null, pend.length > 0],
   ];
@@ -1593,7 +1620,8 @@ function reviewOfPanel(t) {
 function taskOverview(t, openIssues) {
   const plan = t.plan || [];
   const recent = [...t.log].reverse().slice(0, 8);
-  const arts = [...t.artifacts].reverse().slice(0, 6);
+  const tops = topArts(t.artifacts);
+  const arts = [...tops].reverse().slice(0, 6);
   // 실행 중인 명령이 있으면 실행 칸을 본문 맨 위에 (좁은 화면에서 오른쪽 칸은 맨 아래로 내려간다)
   const runningNow = (t.runs || []).some((r) => RUN_ACTIVE.includes(r.status));
   return html`<div class="detail-grid">
@@ -1627,7 +1655,7 @@ function taskOverview(t, openIssues) {
         ${openIssues.length ? openIssues.map(issueItem) : html`<div class="empty inline" style="padding:14px 18px">${L('열린 문제가 없습니다')}</div>`}
       </section>
       <section class="card">
-        <div class="card-head"><h2>${icon('package')} ${L('결과물')}</h2><a href="#/task/${t.id}/artifacts">${L('전체 {n}개', { n: t.artifacts.length })}</a></div>
+        <div class="card-head"><h2>${icon('package')} ${L('결과물')}</h2><a href="#/task/${t.id}/artifacts">${L('전체 {n}개', { n: tops.length })}</a></div>
         ${arts.length ? arts.map((a) => artRow(t.id, a)) : html`<div class="empty inline" style="padding:14px 18px">${L('아직 결과물이 없습니다')}</div>`}
       </section>
     </div>
@@ -1817,8 +1845,8 @@ function taskIssues(t) {
 
 function taskArtifacts(t) {
   if (!t.artifacts.length) return html`<div class="card empty">${icon('package')}<p>${L('아직 결과물이 없습니다')}</p></div>`;
-  const items = t.artifacts.map((a) => ({ ...a, task_id: t.id }));
-  return html`<div class="art-tools">${artTools({ single: true })}</div>${artCollection(items, { showTask: false })}`;
+  const items = topArts(t.artifacts).map((a) => ({ ...a, task_id: t.id }));
+  return html`<div class="art-tools">${kidsNote(t.artifacts.length - items.length)}${artTools({ single: true })}</div>${artCollection(items, { showTask: false })}`;
 }
 
 function taskApprovals(t) {
@@ -2073,7 +2101,8 @@ async function viewPapers({ q }) {
   await Promise.all(active.map((t) => loadTask(t.id)));
   const arts = idx.artifacts.filter((a) => ids.has(a.task_id));
   const g = PAPER_GROUPS[q.kind] ? q.kind : 'all';
-  const shown = arts.filter(PAPER_GROUPS[g].test);
+  const pool = (k) => (k === 'all' ? topArts(arts) : arts); // 전체는 묶은 결과물만, 종류를 고르면 연관 결과물도
+  const shown = pool(g).filter(PAPER_GROUPS[g].test);
   return html`
     ${sectionHead(L('논문 작성'), L('논문 원고 작성 과정과 원고 · 그림 · 표 등 결과물'), '#/new?type=paper')}
     ${sectionStats(papers, arts)}
@@ -2083,8 +2112,8 @@ async function viewPapers({ q }) {
         <h2 class="section-title">${L('작성 중인 논문')} <span class="muted">${active.length}</span></h2>
         ${active.length ? active.map((s) => paperCard(state.tasks.get(s.id), s)) : html`<div class="card empty">${icon('book')}<p>${L('작성 중인 논문이 없습니다')}</p><p><a href="#/new?type=paper">${L('논문 작성 지시하기')}</a></p></div>`}
         ${finished.length ? html`<h2 class="section-title" style="margin-top:24px">${L('완료된 논문 작업')} <span class="muted">${finished.length}</span></h2><div class="task-grid">${finished.map((t) => taskCard(t, { thumbs: true }))}</div>` : ''}
-        <h2 class="section-title" style="margin-top:24px">${L('논문 결과물')} <span class="muted">${arts.length}</span></h2>
-        <div class="chips" style="margin-bottom:12px">${Object.entries(PAPER_GROUPS).map(([k, v]) => html`<a class="chip ${g === k ? 'active' : ''}" href="#/papers${k === 'all' ? '' : '?kind=' + k}">${v.label} <span class="n">${arts.filter(v.test).length}</span></a>`)}</div>
+        <h2 class="section-title" style="margin-top:24px">${L('논문 결과물')} <span class="muted">${topArts(arts).length}</span></h2>
+        <div class="chips" style="margin-bottom:12px">${Object.entries(PAPER_GROUPS).map(([k, v]) => html`<a class="chip ${g === k ? 'active' : ''}" href="#/papers${k === 'all' ? '' : '?kind=' + k}">${v.label} <span class="n">${pool(k).filter(v.test).length}</span></a>`)}</div>
         ${shown.length ? html`<div class="art-grid">${shown.map(artCard)}</div>` : html`<div class="card empty inline" style="padding:16px 18px">${L('해당하는 결과물이 없습니다')}</div>`}
       </div>
       ${sectionFeed(ids)}
@@ -2109,8 +2138,8 @@ function viewAnalysis({ q }) {
     .sort((a, b) => Number(!ACTIVE.includes(a.status)) - Number(!ACTIVE.includes(b.status)));
   const ids = new Set(tasks.map((t) => t.id));
   const arts = idx.artifacts.filter((a) => ids.has(a.task_id));
-  const figs = arts.filter((a) => FIGURE_KINDS.includes(a.kind));
-  const others = arts.filter((a) => !FIGURE_KINDS.includes(a.kind));
+  const figs = arts.filter((a) => FIGURE_KINDS.includes(a.kind)); // 그림 모음에는 리포트에 묶인 그림도
+  const others = topArts(arts).filter((a) => !FIGURE_KINDS.includes(a.kind));
   return html`
     ${sectionHead(L('데이터 분석'), L('데이터 · 그림 분석, 데이터 가시화, 논문에 쓰일 분석의 진행 과정과 결과물'), '#/new?type=analysis')}
     ${sectionStats(all, idx.artifacts.filter((a) => allIds.has(a.task_id)))}
@@ -2599,7 +2628,7 @@ function viewCode({ q }) {
   const tasks = all.filter(CODE_FILTERS[f].test)
     .sort((a, b) => Number(!ACTIVE.includes(a.status)) - Number(!ACTIVE.includes(b.status)));
   const ids = new Set(tasks.map((t) => t.id));
-  const arts = idx.artifacts.filter((a) => ids.has(a.task_id));
+  const arts = topArts(idx.artifacts.filter((a) => ids.has(a.task_id)));
   const changes = arts.filter((a) => CODE_ART_KINDS.includes(a.kind));
   const others = arts.filter((a) => !CODE_ART_KINDS.includes(a.kind));
   const commits = idx.activity.filter((e) => e.kind === 'commit' && ids.has(e.task_id));
@@ -2638,11 +2667,14 @@ const ART_GROUPS = translated({
 
 function viewArtifacts({ q }) {
   const all = state.index.artifacts;
+  const tops = topArts(all);
+  const pool = (k) => (k === 'all' ? tops : all); // 전체는 묶은 결과물만, 종류를 고르면 연관 결과물도
   const g = ART_GROUPS[q.kind] ? q.kind : 'all';
-  const items = all.filter(ART_GROUPS[g].test);
+  const items = pool(g).filter(ART_GROUPS[g].test);
   return html`
     <div class="page-head"><div><h1>${L('결과물')}</h1><p class="sub">${L('코드 변경, 리포트, 그림, 데이터 등 에이전트가 만든 모든 결과물')}</p></div></div>
-    <div class="filter-bar"><div class="chips">${Object.entries(ART_GROUPS).map(([k, v]) => html`<a class="chip ${g === k ? 'active' : ''}" href="#/artifacts${k === 'all' ? '' : '?kind=' + k}">${v.label} <span class="n">${all.filter(v.test).length}</span></a>`)}</div>${artTools()}</div>
+    <div class="filter-bar"><div class="chips">${Object.entries(ART_GROUPS).map(([k, v]) => html`<a class="chip ${g === k ? 'active' : ''}" href="#/artifacts${k === 'all' ? '' : '?kind=' + k}">${v.label} <span class="n">${pool(k).filter(v.test).length}</span></a>`)}</div>${artTools()}</div>
+    ${g === 'all' && all.length > tops.length ? html`<div class="art-tools">${kidsNote(all.length - tops.length)}</div>` : ''}
     ${items.length ? artCollection(items) : html`<div class="card empty">${icon('package')}<p>${L('결과물이 없습니다')}</p></div>`}`;
 }
 
@@ -2652,16 +2684,39 @@ async function viewArtifact({ rest }) {
   const art = t.artifacts.find((a) => a.id === fid);
   if (!art) return viewNotFound();
   const linked = t.approvals.filter((a) => (a.artifacts || []).includes(art.id));
+  const parent = art.parent ? t.artifacts.find((a) => a.id === art.parent) : null;
+  const kids = t.artifacts.filter((a) => a.parent === art.id);
   return html`
-    <div class="crumbs"><a href="${sectionHref(t)}">${SECTION_LABEL[SECTION_OF_TYPE[t.type] || 'tasks']}</a><span>/</span><a href="#/task/${t.id}">${t.id}</a><span>/</span><a href="#/task/${t.id}/artifacts">${L('결과물')}</a><span>/</span><span class="mono">${art.id}</span></div>
+    <div class="crumbs"><a href="${sectionHref(t)}">${SECTION_LABEL[SECTION_OF_TYPE[t.type] || 'tasks']}</a><span>/</span><a href="#/task/${t.id}">${t.id}</a><span>/</span><a href="#/task/${t.id}/artifacts">${L('결과물')}</a><span>/</span>${parent ? html`<a class="mono" href="#/artifact/${t.id}/${parent.id}">${parent.id}</a><span>/</span>` : ''}<span class="mono">${art.id}</span></div>
+    ${parent ? groupNav(t, art, parent) : ''}
     <section class="card" style="overflow:hidden">
       ${viewerHead(t, art)}
       ${art.build ? buildPanel(t, art.build) : ''}
       ${art.description ? html`<div class="card-body markdown-body compact" style="border-bottom:1px solid var(--border)">${raw(renderMarkdown(art.description))}</div>` : ''}
       <div data-av="${t.id}/${art.id}"></div>
     </section>
+    ${kids.length ? html`<section class="card art-kids">
+      <div class="card-head"><h2>${icon('clip')} ${L('연관 결과물')} <span class="muted">${kids.length}</span></h2><span class="muted kids-sub">${L('이 결과물과 함께 만든 그림 · 표 · 스크립트')}</span></div>
+      ${kids.map((a) => artRow(t.id, a, { thumb: true, inGroup: true }))}
+    </section>` : ''}
     ${linked.length ? html`<h2 class="section-title" style="margin-top:22px">${L('연결된 승인 요청')}</h2>${linked.map((a) => approvalCard(t, a, { skip: [art.id] }))}` : ''}
     <div class="art-feedback">${feedbackBox(t, L('결과물 수정 요청 · 추가 지시'), { artifact: art })}</div>`;
+}
+
+/** 연관 결과물 화면 위: 묶은 결과물(리포트)로 돌아가기와 같은 묶음의 이전 · 다음 */
+function groupNav(t, art, parent) {
+  const sibs = t.artifacts.filter((a) => a.parent === parent.id);
+  const i = sibs.findIndex((a) => a.id === art.id);
+  const prev = sibs[i - 1];
+  const next = sibs[i + 1];
+  const step = (a, label, ic) => (a ? html`<a class="btn btn-sm" href="#/artifact/${t.id}/${a.id}" title="${a.title}">${ic === 'prev' ? html`${icon('chev', 'flip')} ${label}` : html`${label} ${icon('chev')}`}</a>`
+    : html`<span class="btn btn-sm" aria-disabled="true">${ic === 'prev' ? html`${icon('chev', 'flip')} ${label}` : html`${label} ${icon('chev')}`}</span>`);
+  return html`<nav class="group-nav" aria-label="${L('묶은 결과물')}">
+    <span class="gn-lbl">${icon('clip')} ${L('묶은 결과물')}</span>
+    <a class="gn-up" href="#/artifact/${t.id}/${parent.id}"><span class="mono">${parent.id}</span> ${parent.title}</a>
+    <span class="gn-pos">${L('연관 결과물')} ${i + 1} / ${sibs.length}</span>
+    <span class="gn-step">${step(prev, L('이전'), 'prev')}${step(next, L('다음'), 'next')}</span>
+  </nav>`;
 }
 
 // ====================================================================== 화면: 활동 기록

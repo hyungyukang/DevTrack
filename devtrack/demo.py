@@ -1230,7 +1230,9 @@ def _scenario(s, clk, tmp):
         "# 풍동 실험 통계 요약\n\n| 받음각 | 평균 CL | 평균 CD | L/D |\n|---:|---:|---:|---:|\n"
         "| 0° | 0.002 | 0.0120 | 0.2 |\n| 4° | 0.440 | 0.0156 | 28.2 |\n| 8° | 0.881 | 0.0264 | 33.4 |\n"
         "| 12° | 1.322 | 0.0444 | 29.8 |\n\n## 주요 결과\n- 최대 양항비는 **8°** 부근 (L/D ≈ 33)\n"
-        "- R030 은 IQR 기준 이상치 → 통계에서 제외하고 별도 표기\n- 레이놀즈 수 영향은 측정 범위 내에서 2% 미만\n")),
+        "- R030 은 IQR 기준 이상치 → 통계에서 제외하고 별도 표기\n- 레이놀즈 수 영향은 측정 범위 내에서 2% 미만\n\n"
+        "![받음각별 평균 양력계수](cl_by_aoa.svg)\n\n"
+        "데이터: [wind_tunnel_summary.csv](wind_tunnel_summary.csv) · 분석 노트북: `analysis.ipynb`\n")),
         title="통계 요약 리포트")
     clk.at(1395)
     ap2 = s.request_approval(tid2, "분석 결과 확인", kind="result", artifact_ids=[rep["id"]],
@@ -1515,7 +1517,10 @@ def _scenario(s, clk, tmp):
         "| 왜도 | 0.31 | 0.28 | 10.7% |\n\n"
         "## 발견\n1. 평균 속도 프로파일은 전 구간에서 **2.1% 이내**로 일치\n"
         "2. 속도 변동 PDF 는 양의 왜도(S≈0.3)를 보이며 실험과 경향이 같음\n"
-        "3. 왜도 차이(10.7%)는 실험 열선 풍속계의 공간 분해능 한계로 추정 — 본문에 한계로 명시 권장\n")),
+        "3. 왜도 차이(10.7%)는 실험 열선 풍속계의 공간 분해능 한계로 추정 — 본문에 한계로 명시 권장\n\n"
+        "![Fig 4.3(a) 평균 속도 프로파일](fig4_3a_profiles.svg)\n\n"
+        "![Fig 4.3(b) 속도 변동 PDF](fig4_3b_pdf.svg)\n\n"
+        "비교표: [turb_stats_comparison.csv](turb_stats_comparison.csv)\n")),
         title="검증 결과 요약")
     s.check_plan(tid8, [4])
     clk.at(35)
