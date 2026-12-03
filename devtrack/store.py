@@ -30,7 +30,7 @@ try:
 except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
-from . import DevTrackError, lang as _lang, access, gitops, mailbox, manuscript, models, svgcheck
+from . import DevTrackError, lang as _lang, access, gitops, mailbox, manuscript, models, svgcheck, usage as _usage
 
 # 다른 프로세스가 잠금을 쥐고 있을 때 다시 시도하는 간격 (초, 처음 → 최대)과, 그렇게 기다릴 최대 시간 (초 — 넘으면 블로킹 대기)
 _LOCK_RETRY = (0.01, 0.25)
@@ -1678,6 +1678,36 @@ class Store:
                 of["same_session"] = True
                 self._log(r, "개발한 대화가 리뷰해도 됨 (사용자 허락)", kind="info", author=author)
             return r
+
+    def save_usage(self, by_task, read_keys, only=None):
+        """devtrack usage --save: 작업마다 대화별 토큰 사용량(usage.py)을 t["usage"] 에 남긴다 — 웹 작업 화면에 보인다.
+        이번에 다시 읽은 대화는 새 값으로, 대화 기록이 지워진 대화는 예전 값을 그대로 (usage.merge). 대화 ID 는 웹에 공개되므로
+        해시(key)만 둔다. 측정은 작업을 바꾼 게 아니므로 updated_at · 기록(log)은 건드리지 않는다. → 고친 작업 ID 목록"""
+        read, saved = set(read_keys), []
+        with self.locked():
+            for tid in self.task_ids():
+                if only is not None and tid not in only:
+                    continue
+                try:
+                    t = self.load(tid)
+                except (DevTrackError, OSError, ValueError):
+                    continue
+                old = (t.get("usage") or {}).get("sessions") or []
+                new = [_usage.strip_private(r) for r in by_task.get(tid) or []]
+                if not old and not new:
+                    continue
+                sessions = _usage.merge(old, new, read)
+                if sessions:
+                    t["usage"] = {"measured_at": now(), "sessions": sessions, "total": _usage.total(sessions)}
+                else:
+                    t.pop("usage", None)
+                self._write_json(os.path.join(self.tasks_dir, tid, "task.json"), t)
+                saved.append(tid)
+            if saved:
+                self.rebuild_index()
+                for tid in saved:
+                    self._sync_publish(tid)
+        return saved
 
     def task_sessions(self, tid):
         """이 작업에 기록한 AI 세션들 (.agent/sessions)."""

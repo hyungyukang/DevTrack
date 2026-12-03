@@ -5,6 +5,7 @@
 """
 
 import argparse
+import collections
 import json
 import os
 import re
@@ -16,9 +17,10 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 
-from . import DevTrackError, __version__, access, gitops, lang as _lang, mailbox, models, runs
+from . import DevTrackError, __version__, access, gitops, lang as _lang, mailbox, models, runs, usage
 from .store import (
     APPROVAL_KINDS, DOC_KINDS, DOC_VERDICT_LABEL, LOG_KINDS, PRIORITIES, SEVERITIES, STATUSES, TASK_TYPES, TYPE_SKILLS, USER,
     REVIEW_ROUNDS_DEFAULT, REVIEW_ROUNDS_MAX, Store, agent_key, is_unassigned, normalize_item_id, normalize_task_id,
@@ -642,6 +644,158 @@ def _group_lines(art, tid):
             art["parent"], art["parent"], tid, art["id"]))
     if art.get("adopted"):
         _info("  └ 연관 결과물로 묶음: {} (이 결과물이 가리키는 파일 · 같은 이름의 PDF)".format(", ".join(art["adopted"])))
+
+
+def _width(s):
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in s)
+
+
+def _cols(cells, widths):
+    """칸 맞춤 (한글은 두 칸). 너비가 음수면 오른쪽 맞춤, 마지막 칸은 맞추지 않음."""
+    out = []
+    for i, cell in enumerate(cells):
+        cell = str(cell)
+        w = widths[i] if i < len(widths) else 0
+        pad = " " * max(0, abs(w) - _width(cell))
+        out.append(cell if i == len(cells) - 1 else (pad + cell if w < 0 else cell + pad))
+    return "  ".join(out).rstrip()
+
+
+def _clip_text(s, width):
+    s = (s or "").replace("\n", " ")
+    if _width(s) <= width:
+        return s
+    while s and _width(s) > width - 1:
+        s = s[:-1]
+    return s + "…"
+
+
+def _usage_line(rec):
+    tk = usage.fmt_tokens
+    return "호출 {} · 환산 {} (입력 {} · 캐시 쓰기 {} · 캐시 읽기 {} · 출력 {})".format(
+        rec["calls"], tk(rec["weighted"]), tk(rec["input"]), tk(rec["cache_write"]), tk(rec["cache_read"]),
+        tk(rec["output"]))
+
+
+def _usage_extra(rec):
+    bits = ["최대 문맥 {}".format(usage.fmt_tokens(rec.get("max_ctx")))]
+    if rec.get("rewrites"):
+        bits.append("캐시 다시 쓰기 {}회 (환산 {})".format(rec["rewrites"], usage.fmt_tokens(rec.get("rewrite_weighted"))))
+    else:
+        bits.append("캐시 다시 쓰기 없음")
+    if rec.get("compactions"):
+        bits.append("압축 {}회".format(rec["compactions"]))
+    if rec.get("side_calls"):
+        bits.append("서브에이전트 호출 {}".format(rec["side_calls"]))
+    return " · ".join(bits)
+
+
+def _usage_detail(t, sessions, read):
+    print("{} {} ({} · {})".format(t["id"], t.get("title", ""), TASK_TYPES.get(t.get("type"), t.get("type", "")),
+                                   STATUSES.get(t.get("status"), t.get("status", ""))))
+    if not sessions:
+        print("  대화 기록을 찾지 못했습니다 — 다른 컴퓨터에서 한 작업이거나 기록이 지워짐 (Claude Code 는 기본 30일 뒤 지움)")
+        return
+    tot = usage.total(sessions)
+    print("  합계  " + _usage_line(tot))
+    print("        " + _usage_extra(tot))
+    print("  대화별")
+    for r in sessions:
+        name = (r.get("session") or r.get("key") or "")[:8]
+        spec = " ".join(x for x in (r.get("model"), r.get("effort")) if x)
+        span = "{} → {}".format(usage.local_time(r.get("first")), usage.local_time(r.get("last")))
+        print("    {}  {}  {}  {}  {}{}".format(name, r.get("agent", ""), usage.way_label(r), spec, span,
+                                               "" if r.get("key") in read else "  (저장된 측정 — 이 컴퓨터에 대화 기록 없음)"))
+        shared = " — 이 대화가 기록한 작업 {}개 중 하나".format(r["tasks"]) if (r.get("tasks") or 0) > 1 else ""
+        print("              " + _usage_line(r) + shared)
+        print("              " + _usage_extra(r))
+
+
+def cmd_usage(store, args):
+    """작업별 AI 토큰 사용량 (usage.py): Claude Code · Codex 대화 기록에서 재어 보여 주고, --save 면 작업에 남긴다."""
+    tids = [normalize_task_id(x) for x in args.tasks]
+    if args.save and args.since:
+        raise DevTrackError("--save 는 --since 와 함께 쓸 수 없습니다 — 작업에는 전체 사용량을 남깁니다")
+    if args.since and not re.match(r"^\d{4}-\d{2}(-\d{2})?$", args.since):
+        raise DevTrackError("--since 는 2026-12-01 처럼 적으세요")
+    for tid in tids:
+        store.load(tid)  # 없는 작업이면 오류
+    tasks = {t["id"]: t for t in store.all_tasks()}
+    pick = [tid for tid in (tids or tasks) if not args.type or tasks[tid].get("type") == args.type]
+    res = usage.measure(store.root, TASK_WORK_CMDS, tasks=tids or None, since=args.since, scan=args.scan)
+    read = set(res["read"])
+    found = {}
+    for tid in pick:
+        old = [] if args.since else ((tasks[tid].get("usage") or {}).get("sessions") or [])
+        merged = usage.merge(old, res["tasks"].get(tid) or [], read)
+        if merged or tids:
+            found[tid] = merged
+    saved = store.save_usage({tid: res["tasks"].get(tid) or [] for tid in pick}, res["read"], only=pick) \
+        if args.save else None
+    if args.json:
+        return _out(args, {
+            "tasks": {tid: {"title": tasks[tid].get("title"), "type": tasks[tid].get("type"),
+                            "total": usage.total(recs), "sessions": recs} for tid, recs in found.items()},
+            "unassigned": usage.total(res["unassigned"]), "transcripts": res["transcripts"],
+            "missing": res["missing"], "weights": usage.WEIGHTS_TEXT, "saved": saved})
+    if tids:
+        for i, tid in enumerate(tids):
+            if i:
+                print()
+            _usage_detail(tasks[tid], found.get(tid) or [], read)
+    else:
+        _usage_table(tasks, found, res)
+    print()
+    print("환산 = 입력 토큰으로 환산한 비용: " + usage.WEIGHTS_TEXT)
+    print("캐시 다시 쓰기 = 쉬었다 깨어나 캐시가 식었거나 압축한 뒤 큰 문맥을 새로 읽은 호출 — 대화가 길수록 한 번이 비쌉니다")
+    notes = []
+    if res["unassigned"]:
+        notes.append("작업을 알 수 없는 호출 {}개".format(sum(r["calls"] for r in res["unassigned"])))
+    if res["missing"]:
+        notes.append("대화 기록이 없는 대화 {}개 (다른 컴퓨터 · 지워진 기록)".format(res["missing"]))
+    if notes:
+        print(" · ".join(notes))
+    if saved is not None:
+        print("작업 {}개에 남겼습니다 — 웹 작업 화면의 'AI 토큰 사용량'".format(len(saved)))
+    elif found:
+        print("→ 작업 화면에 남기기: devtrack usage{} --save{}".format(
+            "".join(" " + t for t in tids), "" if tids else "   · 대화별 자세히: devtrack usage <작업>"))
+    return 0
+
+
+def _usage_table(tasks, found, res):
+    tk = usage.fmt_tokens
+    rows = sorted(found.items(), key=lambda kv: max(r.get("last") or "" for r in kv[1]), reverse=True)
+    print("AI 토큰 사용량 — 작업 {}개 · 읽은 대화 기록 {}개".format(len(rows), res["transcripts"]))
+    if not rows:
+        print("  잰 작업이 없습니다 (대화 기록이 다른 컴퓨터에 있거나, devtrack 기록 명령을 쓴 대화가 없음 — 예전 대화는 --scan)")
+        return
+    widths = (7, 30, -6, -8, -9, -9)
+    print()
+    print(_cols(("작업", "진행 방식", "호출", "환산", "최대 문맥", "다시 쓰기", "제목"), widths))
+    for tid, recs in rows:
+        tot = usage.total(recs)
+        share = collections.Counter()
+        for r in recs:
+            share[usage.way_label(r)] += r["weighted"]
+        ways = [w for w, _ in share.most_common()]
+        way = ways[0] + (" 외 {}".format(len(ways) - 1) if len(ways) > 1 else "")
+        print(_cols((tid, way, tot["calls"], tk(tot["weighted"]), tk(tot["max_ctx"]), tot["rewrites"],
+                     _clip_text(tasks[tid].get("title"), 40)), widths))
+    groups = collections.OrderedDict()
+    for tid, recs in rows:
+        for r in recs:
+            g = groups.setdefault((r.get("agent"), usage.way_label(r)), {"tasks": set(), "sum": usage.empty_sum()})
+            g["tasks"].add(tid)
+            usage.add_sum(g["sum"], r)
+    print()
+    print("진행 방식별 — 작업마다 그 방식으로 쓴 몫을 더함 (같은 유형끼리 보려면 --type paper 처럼)")
+    widths = (7, 30, -5, -6, -8, -9, -8, -9)
+    print("  " + _cols(("AI", "진행 방식", "작업", "호출", "환산", "작업당", "호출당", "다시 쓰기"), widths))
+    for (agent, way), g in sorted(groups.items(), key=lambda kv: -kv[1]["sum"]["weighted"]):
+        sm, n = g["sum"], len(g["tasks"])
+        print("  " + _cols((agent, way, n, sm["calls"], tk(sm["weighted"]), tk(sm["weighted"] / n),
+                            tk(sm["weighted"] / max(sm["calls"], 1)), sm["rewrites"]), widths))
 
 
 def cmd_group(store, args):
@@ -3234,6 +3388,17 @@ def build_parser():
     sp.add_argument("--log", nargs="?", const=40, type=int, metavar="N", help="출력 파일의 마지막 N줄 (기본 40)")
     sp.add_argument("--all", action="store_true", help="끝난 실행도 (최근 30개)")
     sp.add_argument("--timeout", type=float, metavar="MIN", help="--wait 의 시간 상한 (분)")
+
+    sp = add("usage", cmd_usage, "작업별 AI 토큰 사용량 — Claude Code · Codex 대화 기록에서 재기 (진행 방식별 비교 · 작업에 남기기)",
+             epilog="예: devtrack usage   ·   devtrack usage T-0012   ·   devtrack usage --type paper   ·   "
+                    "devtrack usage --save (웹 작업 화면에 표시)")
+    sp.add_argument("tasks", nargs="*", metavar="T-ID", help="이 작업들만 자세히 (대화별)")
+    sp.add_argument("--type", choices=list(TASK_TYPES), help="이 유형의 작업만 (같은 유형끼리 비교)")
+    sp.add_argument("--since", metavar="YYYY-MM-DD", help="이 날짜부터의 호출만")
+    sp.add_argument("--scan", action="store_true",
+                    help="대화 ↔ 작업 기록이 없는 예전 대화도 찾기 (모든 대화 기록에서 이 기록 폴더의 작업 명령을 찾음)")
+    sp.add_argument("--save", action="store_true",
+                    help="작업에 남기기 — 웹 작업 화면에 보이고, 대화 기록이 지워진 뒤에도 남음 (Claude Code 는 기본 30일 뒤 지움)")
 
     sp = add("artifact", cmd_artifact, "결과물 추가 (결과물 ID 출력)")
     sp.add_argument("task")

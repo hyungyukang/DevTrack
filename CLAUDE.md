@@ -109,6 +109,12 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   `Store.sync_access` · `publish` 가 맞추고, `server.py` 가 같은 쿠키로 `data/` · `api/` 를 막는다(망가진 설정이면 닫힘). 웹 `lock.js` 가 PBKDF2(WebCrypto)로
   열쇠를 만들어 쿠키(https · localhost 는 `SameSite=None; Secure` — sandbox iframe 의 HTML 결과물이 옆 파일을 부를 때 필요)에 둔다.
   열쇠 계산(`derive_key` ↔ `deriveKey`, NFC)은 두 쪽을 함께 고칠 것. 쿠키 없이 data/ 가 열리면 '보호가 동작하지 않음' 경고
+- 토큰 사용량: `devtrack/usage.py` (`devtrack usage`) — 대화 ↔ 작업은 `.agent/sessions` · `watch-sessions-*` (`--scan` 은 모든 대화 기록),
+  Claude Code 기록(`message.id` 로 한 번만, 서브에이전트 `<대화>/subagents/`) · Codex rollout(누적 `token_count` 가 바뀐 것)을 읽어
+  호출마다 작업 명령(`TASK_WORK_CMDS`, heredoc 본문 · 다른 `--data` 는 뺌)이 가리킨 작업으로 나눈다. 진행 방식 `chat` · `wait`(`inbox --wait`) ·
+  `watch`(watch 가 띄운 대화 · `_watch_prompt` 첫 줄). 환산 비율 `CLAUDE_WEIGHTS` · `CODEX_WEIGHTS`. `--save` 는 `Store.save_usage` 가
+  작업의 `usage` 에 대화 키(`session_key`, ID 는 공개 안 함)별로 — 기록이 지워진 대화는 예전 값 유지(`usage.merge`), `updated_at` 은 그대로.
+  웹 `usageCard` (진행 방식 이름 `USAGE_MODE` · `USAGE_ENTRY` 는 `usage.MODE_LABELS` · `ENTRY_LABELS` 와 함께 고칠 것)
 - `devtrack/latex.py` LaTeX 컴파일 · 로그 분석 (`Store.record_build` 로 기록)
 - `devtrack/pdf.py` Markdown → PDF (web/vendor 렌더러 + 헤드리스 Chrome 인쇄, `review --pdf` · `devtrack pdf`)
 - `devtrack/docx.py` Word(.docx) → Markdown (zipfile + ElementTree). `.docx` 결과물을 올리면 `preview`(웹 미리보기)를 만들고, `devtrack text` 가 쓴다
@@ -248,5 +254,11 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
   `runs --stop` · 사용자 취소(명령 종료, 알림 없음) · 실행기 `kill -9` 뒤 `runs`(감시 끊김) · `--pid` · `--fg --watch` · 영어 작업 문구,
   가짜 `squeue` · `sacct` · `scontrol` · `scancel` 을 PATH 앞에 두고 `--slurm`(대기열 → RUNNING → 멈춤 의심 → COMPLETED, 중지 → scancel),
   `serve` 의 `api/tasks/<T>/runs/<R>/stop` 을 본다. 웹은 데모 T-0006(실행 중) · T-0003(실패) · T-0008(끝남)의 **실행** 칸 (390px · 다크 · 정적)
+- 토큰 사용량(`usage.py`) 변경 후: `CLAUDE_CONFIG_DIR` · `CODEX_HOME` 을 임시 폴더로 두고 가짜 대화 기록을 만든다 — 대기 모드 대화 하나가
+  규칙 읽기 → `inbox --wait` → 작업 A start · done → 쉬었다 깨어나 문맥 전체를 다시 쓰고 작업 B (A 의 heredoc 속 예시 · `--data /다른곳` 명령은 무시),
+  서브에이전트 기록(`<대화>/subagents/`), watch 가 띄운 대화(`watch-sessions-*`), 같은 누적값을 두 번 알린 Codex rollout, `.agent/sessions` 에 없는 예전 대화
+  (`--scan` 으로만) · 다른 기록 폴더 대화(빠져야 함). `usage` · `usage A B` · `--scan` · `--since` · `--type` · `--json` 과 나뉜 호출 수 · 캐시 다시 쓰기,
+  `--save` 뒤 task.json 의 `usage`(대화 ID 없음, `updated_at` 그대로) · 기록이 없는 대화의 예전 값 유지를 본다. 실제 기록은 `devtrack usage` 를 읽기만.
+  웹은 데모 T-0005 의 **AI 토큰 사용량** 칸 (390px · 다크 · 영어)
 - 기다리는 AI 표시 변경 후: 데모 데이터에 담당별 대기 작업을 만들고 `inbox --wait` · `watch --agent Codex -- ./fake.sh` 를
   백그라운드로 켠 채 `api/agents` 와 대기 작업 화면(기다리는 중 / 없음 / 이미 확인함)을 보고, 끈 뒤 다음 폴링에 바뀌는지 본다.

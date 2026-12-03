@@ -1031,6 +1031,16 @@ table.tex-tabular { border-collapse: collapse; border-top: 1.6px solid #222; bor
 .note-card textarea { width: 100%; min-height: 260px; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; }
 
 /* 오래 걸리는 실행 (devtrack run) */
+/* AI 토큰 사용량 (usageCard) */
+.usage-total { font-size: 15px; }
+.usage-total b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.usage-split { font-size: 12.5px; margin-top: 2px; }
+.usage-sessions { list-style: none; margin: 10px 0 8px; padding: 0; display: grid; gap: 8px; }
+.usage-sessions li { border-top: 1px solid var(--border); padding-top: 8px; min-width: 0; }
+.us-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13.5px; }
+.us-head .mono { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.us-meta { font-size: 12px; overflow-wrap: anywhere; }
+.usage-card .hint { font-size: 12px; margin-top: 4px; }
 .run-row { padding: 12px 18px; border-top: 1px solid var(--border); display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .run-row:first-of-type { border-top: 0; }
 .run-head { display: flex; align-items: center; gap: 8px; min-width: 0; }

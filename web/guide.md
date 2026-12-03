@@ -1227,6 +1227,11 @@ DevTrack 명령이 출력하는 글은 작업 대화 토큰의 4% 정도입니�
 - 1시간 넘게 자리를 비우면 대기 모드를 꺼 두세요. 오래 쉰 뒤 깨어나면 긴 대화 전체를 캐시에 다시 씁니다.
 - Claude 쪽은 규칙이 알아서 아낍니다: 단계마다 inbox 를 부르지 않고 `📬` 알림 줄이 보일 때만 보고, 기록 명령은 묶어서 부르고,
   규칙 문서는 짧은 규칙(`devtrack rules`)과 필요한 절만 읽습니다. 5-1 의 규칙 문구가 예전 것이면 새 문구로 바꿔 주세요.
+- **실제로 얼마나 썼는지는 `devtrack usage`** 로 봅니다. AI 가 일한 컴퓨터(예: HPC)에서 실행하면 그곳의 Claude Code · Codex 대화 기록에서
+  작업별 호출 수 · 입력 토큰 환산 비용 · 최대 문맥 · 캐시 다시 쓰기를 재고, 진행 방식(VS Code 직접 대화 · 대기 모드 · watch 실행기)별 합계를
+  보여 줍니다. 같은 종류끼리 비교하려면 `devtrack usage --type paper`, 한 작업의 대화별 내역은 `devtrack usage T-0012`.
+  `--save` 를 붙이면 작업 화면에 **AI 토큰 사용량** 칸이 생기고, 대화 기록이 지워진 뒤에도(Claude Code 는 기본 30일) 남습니다.
+  한 대화가 여러 작업을 했으면 작업 명령(`start` · `step` …)이 가리키는 작업이 바뀌는 곳에서 나눕니다 — 작업을 만들기 전에 한 일은 앞 작업에 붙을 수 있습니다.
 
 **Claude 가 내 승인 없이 커밋할 수 있나요?**
 DevTrack 작업은 승인된 요청(`devtrack apply`)으로만 커밋합니다. 승인한 diff 와 실제 변경이 다르면 실행을 거부합니다.
@@ -1251,6 +1256,7 @@ DevTrack 작업은 승인된 요청(`devtrack apply`)으로만 커밋합니다. 
 | `devtrack pptx deck.json --pdf` | 슬라이드 · 포스터 설명(JSON)으로 PowerPoint 만들기 (표준 라이브러리) + 글자 넘침 점검 · 미리보기 PDF (`--example slides` · `poster` 로 형식 보기, 9. 논문 작성 6번) |
 | `devtrack doc T-0005 --figures` | 작업과 연결된 작업의 그림 파일 경로 (발표 자료 · 포스터용) |
 | `devtrack svgcheck fig.svg --png` | SVG 도식 점검 (실행 코드 · 넘치거나 겹친 글자 · 캔버스 밖) + PNG 미리보기 (9. 문서 리뷰 5번) |
+| `devtrack usage` | 작업별 AI 토큰 사용량 — 이 컴퓨터의 Claude Code · Codex 대화 기록에서 재고 진행 방식(직접 대화 · 대기 모드 · watch)별로 비교. `usage T-0012` 대화별 내역, `--type paper` 같은 유형끼리, `--save` 작업 화면에 남기기 (12. 자주 묻는 질문) |
 | `devtrack runs` | 실행 중인 명령(`devtrack run`) 보기 — `runs T-0012 R-1` 요약 · `--log 80` 마지막 출력 · `--stop` 멈추기 (7-1) |
 | `devtrack watch --claude` | 웹에서 Claude 에게 온 지시를 작업마다 정한 모델로 처리 (6-1) |
 | `devtrack watch --codex` | 웹에서 Codex 에게 온 지시를 Codex 로 처리 (11단계) |

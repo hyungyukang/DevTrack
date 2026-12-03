@@ -1234,6 +1234,11 @@ The text DevTrack commands print is about 4% of the tokens in a work conversatio
 - Turn waiting mode off if you will be away for more than an hour. Waking after a long break writes the whole long conversation to the cache again.
 - On Claude's side the rules save tokens by themselves: it checks the inbox only when a `📬` line appears instead of after every step, chains recording commands,
   and reads the short rules (`devtrack rules`) plus only the sections it needs. If your rule text from 5-1 is the old one, replace it with the new one.
+- **See how much was actually used with `devtrack usage`.** Run it on the computer where the AI worked (an HPC system, for example): it reads the Claude Code and Codex
+  conversation records there and shows, per task, the calls, the input-token-equivalent cost, the largest context and the cache rewrites, with totals per way of working
+  (VS Code direct chat · wait mode · watch runner). Compare like with like with `devtrack usage --type paper`; one task's conversations with `devtrack usage T-0012`.
+  Add `--save` and the task page gets an **AI token usage** card that stays after the conversation records are deleted (Claude Code deletes them after 30 days by default).
+  When one conversation worked on several tasks, it is split where the task named by the work commands (`start` · `step` …) changes — work done before a task was created can count toward the previous task.
 
 **Can Claude commit without my approval?**
 For DevTrack tasks, Claude commits only through approved requests (`devtrack apply`). If the actual change differs from the diff you approved, it refuses to run.
@@ -1258,6 +1263,7 @@ Commands you use yourself:
 | `devtrack pptx deck.json --pdf` | Make a PowerPoint from a slide or poster spec (JSON) with the standard library, check for text overflow and render a preview PDF (`--example slides` or `poster` shows the format; 9. Paper writing, item 6) |
 | `devtrack doc T-0005 --figures` | Paths of the figure files of a task and its linked tasks (for slides and posters) |
 | `devtrack svgcheck fig.svg --png` | Check an SVG diagram (executable code, text that overflows or overlaps, text off the canvas) and render a PNG preview (9. Document review, item 5) |
+| `devtrack usage` | AI token usage per task — measured from this computer's Claude Code and Codex conversation records and compared by way of working (direct chat · wait mode · watch). `usage T-0012` per conversation, `--type paper` like with like, `--save` keeps it on the task page (12. FAQ) |
 | `devtrack runs` | See commands running under `devtrack run` — `runs T-0012 R-1` summary · `--log 80` last output · `--stop` stop it (7-1) |
 | `devtrack watch --claude` | Handle instructions sent to Claude on the web, with each task's model (6-1) |
 | `devtrack watch --codex` | Handle instructions sent to Codex on the web with Codex (step 11) |

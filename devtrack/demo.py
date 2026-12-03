@@ -1877,3 +1877,28 @@ def _scenario(s, clk, tmp):
                         "[case 4/8] GCDs=4 grid=4096^2 iters=5000", "  time/iter 1.92 ms  speedup 3.61x  efficiency 90.3%",
                         "[case 5/8] GCDs=8 grid=4096^2 iters=5000", "  warmup 200 iters ... done",
                         "  iter 1000/5000  t=2.03 s", "  iter 2000/5000  t=4.05 s"]})
+
+    # ---------------------------------------------------------------- AI 토큰 사용량 (devtrack usage --save 로 남긴 모양 — 실제 대화 기록 없이)
+    _demo_usage(s, clk, tid5, [
+        ("demo-t5-wait", "Claude", "claude-vscode", "wait", "claude-opus-5-5", "xhigh", 3200, 2950, 3,
+         {"calls": 214, "input": 640, "cache_write": 1210400, "cache_read": 11823000, "output": 186300,
+          "rewrites": 3, "rewrite_weighted": 2016000, "compactions": 1, "side_calls": 0, "max_ctx": 512300}),
+        ("demo-t5-watch", "Claude", "sdk-cli", "watch", "claude-opus-5-5", "xhigh", 30, 9, 1,
+         {"calls": 58, "input": 174, "cache_write": 268000, "cache_read": 2412000, "output": 41200,
+          "rewrites": 0, "rewrite_weighted": 0, "compactions": 0, "side_calls": 6, "max_ctx": 96400}),
+    ])
+
+
+def _demo_usage(s, clk, tid, rows):
+    """작업에 대화별 토큰 사용량을 남긴다 (usage.py 의 기록 모양 그대로, 환산은 같은 비율로 계산)."""
+    from . import usage as _usage
+    recs = []
+    for name, agent, entry, mode, model, effort, start, end, tasks, n in rows:
+        def iso(minutes):
+            t = clk.base - _dt.timedelta(minutes=minutes)
+            return t.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        a, w5, w1, r, o = _usage.CLAUDE_WEIGHTS
+        weighted = a * n["input"] + w1 * n["cache_write"] + r * n["cache_read"] + o * n["output"]
+        recs.append(dict(n, key=store_mod.session_key(name), agent=agent, entry=entry, mode=mode, model=model,
+                         effort=effort, first=iso(start), last=iso(end), tasks=tasks, weighted=round(weighted)))
+    s.save_usage({tid: recs}, [], only=[tid])

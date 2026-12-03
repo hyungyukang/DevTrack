@@ -1658,8 +1658,47 @@ function taskOverview(t, openIssues) {
         <div class="card-head"><h2>${icon('package')} ${L('결과물')}</h2><a href="#/task/${t.id}/artifacts">${L('전체 {n}개', { n: tops.length })}</a></div>
         ${arts.length ? arts.map((a) => artRow(t.id, a)) : html`<div class="empty inline" style="padding:14px 18px">${L('아직 결과물이 없습니다')}</div>`}
       </section>
+      ${usageCard(t)}
     </div>
   </div>`;
+}
+
+// ---------------------------------------------------------------------- AI 토큰 사용량 (devtrack usage --save — usage.py)
+// 진행 방식 이름은 usage.py 의 MODE_LABELS · ENTRY_LABELS 와 같게
+const USAGE_MODE = { chat: '직접 대화', wait: '대기 모드', watch: 'watch 실행기' };
+const USAGE_ENTRY = { 'claude-vscode': 'VS Code', vscode: 'VS Code', codex_vscode: 'VS Code', cli: '터미널', 'sdk-cli': 'claude -p', exec: 'codex exec' };
+
+/** 토큰 수 (1234 → 1.2k, 2345678 → 2.35M) */
+function fmtTok(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(1)}k`;
+  return String(Math.round(v));
+}
+
+function usageWay(s) {
+  const entry = USAGE_ENTRY[s.entry] ? L(USAGE_ENTRY[s.entry]) : s.entry || '?';
+  return `${entry} · ${USAGE_MODE[s.mode] ? L(USAGE_MODE[s.mode]) : s.mode || '?'}`;
+}
+
+/** 작업에 남긴 토큰 사용량 — 합계(입력 토큰 환산)와 대화별 (진행 방식 · 모델 · 호출 · 캐시 다시 쓰기) */
+function usageCard(t) {
+  const u = t.usage;
+  if (!u?.sessions?.length) return '';
+  const tot = u.total || {};
+  return html`<section class="card usage-card">
+    <div class="card-head"><h2>${icon('bar')} ${L('AI 토큰 사용량')}</h2><span class="muted">${L('호출 {n}회', { n: (tot.calls || 0).toLocaleString() })}</span></div>
+    <div class="card-body">
+      <div class="usage-total"><b>${fmtTok(tot.weighted)}</b> <span class="muted">${L('입력 토큰 환산')}</span></div>
+      <div class="usage-split muted">${L('입력')} ${fmtTok(tot.input)} · ${L('캐시 쓰기')} ${fmtTok(tot.cache_write)} · ${L('캐시 읽기')} ${fmtTok(tot.cache_read)} · ${L('출력')} ${fmtTok(tot.output)} · ${L('최대 문맥')} ${fmtTok(tot.max_ctx)}</div>
+      <ul class="usage-sessions">${u.sessions.map((s) => html`<li>
+        <div class="us-head"><b>${usageWay(s)}</b><span class="mono">${fmtTok(s.weighted)}</span></div>
+        <div class="us-meta muted">${s.agent || 'AI'}${s.model || s.effort ? ` · ${specLabel(s.model, s.effort)}` : ''} · ${fmtAbs(s.first)} · ${L('호출 {n}회', { n: s.calls || 0 })}${s.rewrites ? ` · ${L('캐시 다시 쓰기 {n}회', { n: s.rewrites })}` : ''}${(s.tasks || 0) > 1 ? ` · ${L('이 대화가 한 작업 {n}개 중 하나', { n: s.tasks })}` : ''}</div>
+      </li>`)}</ul>
+      <div class="hint">${L('환산 = 입력 1 · 캐시 쓰기 1.25–2 · 캐시 읽기 0.1 · 출력 5 (Claude, Codex 는 캐시 입력 0.1 · 출력 8) — API 가격 비율로 더한 값입니다. 캐시 다시 쓰기는 쉬었다 깨어나 캐시가 식었거나 압축한 뒤 문맥을 새로 읽은 호출입니다.')}</div>
+      <div class="hint">${L('측정')} ${fmtAbs(u.measured_at)} · ${L('갱신')}: <code>devtrack usage --save</code></div>
+    </div>
+  </section>`;
 }
 
 // ---------------------------------------------------------------------- 오래 걸리는 실행 (devtrack run — runs.py)
