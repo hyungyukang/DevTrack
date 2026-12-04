@@ -115,7 +115,8 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   보낸 뒤, `_watch_prompt(fresh=True)` 로 새 대화를 열고 새 대화가 기록되면 `_fresh_done` 이 표시를 푼다 (직접 적은 명령은 `DEVTRACK_FRESH=1`).
   정리할 이전 대화가 없거나(VS Code 에서 하던 작업 · 기록이 지워짐 · 직접 적은 명령) 정리 뒤에도 빠진 게 있으면 `_fresh_prompt` 가
   `_watch_prompt(gaps=)` 로 새 대화에 메모부터 채우게 한다. '메모 뒤 기록' 은 `Store._after_note` (메모 저장 기록 다음 — 같은 초에 남긴 기록도 셈)
-  `_watch_log` 는 meta `runner` 를 붙인다. 서버 `api/tasks/<T>/fresh` {on}, 웹 `freshRow`(인계 메모 칸) · `actFresh`, 우편함 `새 대화` · `fresh`
+  `_watch_log` 는 meta `runner` 를 붙인다. 서버 `api/tasks/<T>/fresh` {on}, 웹 `freshRow`(인계 메모 칸 — 작업 화면 · 작업 하나를 고른 분야 화면의 `noteCard(t, {fold})`) · `freshMini`(목록 화면의 작업 카드 `taskCard({fresh})` ·
+  논문 카드 — index.json 의 `fresh`) · `actFresh`, 우편함 `새 대화` · `fresh`
   낱말(`WORD_CMD_RE` — 뒤에 글이 있으면 새 대화로 처리할 메시지) · `[DevTrack 새 대화]` 붙여 넣기. 메시지와 함께: 정적 웹 보내기 창의 체크박스 →
   메시지 끝 문단 `FRESH_TRAILER`(app.js ↔ mailbox.py 같은 첫머리, 우편함이 표시를 먼저 남기고 메시지를 넣음), 실시간 메시지 칸의 체크박스 →
   `api/tasks/<T>/comments` 의 `fresh`

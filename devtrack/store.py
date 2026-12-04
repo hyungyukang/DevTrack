@@ -3483,7 +3483,7 @@ class Store:
                 "progress": t.get("progress", 0), "current_step": t.get("current_step", ""),
                 "repo": t.get("repo") or {}, "tags": t.get("tags") or [], "related": t.get("related") or [],
                 "model": t.get("model"), "effort": t.get("effort"),
-                "dedicated": _dedicated_brief(t),
+                "dedicated": _dedicated_brief(t), "fresh": t.get("fresh"),
                 "review_loop": _loop_summary(t.get("review_loop")), "review_of": (t.get("review_of") or {}).get("task"),
                 "created_at": t["created_at"], "updated_at": t["updated_at"],
                 "completed_at": t.get("completed_at"),

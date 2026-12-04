@@ -279,13 +279,15 @@ devtrack watch --codex       # Codex: runs codex exec -m … (step 11)
 - Later messages and approval decisions on the same task **continue the same conversation** (both Claude and Codex), so the task keeps its context to the end.
   If the conversation record is gone and it cannot continue, it runs in a new conversation, which picks up from the DevTrack records.
 - **A long task can move to a new conversation at each stage** (saves tokens). A task's conversation grows with every message, and every call re-reads all of it.
-  When a stage is done — a chapter, a review round — press **Next input in a new conversation** in the handoff note card on the task page (in a terminal
+  When a stage is done — a chapter, a review round — press **Next input in a new conversation** in the handoff note card (in a terminal
   `devtrack watch --fresh T-0012`; with the GitHub mailbox, comment `fresh` on the task's issue). From the next input the runner opens a new conversation that
   reads the handoff note instead of continuing the old one. If the note is out of date, or its 'Decisions · user instructions' or 'Pitfalls' section is empty,
   the old conversation updates the note first (one call), so what was only decided in the conversation, and the attempts that were dropped, carry over.
   If there is no old conversation to continue (the task was worked on in a VS Code conversation, or the conversation record is gone) or it could not
   update the note, the new conversation fills in the note from the records before it handles the input. If the note is already up to date, it goes
   straight to the new conversation.
+  The handoff note card is on the task page and on the section pages that show one task at a time (Brainstorming, Document review, Code review,
+  Slides, Posters, Document visuals); the Code, Data analysis and Papers pages, which list many tasks, have the same button under each task card in progress.
   Pick a point where the results are in files and records rather than the middle of a multi-step edit. Cancel with `--fresh T-0012 --off`.
   To set it together with the next instruction, choose it when you send the message: on the static web, the **Handle this message in a new conversation**
   checkbox in the window that opens when you press **Send** (one GitHub issue carries both, so they cannot arrive out of order); on the live web, the

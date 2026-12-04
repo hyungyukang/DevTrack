@@ -702,14 +702,14 @@ function linksOf(id) {
 const artsOf = (id) => (state.index?.artifacts || []).filter((a) => a.task_id === id);
 const figuresOf = (id) => artsOf(id).filter((a) => a.kind === 'image' && a.path);
 
-function taskCard(t, { thumbs = false, links = false, repo = false } = {}) {
+function taskCard(t, { thumbs = false, links = false, repo = false, fresh = false } = {}) {
   const now = taskNow(t);
   const rl = repo ? repoLabel(t.repo) : null;
   // 로컬 경로는 앞부분이 길어 잘리므로 끝의 두 단계만 (전체 경로는 마우스를 올리면)
   const repoText = rl && !t.repo?.url ? shortPath(rl.text) : rl?.text;
   const figs = thumbs ? figuresOf(t.id).slice(0, 4) : [];
   const papers = links ? linksOf(t.id).filter((x) => x.type === 'paper') : [];
-  return html`<a class="task-card" href="#/task/${t.id}">
+  const inner = html`
     <div class="tc-top">${typeBadge(t.type)}${statusBadge(t.status)}<span class="tc-id">${t.id}</span></div>
     <div class="tc-title">${t.title}</div>
     ${papers.length ? html`<div class="tc-link">${icon('book')} ${L('논문용')} · ${papers.map((p) => `${p.id} ${p.title}`).join(', ')}</div>` : ''}
@@ -721,8 +721,11 @@ function taskCard(t, { thumbs = false, links = false, repo = false } = {}) {
       <span>${agentLabel(t)}${dedicatedInfo(t) ? html` <span class="tc-ded" title="${dedicatedInfo(t).title}">${icon('lock')}${L('전용')}</span>` : ''}</span><span>${ago(t.updated_at)}</span>
       ${t.pending_approvals ? html`<span class="flag amber">${icon('bell')}${L('승인§개수')} ${t.pending_approvals}</span>` : ''}
       ${t.open_issues ? html`<span class="flag ${t.max_severity >= 2 ? 'red' : 'orange'}">${icon('alert')}${L('문제')} ${t.open_issues}</span>` : ''}
-    </div>
-  </a>`;
+    </div>`;
+  // 분야 목록의 진행 중 작업은 카드 아래에 '다음 입력은 새 대화로' — 링크 안에는 단추를 넣을 수 없어 카드를 div 로 감싼다
+  const foot = fresh ? freshMini(t) : '';
+  if (foot) return html`<div class="task-card has-foot"><a class="tc-main" href="#/task/${t.id}">${inner}</a>${foot}</div>`;
+  return html`<a class="task-card" href="#/task/${t.id}">${inner}</a>`;
 }
 
 function feedItem(e) {
@@ -1825,9 +1828,11 @@ async function actRunStop(el) {
 
 // ---------------------------------------------------------------------- 인계 메모 (devtrack note — tasks/<T>/notes.md)
 /** 이 작업에서 알아낸 것을 짧게. 다른 작업 · 다음 대화가 이 작업을 참고할 때 기록 전체 대신 먼저 읽는다 (devtrack show --brief) */
-function noteCard(t) {
+function noteCard(t, { fold = false } = {}) {
   const n = t.note;
-  if (!n && ['review', 'docreview'].includes(t.type)) return '';
+  // 리뷰 작업은 보통 메모 없이 끝난다 — 메모가 없으면 새 대화 줄만 (끝난 작업이면 칸을 뺌)
+  const bare = !n && ['review', 'docreview'].includes(t.type);
+  if (bare && !freshRow(t)) return '';
   const live = state.mode === 'live';
   const editing = live && state.noteEdit?.tid === t.id;
   const meta = n ? `${authorName(n.by)} · ${fmtAbs(n.updated_at)} · ${L('{n}자', { n: (n.chars || 0).toLocaleString() })}` : '';
@@ -1842,10 +1847,13 @@ function noteCard(t) {
   } else if (n) {
     body = html`<div class="markdown-body compact" data-note="${t.id}" data-ver="${n.version || 1}">${cached != null ? raw(renderMarkdown(cached, { breaks: false })) : L('불러오는 중…')}</div>
       ${live ? '' : html`<p class="note-hint">${L('틀린 내용은 아래 메시지로 AI 에게 고쳐 달라고 하세요.')}</p>`}`;
+  } else if (bare) {
+    body = '';
   } else {
     body = html`<p class="muted">${L('아직 인계 메모가 없습니다. AI 가 단계를 마칠 때 이 작업에서 알아낸 것(결론 · 숫자 · 파일 위치 · 명령 · 주의점)을 짧게 남기고, 다른 작업이 이 작업을 참고할 때 기록 전체 대신 이 메모를 먼저 읽습니다.')}</p>`;
   }
-  return html`<section class="card note-card">
+  // fold: 분야 화면 — 메모는 높이를 줄여 안에서 넘겨 보고, 새 대화 줄은 늘 보이게
+  return html`<section class="card note-card${fold ? ' fold' : ''}">
     <div class="card-head"><h2>${icon('book')} ${L('인계 메모')}</h2>
       <span class="muted note-meta">${meta}</span>
       ${live && !editing ? html`<button class="btn btn-sm" data-action="note-edit" data-task="${t.id}">${icon('edit')} ${n ? L('고치기§메모') : L('쓰기§메모')}</button>` : ''}</div>
@@ -1865,9 +1873,19 @@ function freshRow(t) {
     <span class="hint">${L('긴 작업의 토큰 절약 — 실행기(devtrack watch)가 이전 대화를 이어 가지 않고 이 메모부터 읽는 새 대화를 엽니다. 메모가 최신이 아니면 이전 대화가 먼저 정리합니다.')}</span></div>`;
 }
 
+/** 목록 화면(코드 개발 · 데이터 분석 · 논문 작성)의 작업 카드 아래 — 진행 중 작업만 */
+function freshMini(t) {
+  if (t.fresh) {
+    return html`<div class="tc-fresh on">${icon('refresh')}<span>${L('다음 입력은 새 대화로 시작합니다')}</span>
+      <button class="btn btn-sm btn-ghost" data-action="fresh-off" data-task="${t.id}">${L('취소§새 대화')}</button></div>`;
+  }
+  if (!freshOpen(t)) return '';
+  return html`<div class="tc-fresh"><button class="btn btn-sm btn-ghost" data-action="fresh" data-task="${t.id}" title="${L('긴 작업의 토큰 절약 — 실행기(devtrack watch)가 이전 대화를 이어 가지 않고 이 메모부터 읽는 새 대화를 엽니다. 메모가 최신이 아니면 이전 대화가 먼저 정리합니다.')}">${icon('refresh')} ${L('다음 입력은 새 대화로')}</button></div>`;
+}
+
 async function actFresh(el, on) {
   const id = el.dataset.task;
-  const t = state.tasks.get(id);
+  const t = state.tasks.get(id) || state.index.tasks.find((x) => x.id === id); // 목록 카드는 작업 상세를 아직 안 불렀을 수 있음
   const ai = aiName(t);
   if (state.mode !== 'live') {
     const cmd = `devtrack watch --fresh ${id}${on ? '' : ' --off'}`;
@@ -2048,6 +2066,7 @@ async function viewReviews({ rest }) {
           ${art.description ? html`<div class="card-body markdown-body compact" style="border-bottom:1px solid var(--border)">${raw(renderMarkdown(art.description))}</div>` : ''}
           <div data-av="${t.id}/${art.id}"></div>
         </section>
+        ${noteCard(t, { fold: true })}
         ${feedbackBox(t, L('리뷰에 대한 의견 보내기'))}
       </div>
     </div>`;
@@ -2208,6 +2227,7 @@ function paperCard(t, s) {
         ${issues.length ? html`<div class="wc-label"><span>${L('열린 문제')} ${issues.length}</span></div>${issues.slice(0, 3).map((i) => html`<a class="mini-row" href="#/task/${t.id}/issues"><span class="sev-dot sev-${i.severity}"></span><span class="t">${i.title}</span></a>`)}` : ''}
       </div>
     </div>
+    ${freshMini(t)}
   </article>`;
 }
 
@@ -2267,7 +2287,7 @@ function viewAnalysis({ q }) {
     <div class="dash-grid">
       <div>
         <h2 class="section-title">${L('분석 작업')} <span class="muted">${tasks.length}</span></h2>
-        ${tasks.length ? html`<div class="task-grid">${tasks.map((t) => taskCard(t, { thumbs: true, links: true }))}</div>` : html`<div class="card empty">${icon('bar')}<p>${L('해당하는 분석 작업이 없습니다')}</p><p><a href="#/new?type=analysis">${L('데이터 분석 지시하기')}</a></p></div>`}
+        ${tasks.length ? html`<div class="task-grid">${tasks.map((t) => taskCard(t, { thumbs: true, links: true, fresh: true }))}</div>` : html`<div class="card empty">${icon('bar')}<p>${L('해당하는 분석 작업이 없습니다')}</p><p><a href="#/new?type=analysis">${L('데이터 분석 지시하기')}</a></p></div>`}
         <h2 class="section-title" style="margin-top:24px">${L('그림 · 시각화')} <span class="muted">${figs.length}</span></h2>
         ${figs.length ? html`<div class="art-grid gallery">${figs.map(artCard)}</div>` : html`<div class="card empty inline" style="padding:16px 18px">${L('아직 그림이 없습니다')}</div>`}
         <h2 class="section-title" style="margin-top:24px">${L('데이터 · 노트북 · 리포트')} <span class="muted">${others.length}</span></h2>
@@ -2389,7 +2409,7 @@ function pendingDetail(t) {
   </article>`;
 }
 
-function viewDecks({ rest }, poster) {
+async function viewDecks({ rest }, poster) {
   const route = poster ? 'posters' : 'slides';
   const title = poster ? L('포스터') : L('발표 자료');
   const sub = poster ? L('한 장짜리 PowerPoint 포스터 (A0 · A1 …) — /make-poster 스킬이 만듭니다')
@@ -2409,10 +2429,12 @@ function viewDecks({ rest }, poster) {
   const selPend = !fid && pend.find((t) => t.id === tid);
   const sel = selPend ? null : items.find((a) => a.task_id === tid && (!fid || a.id === fid)) || items[0] || null;
   const shownPend = selPend || (!sel && pend[0]);
+  const noteTid = shownPend ? shownPend.id : sel?.task_id;
+  const note = noteTid ? noteCard(await loadTask(noteTid), { fold: true }) : '';
   return html`${head}
     <div class="review-layout">
       <aside class="card review-list">${pend.map((t) => pendingItem(t, t === shownPend, route))}${items.map((a) => deckListItem(a, sel, route))}</aside>
-      <div style="min-width:0">${shownPend ? pendingDetail(shownPend) : deckDetail(sel, poster)}</div>
+      <div class="section-col">${shownPend ? pendingDetail(shownPend) : deckDetail(sel, poster)}${note}</div>
     </div>`;
 }
 
@@ -2438,9 +2460,10 @@ async function viewVisuals({ rest }) {
   const pend = idx.tasks.filter((t) => t.type === 'visual' && !byTask.has(t.id)).sort((a, b) => tsNum(b.updated_at) - tsNum(a.updated_at));
   const selPend = pend.find((t) => t.id === rest[0]) || (!groups.length && pend[0]);
   if (selPend) {
+    const pt = await loadTask(selPend.id);
     return html`${head}<div class="review-layout">
       <aside class="card review-list">${pend.map((t) => pendingItem(t, t === selPend, 'visuals'))}${groups.map((x) => visualListItem(x, null))}</aside>
-      <div style="min-width:0">${pendingDetail(selPend)}</div></div>`;
+      <div class="section-col">${pendingDetail(selPend)}${noteCard(pt, { fold: true })}</div></div>`;
   }
   if (!groups.length) {
     return html`${head}<div class="card empty">${icon('visual')}<p>${L('아직 시각화가 없습니다')}</p>
@@ -2448,7 +2471,7 @@ async function viewVisuals({ rest }) {
       <p><a href="${newHref('visuals')}">${L('새 시각화')}</a> · <a href="#/guide/s9">${L('사용 방법')}</a></p></div>`;
   }
   const g = groups.find((x) => x.tid === rest[0]) || groups[0];
-  await loadTask(g.tid); // 요약 리포트를 화면 안에서 열려면 작업 상세가 필요 (mountArtifact)
+  const gt = await loadTask(g.tid); // 요약 리포트를 화면 안에서 열려면 작업 상세가 필요 (mountArtifact) — 인계 메모 칸도
   const figs = g.arts.filter((a) => a.kind === 'image' && a.path).sort((a, b) => tsNum(a.created_at) - tsNum(b.created_at));
   const docs = g.arts.filter((a) => !(a.kind === 'image' && a.path));
   const report = docs.find((a) => a.kind === 'markdown') || docs.find((a) => a.kind === 'pdf');
@@ -2465,6 +2488,7 @@ async function viewVisuals({ rest }) {
         </section>
         ${report ? html`<section class="card"><div class="card-head"><h2>${icon('file-text')} ${report.title}</h2><a class="muted" href="#/artifact/${report.task_id}/${report.id}">${L('결과물 화면 · 수정 요청')}</a></div>
           <div data-av="${report.task_id}/${report.id}"></div></section>` : ''}
+        ${noteCard(gt, { fold: true })}
       </div>
     </div>`;
 }
@@ -2559,6 +2583,7 @@ async function viewBrainstorm({ rest }) {
         </section>` : html`<div class="card empty inline" style="padding:16px 18px">${L('아직 아이디어 노트가 없습니다')}</div>`}
         ${figs.length ? html`<section class="card"><div class="card-head"><h2>${icon('image')} ${L('그림')} ${figs.length}</h2></div>
           <div class="card-body"><div class="thumbs">${figs.slice(0, 12).map((a) => html`<a class="thumb-sm" href="#/artifact/${t.id}/${a.id}" title="${a.title}"><img src="${artifactUrl(t.id, a)}" alt="${a.title}" loading="lazy"></a>`)}</div></div></section>` : ''}
+        ${noteCard(t, { fold: true })}
         ${feedbackBox(t, L('아이디어 · 의견 보내기'))}
       </div>
     </div>`;
@@ -2725,6 +2750,7 @@ async function viewDocReview({ rest }) {
           ${viewerHead(t, cur)}
           <div data-av="${t.id}/${cur.id}"></div>
         </section>` : html`<div class="card empty inline" style="padding:16px 18px">${L('아직 리뷰 리포트나 문서가 없습니다')}</div>`}
+        ${noteCard(t, { fold: true })}
         ${feedbackBox(t, L('리뷰에 대한 의견 보내기'))}
       </div>
     </div>`;
@@ -2760,7 +2786,7 @@ function viewCode({ q }) {
     <div class="dash-grid">
       <div>
         <h2 class="section-title">${L('코드 작업')} <span class="muted">${tasks.length}</span></h2>
-        ${tasks.length ? html`<div class="task-grid">${tasks.map((t) => taskCard(t, { repo: true }))}</div>` : html`<div class="card empty">${icon('code')}<p>${L('해당하는 코드 작업이 없습니다')}</p><p><a href="#/new?type=code">${L('코드 개발 지시하기')}</a></p></div>`}
+        ${tasks.length ? html`<div class="task-grid">${tasks.map((t) => taskCard(t, { repo: true, fresh: true }))}</div>` : html`<div class="card empty">${icon('code')}<p>${L('해당하는 코드 작업이 없습니다')}</p><p><a href="#/new?type=code">${L('코드 개발 지시하기')}</a></p></div>`}
         <h2 class="section-title" style="margin-top:24px">${L('반영된 커밋')} <span class="muted">${commits.length}</span></h2>
         ${commits.length ? html`<section class="card"><div class="card-body"><ul class="timeline">${commits.map((e) => timelineItem(e, { taskLink: true }))}</ul></div></section>` : none(L('아직 반영된 커밋이 없습니다 — 커밋 승인 요청을 승인하면 여기에 표시됩니다'))}
         <h2 class="section-title" style="margin-top:24px">${L('코드 · 변경사항')} <span class="muted">${changes.length}</span></h2>
