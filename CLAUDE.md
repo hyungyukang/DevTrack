@@ -131,7 +131,7 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
 - `devtrack/pdf.py` Markdown → PDF (web/vendor 렌더러 + 헤드리스 Chrome 인쇄, `review --pdf` · `devtrack pdf`)
 - `devtrack/docx.py` Word(.docx) → Markdown (zipfile + ElementTree). `.docx` 결과물을 올리면 `preview`(웹 미리보기)를 만들고, `devtrack text` 가 쓴다
 - 문서 리뷰(`docreview`): 원본은 결과물 분류 `source`, 리뷰 결과는 코드 리뷰와 같은 `t["review"]` 에 `doc` · `checks` · `strengths`, 항목의 `location` · `quote` · `suggestion`.
-  `verdict` 는 `DOC_VERDICTS`. 웹 `viewDocReview` · `docReviewPanel`, 코드 리뷰 화면은 `codeReviews()` 로 문서 리뷰를 뺀다
+  `verdict` 는 `DOC_VERDICTS`. 웹 `viewDocReview` · `docReviewPanel`, 코드 리뷰 화면(`viewReviews`)은 문서 리뷰 화면과 같은 틀(분야 머리말 · 통계 · 작업 목록 · 작업 카드 · 리포트 탭)로 `codeReviewTasks()` = 코드 리뷰 작업 + 코드 리뷰 리포트가 있는 작업 (`codeReviews()` 가 문서 리뷰 · 논문 작업의 리포트를 뺌)
 - 인계 메모: `tasks/<T>/notes.md` (`Store.set_note` · `read_note` · `note_template`, 작업의 `note` = 쓴 때 · 쓴 사람 · 글자 수 · 판, 바로 전 판 `notes.prev.md`).
   `devtrack note` 보기 · 쓰기(`-` 표준입력) · `--template` · `--clear`, `show --brief` 는 상태 · 주요 결과물 · 메모만 (다른 작업이 먼저 읽는 것),
   `start` · inbox 새 작업 · `watch` 안내가 관련 작업의 메모를 가리키고, `request` · `done` 은 메모가 없거나 `NOTE_STALE` 건 넘게 지나면 알린다.

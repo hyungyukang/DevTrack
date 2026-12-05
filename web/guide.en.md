@@ -533,7 +533,8 @@ Use the buttons at the top right of the task detail page.
 ### Code review
 
 1. In the Claude chat, `/review-pr https://github.com/<org>/<repo>/pull/<number>` — or instruct on the web with type **Code review** and put the same command in the instruction.
-2. The review appears in the **Code review** menu.
+2. The review appears in the **Code review** menu. Like the other area pages, it shows task counts at the top, the review tasks on the left,
+   and the chosen task's request, plan and review reports on the right, followed by:
    - **Review at a glance**: one-line conclusion, review verdict, remaining items by severity (Blocker · Major · Minor · Nit · Question)
    - A **plain-language explanation** for each item and a link to the code location on GitHub
    - The full report below — written (in Korean) so that non-developers can read it too. A **PDF** with the same content is attached for download or sharing.

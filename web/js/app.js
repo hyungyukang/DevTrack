@@ -23,7 +23,7 @@ const DECISION = translated({
 const SECTION_OF_TYPE = { code: 'code', paper: 'papers', slides: 'slides', poster: 'posters', analysis: 'analysis', visualization: 'analysis', review: 'reviews', docreview: 'docreview', visual: 'visuals', brainstorm: 'brainstorm' };
 const SECTION_LABEL = translatedStrings({ code: '코드 개발', papers: '논문 작성', slides: '발표 자료', posters: '포스터', analysis: '데이터 분석', reviews: '코드 리뷰', docreview: '문서 리뷰', visuals: '문서 시각화', brainstorm: '브레인스토밍', tasks: '작업' });
 // 작업을 고른 채로 여는 분야 화면 (#/brainstorm/T-0009)
-const PER_TASK_SECTIONS = ['brainstorm', 'docreview', 'slides', 'posters', 'visuals'];
+const PER_TASK_SECTIONS = ['brainstorm', 'docreview', 'reviews', 'slides', 'posters', 'visuals'];
 // 유형마다 쓰는 스킬 (store.TYPE_SKILLS 와 같게) — 새 작업 지시 폼 안내 · 정적 모드 지시문
 const TYPE_SKILL = { paper: 'write-paper', slides: 'make-slides', poster: 'make-poster', visual: 'visualize-doc', docreview: 'review-doc', review: 'review-pr' };
 const ANALYSIS_TYPES = ['analysis', 'visualization'];
@@ -308,9 +308,10 @@ function isRelevant(changed, prev, idx) {
   if (r.name === 'guide') return false;
   if (r.name === 'new') return !newTaskTouched(); // 쓰던 지시를 '새 업데이트 보기' 로 날리지 않게 — 이 화면은 기록과 거의 무관
   if (r.name === 'task' || r.name === 'artifact') return changed.has(r.rest[0]);
-  if (r.name === 'reviews') {
-    const ids = (x) => codeReviews(x).map((v) => v.task_id + v.id).join();
-    return ids(prev) !== ids(idx) || changed.has(r.rest[0] || codeReviews(idx)[0]?.task_id);
+  if (r.name === 'reviews') { // 리포트 뷰어(PDF)를 괜히 다시 불러오지 않게 — 이 화면의 작업이 바뀔 때만
+    const ids = (x) => codeReviewTasks(x).map((t) => t.id);
+    const cur = ids(idx);
+    return ids(prev).join() !== cur.join() || cur.some((id) => changed.has(id));
   }
   return true;
 }
@@ -2031,41 +2032,87 @@ function viewerHead(t, art) {
   </div>`;
 }
 
-const codeReviews = (idx) => idx.reviews.filter((r) => r.task_type !== 'docreview'); // 문서 리뷰는 '문서 리뷰' 화면에
+// 코드 리뷰 리포트 — 문서 리뷰는 '문서 리뷰' 화면에, 논문 심사 · 답변 기록은 논문 작업에 (코드 리뷰가 아님)
+const NOT_CODE_REVIEW = ['docreview', 'paper'];
+const codeReviews = (idx) => idx.reviews.filter((r) => !NOT_CODE_REVIEW.includes(r.task_type));
 
+/** 코드 리뷰 화면의 작업 — 코드 리뷰 작업과 코드 리뷰 리포트가 있는 작업 (진행 중 먼저) */
+function codeReviewTasks(idx) {
+  const withReport = new Set(codeReviews(idx).map((r) => r.task_id));
+  return idx.tasks.filter((t) => t.type === 'review' || withReport.has(t.id))
+    .sort((a, b) => Number(!ACTIVE.includes(a.status)) - Number(!ACTIVE.includes(b.status)) || tsNum(b.updated_at) - tsNum(a.updated_at));
+}
+
+function crListItem(t, sel) {
+  const rs = t.review;
+  const v = rs?.verdict ? VERDICT[rs.verdict] : null;
+  return html`<a class="review-item ${t.id === sel ? 'active' : ''}" href="#/reviews/${t.id}">
+    <div class="title">${t.title}</div>
+    <div class="meta">${statusBadge(t.status)}<span>${t.id}</span>${ago(t.updated_at)}
+      ${t.pending_approvals ? html`<span class="flag amber">${icon('bell')}${L('승인§개수')} ${t.pending_approvals}</span>` : ''}</div>
+    ${t.review_of || v ? html`<div class="meta">${t.review_of ? html`<span>${L('리뷰 대상')} ${t.review_of}</span>` : ''}${v ? html`<span class="badge tone-${v.tone}">${v.label}</span>` : ''}</div>` : ''}
+    ${rs?.total ? html`<div class="meta">${rs.open ? sevChips(rs.by_severity) : html`<span class="badge tone-green">${L('모두 처리됨')}</span>`}</div>` : ''}
+  </a>`;
+}
+
+// 다른 분야 화면(문서 리뷰 · 브레인스토밍)과 같은 틀: 분야 머리말 · 통계 · 왼쪽 작업 목록 · 고른 작업의 카드 · 리뷰 결과 · 리포트
 async function viewReviews({ rest }) {
-  const reviews = codeReviews(state.index);
-  const head = html`<div class="page-head"><div><h1>${L('코드 리뷰')}</h1><p class="sub">${L('AI가 작성한 리뷰 리포트 (Markdown · PDF)')}</p></div></div>`;
-  if (!reviews.length) {
-    return html`${head}<div class="card empty">${icon('eye')}<p>${L('등록된 리뷰 리포트가 없습니다')}</p><p>${LH('<code>devtrack review T-0001 review_report.md</code> 로 등록하면 여기에 표시됩니다')}</p></div>`;
+  const idx = state.index;
+  const head = sectionHead(L('코드 리뷰'), L('PR · 코드 변경을 AI 가 리뷰한 결과 — 리뷰 리포트(Markdown · PDF), 고칠 항목, PR 코멘트로 올릴 항목 고르기'), '#/new?type=review');
+  const all = codeReviewTasks(idx);
+  if (!all.length) {
+    return html`${head}<div class="card empty">${icon('eye')}<p>${L('아직 코드 리뷰가 없습니다')}</p>
+      <p class="muted">${L('리뷰할 PR 주소(/review-pr <주소>)나 변경 내용을 적어 지시하면, AI 가 리뷰 리포트와 고칠 항목을 올립니다.')}</p>
+      <p><a href="#/new?type=review">${L('코드 리뷰 맡기기')}</a></p></div>`;
   }
   const [tid, fid] = rest;
-  const sel = reviews.find((r) => r.task_id === tid && r.id === fid) || reviews[0];
-  const t = await loadTask(sel.task_id);
-  const art = t.artifacts.find((a) => a.id === sel.id);
-  if (!art) return viewNotFound();
-  const related = t.approvals.filter((a) => a.status === 'pending' && (a.kind === 'review' || (a.artifacts || []).includes(art.id)));
-  const sumOf = (id) => state.index.tasks.find((x) => x.id === id)?.review;
+  const sel = all.find((t) => t.id === tid) || all[0];
+  const t = await loadTask(sel.id);
+  // 리포트는 최근 것부터 (예전 주소 #/reviews/<작업>/<결과물> 도 그 리포트를 연다)
+  const reports = t.artifacts.filter((a) => a.category === 'review').reverse();
+  const cur = reports.find((a) => a.id === fid) || reports[0];
+  const pending = t.approvals.filter((a) => a.status === 'pending');
+  const now = taskNow(sel);
+  const allIds = new Set(all.map((x) => x.id));
+  const kind = (a) => pick(ART_KIND, a.kind, 'file');
   return html`${head}
+    ${sectionStats(all, idx.artifacts.filter((a) => allIds.has(a.task_id)))}
     <div class="review-layout">
-      <aside class="card review-list">${reviews.map((r) => {
-        const rs = sumOf(r.task_id);
-        return html`
-        <a class="review-item ${r === sel ? 'active' : ''}" href="#/reviews/${r.task_id}/${r.id}">
-          <div class="title">${r.title}</div>
-          <div class="meta"><span class="badge">${pick(ART_KIND, r.kind, 'file').label}</span>${r.version > 1 ? html`<span class="badge tone-accent">v${r.version}</span>` : ''}<span>${r.task_id}</span>${ago(r.updated_at || r.created_at)}</div>
-          <div class="meta">${r.task_title}</div>
-          ${rs?.total ? html`<div class="meta">${rs.open ? sevChips(rs.by_severity) : html`<span class="badge tone-green">${L('모두 처리됨')}</span>`}</div>` : ''}
-        </a>`;
-      })}</aside>
-      <div style="min-width:0;display:flex;flex-direction:column;gap:16px">
+      <aside class="card review-list">${all.map((x) => crListItem(x, sel.id))}</aside>
+      <div class="section-col">
+        <article class="card work-card" style="margin-bottom:0">
+          <div class="wc-head">
+            <div class="wc-title">
+              <div class="th-badges">${statusBadge(t.status)}${(t.tags || []).map((g) => html`<span class="badge">#${g}</span>`)}</div>
+              <h3><a href="#/task/${t.id}"><span class="th-id">${t.id}</span>${t.title}</a></h3>
+              ${now.text ? html`<div class="wc-now"><span class="lbl">${now.label}</span>${now.text}</div>` : ''}
+              <div class="wc-meta">${agentLabel(t)} · ${L('업데이트')} ${ago(t.updated_at)}</div>
+            </div>
+            <div class="wc-prog"><div class="row"><span>${L('진행률')}</span><b>${t.progress || 0}%</b></div>${progressBar(t, true)}</div>
+          </div>
+          <div class="wc-body">
+            <div>
+              <div class="wc-label"><span>${L('리뷰 요청')}</span><a href="#/task/${t.id}">${L('작업 화면')}</a></div>
+              ${t.instruction ? html`<div class="markdown-body compact">${raw(renderMarkdown(t.instruction))}</div>` : html`<div class="muted mini-empty">${L('지시 내용이 기록되지 않았습니다')}</div>`}
+            </div>
+            <div>
+              <div class="wc-label"><span>${L('진행 계획')}</span></div>
+              ${planList(t)}
+              <div class="wc-label"><span>${L('리뷰 리포트')}</span></div>
+              ${reports.length ? reports.map((a) => html`<a class="mini-row" href="#/reviews/${t.id}/${a.id}">${icon(kind(a).icon)}<span class="t">${a.title}</span><span class="badge">${kind(a).label}</span>${a.version > 1 ? html`<span class="badge tone-accent">v${a.version}</span>` : ''}</a>`)
+                : html`<div class="muted mini-empty">${L('AI 가 리뷰 리포트를 올리면 여기에 표시됩니다')}</div>`}
+            </div>
+          </div>
+        </article>
+        ${pending.map((a) => approvalCard(t, a, { skip: cur ? [cur.id] : [] }))}
+        ${reviewOfPanel(t)}
         ${reviewPanel(t)}
-        ${related.map((a) => approvalCard(t, a, { skip: [art.id] }))}
-        <section class="card" style="overflow:hidden">
-          ${viewerHead(t, art)}
-          ${art.description ? html`<div class="card-body markdown-body compact" style="border-bottom:1px solid var(--border)">${raw(renderMarkdown(art.description))}</div>` : ''}
-          <div data-av="${t.id}/${art.id}"></div>
-        </section>
+        ${cur ? html`<section class="card" style="overflow:hidden">
+          ${reports.length > 1 ? html`<div class="chips bs-notes">${reports.map((a) => html`<a class="chip ${a === cur ? 'active' : ''}" href="#/reviews/${t.id}/${a.id}">${a.title} · ${kind(a).label}</a>`)}</div>` : ''}
+          ${viewerHead(t, cur)}
+          ${cur.description ? html`<div class="card-body markdown-body compact" style="border-bottom:1px solid var(--border)">${raw(renderMarkdown(cur.description))}</div>` : ''}
+          <div data-av="${t.id}/${cur.id}"></div>
+        </section>` : html`<div class="card empty inline" style="padding:16px 18px">${L('AI 가 리뷰 리포트를 올리면 여기에 표시됩니다')}</div>`}
         ${noteCard(t, { fold: true })}
         ${feedbackBox(t, L('리뷰에 대한 의견 보내기'))}
       </div>
