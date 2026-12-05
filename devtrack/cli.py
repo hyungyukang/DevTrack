@@ -3133,9 +3133,20 @@ def cmd_publish(store, args):
     if not dest:
         raise DevTrackError("배포할 디렉토리를 --to 로 지정하거나 devtrack config publish <폴더> 로 정해 두세요 "
                             "($DEVTRACK_PUBLISH_DIR 도 됨)")
+    had = bool(store.auth())
     path = store.publish(WEB_ROOT, dest)
-    _out(args, {"published": path, "password": bool(store.auth())},
-         "배포 완료: {}{}".format(path, " (비밀번호 보호)" if store.auth() else ""))
+    auth = store.auth()
+    adopted = bool(auth) and not had
+    _out(args, {"published": path, "password": bool(auth), "adopted": adopted},
+         "배포 완료: {}{}".format(path, " (비밀번호 보호)" if auth else ""))
+    if args.json:
+        return
+    sys.stdout.flush()
+    if adopted:
+        _info("  공개 폴더에 걸려 있던 웹 비밀번호를 이 기록 폴더({})에도 적었습니다 — publish 로는 풀리지 않습니다 "
+              "(풀기: devtrack password --off)".format(store.root))
+    elif not auth:
+        _info("⚠ 웹 비밀번호 없음 — 주소를 아는 누구나 이 사이트와 기록(data/)을 볼 수 있습니다 (정하기: devtrack password)")
 
 
 def _read_password(args):
@@ -3161,6 +3172,17 @@ def cmd_password(store, args):
         a = store.auth()
         info = {"password": bool(a), "set_at": (a or {}).get("set_at"), "publish": dest}
         if not a:
+            site = None
+            try:
+                site = access.site_auth(dest) if dest else None
+            except DevTrackError as e:
+                site = e
+            info["publish_password"] = bool(site)
+            if isinstance(site, dict):
+                return _out(args, info, "이 기록 폴더에는 웹 비밀번호 설정이 없지만 공개 폴더({})에는 걸려 있습니다 — 다음 "
+                                        "devtrack publish 때 이 기록 폴더로 옮겨 적고 그대로 둡니다".format(dest))
+            if site:
+                return _out(args, info, "⚠ {}".format(site))
             return _out(args, info, "웹 비밀번호 없음 — 공개 폴더의 웹은 주소를 아는 누구나 볼 수 있습니다 (정하기: devtrack password)")
         return _out(args, info, "웹 비밀번호 켜짐 (정한 때: {}){}".format(
             a.get("set_at") or "?", "" if dest else "\n  공개 폴더가 정해지지 않았습니다 — devtrack publish --to <폴더> 할 때 반영됩니다"))

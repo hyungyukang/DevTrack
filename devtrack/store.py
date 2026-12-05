@@ -3568,7 +3568,9 @@ class Store:
     def publish(self, web_root, dest):
         dest = os.path.abspath(os.path.expanduser(dest))
         self.ensure()
-        auth = self.auth()  # 망가진 비밀번호 설정이면 공개하기 전에 멈춘다
+        # 망가진 비밀번호 설정이면 공개하기 전에 멈춘다. 기록 폴더에 설정이 없어도 공개 폴더에 걸린 보호는 풀지 않는다
+        # (다른 기록 폴더 · 새로 만든 기록 폴더에서 publish 해도) — 푸는 것은 devtrack password --off 뿐
+        auth = self.auth() or self.adopt_site_password(dest)
         os.makedirs(dest, exist_ok=True)
         if auth:  # 기록을 복사하기 전에 막는다
             access.write_site(dest, auth)
@@ -3593,6 +3595,21 @@ class Store:
     def auth(self):
         """비밀번호 설정 (없으면 None, 망가졌으면 DevTrackError)."""
         return access.load(self.root)
+
+    def adopt_site_password(self, dest):
+        """공개 폴더 dest 에 걸린 비밀번호 보호를 이 기록 폴더의 설정으로 옮겨 적는다 (기록 폴더에 설정이 없을 때만).
+        옮겨 적었으면 그 설정, 공개 폴더에 보호가 없으면 None, 반쪽만 남았으면 DevTrackError (access.site_auth)."""
+        path = os.path.join(self.root, access.AUTH_FILE)
+        if os.path.exists(path):
+            return self.auth()
+        a = access.site_auth(dest)
+        if not a:
+            return None
+        a.update(set_at=now(), adopted_from=dest)
+        with self.locked():
+            if not os.path.exists(path):
+                self._write_json(path, a, mode=0o600)
+        return self.auth()
 
     def set_password(self, password):
         a = access.new_auth(password)

@@ -868,6 +868,9 @@ devtrack password --off      # remove it
   On a shared computer, press **Lock** at the bottom of the sidebar when you are done.
 - **Takes effect right away:** if a publish folder is set (`devtrack config publish`), it is updated on the spot. Otherwise it takes effect at the next `devtrack publish --to <folder>`.
   After you change the password, every browser has to enter the new one.
+- **Publishing does not remove it:** if the publish folder has a password, `devtrack publish` from a records folder without one (another
+  records folder, or a new one) keeps the protection and copies its setting into that records folder. Only `devtrack password --off` removes it.
+  Publishing with no password at all prints a warning that anyone can see the site.
 - **The web server blocks the records:** it is not just the screen. Opening a file under `data/` by its address without the password gives 403.
   The Apache web server reads `data/.htaccess` in the publish folder and blocks it. Neither the password nor the key made from it is stored anywhere; only a value for checking is kept.
   `devtrack serve` in the live mode ([10-5](#/guide/s10-5)) asks for the same password, so other users on the same login node cannot get in either.

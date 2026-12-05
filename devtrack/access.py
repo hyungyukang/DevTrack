@@ -27,6 +27,7 @@ ITERATIONS = 600000        # PBKDF2-SHA256 반복 (OWASP 권장값) — 웹은 �
 MIN_LENGTH = 8
 MARK = "# DevTrack password"
 _COOKIE_RE = re.compile(r"(?:^|[; ])" + COOKIE + r"=([0-9a-f]{64})(?:;|$)")
+_CHECK_RE = re.compile(r"sha1\(\$1\) == '([0-9a-f]{40})'")  # htaccess_text 가 쓰는 확인값
 
 
 def derive_key(password, salt, iterations):
@@ -128,6 +129,32 @@ def write_htaccess(data_dir, auth):
         os.remove(path)
         return path
     return None
+
+
+def site_auth(dest):
+    """공개 폴더 dest 에 걸려 있는 비밀번호 보호 — 기록 폴더에 설정이 없을 때 publish 가 보호를 풀지 않고 이어 쓰게.
+    비밀번호를 몰라도 된다: salt · 반복 횟수는 auth.json, 확인값(check)은 data/.htaccess 에 있다.
+    돌려주는 값: None (보호 없음) 또는 기록 폴더의 .auth.json 과 같은 모양. 한쪽만 남은 보호는 DevTrackError —
+    조용히 풀지도, 반쪽으로 두지도 않는다."""
+    text = _read(os.path.join(dest, SITE_FILE))
+    try:
+        site = json.loads(text) if text else {}
+    except ValueError:
+        site = {}
+    if not isinstance(site, dict):
+        site = {}
+    ht = _read(os.path.join(dest, "data", HTACCESS))
+    has_ht = bool(ht) and MARK in ht
+    on = site.get("password") is True
+    if not on and not has_ht:
+        return None
+    m = _CHECK_RE.search(ht) if has_ht else None
+    salt, it = str(site.get("salt") or ""), site.get("iterations")
+    if on and m and re.match(r"^[0-9a-f]{16,}$", salt) and isinstance(it, int) and it >= 1000:
+        return {"version": 1, "salt": salt, "iterations": it, "check": m.group(1)}
+    raise DevTrackError("공개 폴더({})의 비밀번호 보호가 반쪽만 남아 있습니다 ({} 과 data/{} 가 맞지 않음). publish 는 기록이 "
+                        "열리지 않게 이 상태에서 멈춥니다 — devtrack password 로 다시 정하거나, 풀려면 devtrack password --off".format(
+                            dest, SITE_FILE, HTACCESS))
 
 
 def write_site(dest, auth):

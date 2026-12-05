@@ -106,7 +106,8 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
 - 웹 비밀번호: `devtrack/access.py` (`devtrack password`) — 기록 폴더 `.auth.json`(salt · 반복 · 열쇠의 SHA-1, 비밀번호 · 열쇠는 저장 안 함),
   공개 폴더 `auth.json`(비밀번호 없으면 `password: false`) · `data/.htaccess`(Apache `Require expr` 가 쿠키 `devtrack_key` 의 sha1 확인 —
   OLCF users.nccs.gov 에서 동작 확인, `Header` · `Expires` 와 달리 `Require` 는 허용됨).
-  `Store.sync_access` · `publish` 가 맞추고, `server.py` 가 같은 쿠키로 `data/` · `api/` 를 막는다(망가진 설정이면 닫힘). 웹 `lock.js` 가 PBKDF2(WebCrypto)로
+  `Store.sync_access` · `publish` 가 맞추고 (publish 는 기록 폴더에 설정이 없어도 공개 폴더에 걸린 보호를 풀지 않고 `access.site_auth` —
+  auth.json 의 salt · 반복 + data/.htaccess 의 확인값 — 로 기록 폴더에 옮겨 적는다 `adopt_site_password`, 반쪽만 남았으면 멈춤, 푸는 것은 `password --off` 뿐), `server.py` 가 같은 쿠키로 `data/` · `api/` 를 막는다(망가진 설정이면 닫힘). 웹 `lock.js` 가 PBKDF2(WebCrypto)로
   열쇠를 만들어 쿠키(https · localhost 는 `SameSite=None; Secure` — sandbox iframe 의 HTML 결과물이 옆 파일을 부를 때 필요)에 둔다.
   열쇠 계산(`derive_key` ↔ `deriveKey`, NFC)은 두 쪽을 함께 고칠 것. 쿠키 없이 data/ 가 열리면 '보호가 동작하지 않음' 경고
 - 새 대화로 넘기기: `devtrack watch --fresh <T>` (`--off`) — 작업의 `fresh` 표시(`Store.set_fresh`). `_watch_run` 이 표시를 보면
