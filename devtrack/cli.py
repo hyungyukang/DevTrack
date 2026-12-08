@@ -2362,6 +2362,119 @@ def _claude_result(path):
     return (data.get("result") or "").strip(), data.get("session_id"), bool(data.get("is_error"))
 
 
+# 토큰(사용량) 한도: watch --claude 가 띄운 claude -p 가 한도로 끝나면 리셋 시각까지 기다렸다가 같은 대화로 이어 간다.
+# Claude Code 2.1 의 문구: "You've hit your 5-hour limit · resets 3am (America/New_York)" (24시간 넘게 남으면
+# "resets Dec 8, 3am (…)", 해가 다르면 "Dec 8, 2027, 3am"), "Usage limit reached · resets …", 예전 형식 "Claude AI usage limit reached|<epoch 초>"
+_LIMIT_HEAD_RE = re.compile(r"(?:API Error:?\s*)?(?:you've hit your\b|claude ai usage limit reached"
+                            r"|(?:usage|5-hour|weekly|session|opus|sonnet) limit reached)", re.I)
+_LIMIT_ANY_RE = re.compile(r"usage limit|\b(?:5-hour|weekly|session|opus|sonnet) limit\b", re.I)
+_LIMIT_WHEN_RE = re.compile(r"\breset|try again", re.I)
+_RESET_EPOCH_RE = re.compile(r"limit reached\|(\d{9,11})", re.I)
+_RESET_IN_RE = re.compile(r"resets\s+in\s+(?:(?P<d>\d+)\s*d\w*)?\s*(?:(?P<h>\d+)\s*h\w*)?\s*(?:(?P<m>\d+)\s*m\w*)?", re.I)
+_RESET_AT_RE = re.compile(
+    r"resets\s+(?:at\s+)?(?:(?P<mon>[A-Za-z]{3})[a-z]*\.?\s+(?P<day>\d{1,2}),?\s+(?:(?P<year>\d{4}),?\s+)?)?"
+    r"(?P<hour>\d{1,2})(?::(?P<min>\d{2}))?\s*(?P<ap>[ap])\.?m\b\.?(?:\s*\((?P<tz>[A-Za-z][A-Za-z0-9_+\-/]*)\))?", re.I)
+_MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+LIMIT_MARGIN = 120            # 리셋 시각 뒤 여유 (초)
+LIMIT_RECHECK = 30 * 60       # 리셋 시각을 모를 때 다시 해 보는 간격 (초)
+LIMIT_MIN_WAIT = 5 * 60       # 연달아 한도에 걸려도 이보다 짧게는 다시 하지 않는다 (초)
+LIMIT_GIVE_UP = 8 * 86400     # 이만큼 기다려도 안 풀리면 (주간 한도 7일 + 여유) 예전처럼 실패로 남긴다 (초)
+
+
+def _usage_limit(text, failed=True):
+    """claude -p 의 결과 글이 토큰(사용량) 한도로 끝난 것인지 → 한도 문구 한 줄, 아니면 None.
+    failed=False (성공으로 끝남) 면 결과 글 자체가 짧은 한도 문구일 때만 — AI 가 쓴 요약에 한도 이야기가 나온 것은 아니다."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not failed:
+        return lines[0][:300] if len(text) < 400 and _LIMIT_HEAD_RE.match(lines[0]) else None
+    if len(text) > 2000:  # 오류 문구가 아니라 AI 가 쓴 긴 글 — 한도로 보지 않는다
+        return None
+    for line in lines[:3]:
+        if _LIMIT_HEAD_RE.match(line) or (_LIMIT_ANY_RE.search(line) and _LIMIT_WHEN_RE.search(line)):
+            return line[:300]
+    return None
+
+
+def _limit_reset_at(line, now=None):
+    """한도 문구의 리셋 시각 → epoch 초 (모르면 None). 괄호 속 시간대가 있으면 그 시간대로, 없으면 이 컴퓨터의 시간대로 읽는다."""
+    import datetime
+    now = time.time() if now is None else now
+    m = _RESET_EPOCH_RE.search(line)
+    if m:
+        return float(m.group(1))
+    m = _RESET_IN_RE.search(line)
+    if m and any(m.group(k) for k in ("d", "h", "m")):
+        return now + int(m.group("d") or 0) * 86400 + int(m.group("h") or 0) * 3600 + int(m.group("m") or 0) * 60
+    m = _RESET_AT_RE.search(line)
+    if not m:
+        return None
+    tz = None
+    if m.group("tz"):
+        try:
+            from zoneinfo import ZoneInfo  # Python 3.9+ — 없거나 모르는 이름이면 이 컴퓨터의 시간대로
+            tz = ZoneInfo(m.group("tz"))
+        except Exception:
+            tz = None
+    hour, minute = int(m.group("hour")), int(m.group("min") or 0)
+    if not 1 <= hour <= 12 or minute > 59:
+        return None
+    hour = hour % 12 + (12 if m.group("ap").lower() == "p" else 0)
+    base = datetime.datetime.fromtimestamp(now, tz)
+    try:
+        if m.group("mon"):
+            mon = m.group("mon").lower()[:3]
+            if mon not in _MONTHS:
+                return None
+            year = int(m.group("year") or base.year)
+            cand = base.replace(year=year, month=_MONTHS.index(mon) + 1, day=int(m.group("day")),
+                                hour=hour, minute=minute, second=0, microsecond=0)
+            if not m.group("year") and cand.timestamp() < now - 86400:  # 12월에 본 "resets Jan 2" — 다음 해
+                cand = cand.replace(year=year + 1)
+        else:
+            cand = base.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if cand.timestamp() < now - 600:  # 오늘 그 시각이 지났으면 내일
+                cand += datetime.timedelta(days=1)
+    except (ValueError, OverflowError):
+        return None
+    return cand.timestamp()
+
+
+def _limit_until(line, now=None):
+    """한도 문구 → (다시 실행할 epoch 초, 읽어 낸 리셋 시각 또는 None)."""
+    now = time.time() if now is None else now
+    reset = _limit_reset_at(line, now)
+    if reset is None or reset > now + LIMIT_GIVE_UP:
+        return now + LIMIT_RECHECK, reset
+    return max(reset + LIMIT_MARGIN, now + LIMIT_MIN_WAIT), reset
+
+
+def _limit_wait(store, args, tid, until, tick=None):
+    """토큰 한도가 리셋될 때까지 기다린다 — 그동안에도 우편함을 보고 사용자의 취소 · 삭제 · 완료 처리를 확인한다.
+    → 사용자가 작업을 멈추게 했으면 그 이유, 아니면 None."""
+    while True:
+        left = until - time.time()
+        if left <= 0:
+            return None
+        time.sleep(min(left, max(1, args.interval)))
+        if tick:
+            tick()
+        stopped = _stop_reason(store, tid)
+        if stopped:
+            return stopped
+
+
+def _limit_resume_prompt(tid, line):
+    return "\n".join([
+        "[devtrack watch 자동 재개] 앞선 실행이 토큰 한도로 중단됐습니다 ({}).".format(line),
+        "한도가 리셋되어 devtrack watch 가 같은 대화를 이어 실행합니다. 이번 실행에서도 {} 작업만 처리하세요.".format(tid),
+        "중단 직전에 하던 일부터 이어서 진행하세요. 한도 때문에 끝나지 못한 서브에이전트 · 백그라운드 작업이 있었다면 "
+        "남은 결과 파일과 기록을 확인하고 필요한 것만 다시 실행합니다. 이번 실행에 온 입력은 이 대화의 앞선 프롬프트에 있습니다.",
+    ])
+
+
 def _codex_thread(path):
     """codex exec --json 의 이벤트에서 대화 ID (thread.started 의 thread_id). 없으면 None."""
     try:
@@ -2571,6 +2684,40 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
                     summary, got, err = _claude_result(last_msg)
                 if rc == 0 and err:
                     rc = 1
+                # 토큰 한도로 끝났으면 리셋 시각까지 기다렸다가 같은 대화로 이어 간다 (--no-limit-wait 이면 예전처럼 실패로 남김)
+                waited = 0.0
+                while not stopped and not getattr(args, "no_limit_wait", False):
+                    line = _usage_limit(summary, failed=rc not in (0, None))
+                    if not line:
+                        break
+                    cont = bool(got or models.claude_transcript(session))
+                    if cont:  # 기다리는 동안 watch 를 껐다 켜도 같은 대화로 이어 가게 먼저 적어 둔다
+                        session = got or session
+                        store.set_runner_session(agent, tid, {"id": session, "cwd": cwd, "model": want_model,
+                                                              "effort": want_effort})
+                    until, _reset = _limit_until(line)
+                    if waited >= LIMIT_GIVE_UP:
+                        _watch_log(store, tid, "토큰 한도가 {}일 넘게 풀리지 않아 자동 재개를 멈춥니다".format(
+                            int(LIMIT_GIVE_UP // 86400)), kind="warning", detail=line, author=agent)
+                        rc = rc or 1
+                        break
+                    when = time.strftime("%m-%d %H:%M", time.localtime(until))
+                    _watch_log(store, tid, "{} 이(가) 토큰 한도에 걸렸습니다 — {} 쯤 {} 자동으로 이어 갑니다".format(
+                        agent, when, "같은 대화로" if cont else "다시 실행해"), kind="warning", detail=line, author=agent)
+                    _stamp("토큰 한도 — {} 까지 기다렸다가 {} 를 이어 갑니다 ({}) · 멈추기: Ctrl+C".format(when, tid, line))
+                    start = time.time()
+                    stopped = _limit_wait(store, args, tid, until, tick)
+                    waited += time.time() - start
+                    if stopped:
+                        break
+                    _watch_log(store, tid, "토큰 한도 리셋 시각이 지나 {} 실행을 {} 이어 갑니다".format(
+                        agent, "같은 대화로" if cont else "다시"), author=agent)
+                    _stamp("{} 다시 실행 — {} ({})".format(agent, tid, "이전 대화 이어 감" if cont else "처음 입력 그대로"))
+                    cmd = claude_cmd(session, True, _limit_resume_prompt(tid, line)) if cont else claude_cmd(session, False)
+                    rc, stopped = _run_ai(store, args, tid, cmd, cwd, env, stdout_path=last_msg, tick=tick)
+                    summary, got, err = _claude_result(last_msg)
+                    if rc == 0 and err:
+                        rc = 1
                 if got or models.claude_transcript(session):
                     store.set_runner_session(agent, tid, {"id": got or session, "cwd": cwd, "model": want_model,
                                                           "effort": want_effort})
@@ -2745,6 +2892,8 @@ def cmd_watch(store, args):
         _info("모델 · 추론 강도가 지정된 작업은 그 모델로 실행합니다{}".format(
             "" if runner[0] == "codex" and _has_flag(extra, *CODEX_EXEC_ONLY)
             else " · 같은 작업의 다음 입력은 같은 대화로 이어 갑니다"))
+        if runner[0] == "claude" and not args.no_limit_wait:
+            _info("토큰 한도로 실행이 끝나면 리셋 시각까지 기다렸다가 같은 대화로 이어 갑니다 (끄기: --no-limit-wait)")
     else:
         _info("작업에 지정된 모델 · 강도는 DEVTRACK_TASK_MODEL · DEVTRACK_TASK_EFFORT 로 명령에 전달합니다 "
               "(명령이 그 값을 써야 지정 모델로 실행됩니다)")
@@ -3785,6 +3934,9 @@ def build_parser():
                          "표시만 하고 끝남. 메모가 최신이 아니면 실행기가 새 대화를 열기 전에 이전 대화에서 메모부터 정리함")
     sp.add_argument("--off", action="store_true", help="--fresh 와 함께: 새 대화 예약 취소")
     sp.add_argument("--once", action="store_true", help="들어온 입력을 한 번 처리하고 끝내기")
+    sp.add_argument("--no-limit-wait", action="store_true",
+                    help="--claude: 토큰 한도로 실행이 끝나도 리셋까지 기다려 같은 대화로 이어 가지 않고 실패로 남김 "
+                         "(기본은 한도 문구의 리셋 시각까지 기다렸다가 자동으로 이어 감)")
     sp.add_argument("--timeout", type=int, default=0, help="새 입력을 기다리는 최대 초 (0 = 무제한, 시간 초과 시 exit 3)")
     sp.add_argument("--interval", type=int, default=3, help="확인 간격 초")
     sp.add_argument("command", nargs=argparse.REMAINDER, metavar="-- 명령",

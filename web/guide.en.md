@@ -295,6 +295,15 @@ devtrack watch --codex       # Codex: runs codex exec -m … (step 11)
   The handoff note is brought up to date automatically, as above.
 - The runner's Claude has no chat window to ask for permissions, so it runs in the `auto` permission mode. To change it, put the option after `--`
   (`devtrack watch --claude -- --permission-mode <mode>`).
+- **If Claude hits a usage limit, the runner continues by itself.** When a run ends because of the 5-hour or weekly usage limit, the runner waits
+  until the reset time in the limit message (`resets 3am (America/New_York)`), then runs the same conversation again with an input that says to
+  continue the interrupted work. The task log shows `토큰 한도에 걸렸습니다 — 12-08 03:02 쯤 같은 대화로 자동으로 이어 갑니다` (the usage limit was hit; it continues around that time).
+  If it cannot read the reset time, it tries again every 30 minutes; if the limit has not cleared after 8 days, it leaves the input unprocessed as before.
+  While waiting it still checks the GitHub mailbox, and it stops at once if you cancel or complete the task. If you restart the runner while it waits,
+  it processes the remaining input in the same conversation. To not wait: `devtrack watch --claude --no-limit-wait`.
+- The runner's Claude waits at most 10 minutes after its last reply for background work (subagents, background commands) and then stops it
+  (how Claude Code's `claude -p` behaves). For tasks that give long work to subagents, start it as
+  `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 devtrack watch --claude` so it waits until they finish.
 - Keep this terminal window open (stop with Ctrl+C). If both the runner and a chat in waiting mode are on, both can receive the same instruction, so keep only one on.
 
 **Use a chat in waiting mode (Options B and C).** A running chat cannot change its own model, so it skips tasks set to a different model or effort.

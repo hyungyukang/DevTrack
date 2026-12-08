@@ -85,6 +85,12 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   `inbox` 는 다른 모델의 작업을 `[다른 모델 지정]` 으로 빼고 `start` 는 거절(`--any-model`), `watch --claude` · `--codex` 는 그 모델로 실행
   (`.agent/watch-sessions-<AI>.json` 으로 같은 작업을 같은 대화로 이어 감 — Claude `--resume`, Codex `exec resume` + `-c` 샌드박스 설정). 웹은 `util.js` 의 `specMatches` 로 기다리는 AI 를
   거른다 — 이름 · 맞는지 규칙은 두 쪽을 함께 고칠 것
+- 토큰 한도 자동 재개 (`watch --claude`, T-0074): `_watch_run` 이 claude -p 결과 글을 `_usage_limit` 로 보고(실패면 앞 3줄 · 2000자 이하,
+  성공이면 결과 글 자체가 짧은 한도 문구일 때만 — AI 요약 속 '한도' 는 아님) `_limit_until` 이 리셋 시각(`resets 3am (TZ)` · `Dec 8, 3am` ·
+  `resets in 2h` · 예전 `…|<epoch>`)을 읽어 `LIMIT_MARGIN` 뒤로, 모르면 `LIMIT_RECHECK` 마다. `_limit_wait` 는 우편함 · 사용자 중지를 보며 기다리고,
+  기다리기 전에 `set_runner_session` 을 먼저 적어 껐다 켜도 같은 대화로 이어 간다. 다시 실행은 `_limit_resume_prompt` 로 `--resume`
+  (대화 기록이 없으면 처음 입력 그대로). `LIMIT_GIVE_UP` 뒤에는 예전처럼 실패(입력 ack 안 함). 문구 형식은 Claude Code 2.1 의 바이너리에서
+  확인한 것 (`You've hit your <5-hour|weekly|…> limit · resets …`) — 형식이 바뀌면 `_LIMIT_HEAD_RE` · `_RESET_AT_RE` 를 고칠 것. `--no-limit-wait` 로 끔
 - AI 끼리 리뷰 반복: 개발 작업의 `review_loop`(리뷰어 · 횟수 · 차례별 `history` — diff 결과물 · 트리 · 판정), 리뷰 작업의 `review_of`.
   `Store.review_request` (첫 차례에 리뷰 작업 생성, 다음 차례는 `[AI 메시지]`) · `review_done` (판정 → 개발 AI 에게 `[AI 메시지]`) ·
   `_commit_review_check` (통과한 트리와 같을 때만 커밋 요청, `--skip-review`). AI 메시지는 로그 kind `agent` + `ack: False` → inbox `agent_message`.
@@ -220,6 +226,10 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
   `--session-id` → 다음 입력 `--resume` 을 본다. Codex 는 가짜 codex(`DEVTRACK_CODEX=…`, `CODEX_HOME=…` 에 rollout 파일,
   `--json` 출력에 `thread.started`)로 `exec --json` → 다음 입력 `exec resume <ID>` + `-c` 샌드박스 설정, 실패 시 새 대화를 본다
   (실제 claude · codex 호출은 필요할 때만).
+  토큰 한도 자동 재개는 가짜 claude 가 첫 호출에 `{"is_error": true, "result": "You've hit your 5-hour limit · resets <조금 전 시각>"}` · exit 1 을 내게 하고
+  `cli.LIMIT_MIN_WAIT` 등을 줄인 채 `watch --claude --once` → 기다림 · 같은 세션 `--resume` + 재개 프롬프트, 대화 기록 없는 한도(처음 입력 그대로),
+  연달아 두 번, 성공 종료지만 결과 글이 한도 문구, `--no-limit-wait`(예전 실패), `LIMIT_GIVE_UP` 초과, 기다리는 중 사용자 취소,
+  기다리는 중 Ctrl+C → 다시 켜면 같은 대화로 이어 가는지 본다.
 - 리뷰 반복 · diff 범위 변경 후: 임시 git 저장소에 CMake 빌드 폴더(`build/CMakeCache.txt` · `CMakeFiles/` · 실행 파일)와 소스 변경을 만들고
   `new --review-by Codex` → `--as Claude review-request` → `--as Codex review --findings` · `review-done --verdict changes` → `--as Claude inbox` 의 `[AI 메시지]` →
   수정 후 2차 → 통과 → `request --commit` (리뷰 전 · 통과 후 변경은 거절) → `apply` 의 커밋에 소스만 들어가는지 본다.
