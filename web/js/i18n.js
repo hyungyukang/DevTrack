@@ -243,6 +243,8 @@ const EN = {
   '최근 완료': 'Recently completed',
   '전체 보기': 'View all',
   '최근 활동': 'Recent activity',
+  '{n}개 더 보기': 'Show {n} more',
+  '접기': 'Show less',
   'AI 에이전트의 작업 진행 현황': 'Progress of the AI agents\' work',
   '아직 기록된 작업이 없습니다': 'No tasks recorded yet',
   'Claude · Codex 같은 AI 에게 일을 맡기면, 무엇을 하고 있는지 · 문제 · 결과물 · 승인 요청이 이 화면에 실시간으로 표시됩니다.': 'When you give work to an AI such as Claude or Codex, what it is doing, its issues, artifacts and approval requests appear here in real time.',

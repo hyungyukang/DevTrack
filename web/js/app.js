@@ -47,6 +47,7 @@ const state = {
   noteText: new Map(), // 인계 메모 본문 ('작업 ID@판' → 글)
   noteEdit: null, // 고치는 중인 인계 메모 { tid, text } — 다시 그려도 쓰던 글이 남게
   freshPick: new Set(), // 메시지 칸에서 '새 대화로' 를 고른 작업 (실시간 — 다시 그려도 남게)
+  dashMore: new Set(), // 대시보드에서 펼친 목록 ('attn' 확인이 필요한 항목 · 'work' 진행 중인 작업 · 'feed' 최근 활동)
 };
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -729,6 +730,23 @@ function taskCard(t, { thumbs = false, links = false, repo = false, fresh = fals
   return html`<a class="task-card" href="#/task/${t.id}">${inner}</a>`;
 }
 
+/** 작업 한 줄 — 대시보드 '진행 중인 작업' 의 목록 보기. 카드와 같은 내용을 두 줄로 (제목 · 배지 / 지금 하는 일 · 진행률 · 담당 AI) */
+function taskRow(t) {
+  const now = taskNow(t);
+  const ded = dedicatedInfo(t);
+  return html`<a class="tl-row" href="#/task/${t.id}">
+    <div class="tl-title" title="${t.title}"><span class="tl-id">${t.id}</span>${t.title}</div>
+    <div class="tl-badges">${typeBadge(t.type)}${statusBadge(t.status)}
+      ${t.pending_approvals ? html`<span class="flag amber">${icon('bell')}${L('승인§개수')} ${t.pending_approvals}</span>` : ''}
+      ${t.open_issues ? html`<span class="flag ${t.max_severity >= 2 ? 'red' : 'orange'}">${icon('alert')}${L('문제')} ${t.open_issues}</span>` : ''}</div>
+    <div class="tl-step">${now.text ? html`<span class="lbl">${now.label}</span>${now.text}` : html`<span class="muted">${L('기록 없음')}</span>`}</div>
+    <div class="tl-side">
+      <div class="tl-prog">${progressBar(t)}<span class="pct">${t.progress || 0}%</span></div>
+      <span>${agentLabel(t)}${ded ? html` <span class="tc-ded" title="${ded.title}">${icon('lock')}${L('전용')}</span>` : ''}</span><span>${ago(t.updated_at)}</span>
+    </div>
+  </a>`;
+}
+
 function feedItem(e) {
   const k = pick(LOG_KIND, e.kind, 'info');
   return html`<li>
@@ -845,12 +863,13 @@ function artCard(a) {
 // 결과물 보기 방식: 카드 격자(grid) 또는 세로 목록(list). 보는 사람의 브라우저에 기억한다
 const artView = () => (LS.get('artView', 'grid') === 'list' ? 'list' : 'grid');
 
-function artViewToggle() {
-  const v = artView();
-  const b = (key, ic, label) => html`<button type="button" class="${v === key ? 'on' : ''}" data-action="art-view" data-view="${key}"
+/** 카드 · 목록 보기 단추 — action 은 고른 값을 기억하는 동작 (결과물 art-view · 대시보드 dash-view) */
+function viewToggle(v, action) {
+  const b = (key, ic, label) => html`<button type="button" class="${v === key ? 'on' : ''}" data-action="${action}" data-view="${key}"
     aria-pressed="${v === key ? 'true' : 'false'}" title="${label}" aria-label="${label}">${icon(ic)}</button>`;
   return html`<div class="seg view-toggle" role="group" aria-label="${L('보기 방식')}">${b('grid', 'grid', L('카드로 보기'))}${b('list', 'list', L('목록으로 보기'))}</div>`;
 }
+const artViewToggle = () => viewToggle(artView(), 'art-view');
 
 // 결과물 순서: 최신순(마지막으로 올리거나 새 버전이 된 것이 위 — 기본) 또는 작업별(작업 번호가 큰 작업부터 묶고,
 // 작업 안에서는 만든 순서 F-1, F-2 …). 한 작업의 결과물 탭에서는 작업별 = 만든 순서. 보는 사람의 브라우저에 기억한다
@@ -1223,6 +1242,25 @@ function kpi(label, value, ic, tone, href, sub, attention = false) {
 }
 
 // ====================================================================== 화면: 대시보드
+// '확인이 필요한 항목' · '진행 중인 작업' · '최근 활동' 은 처음 DASH_SHOW 개(진행 중인 작업의 카드 보기는 DASH_CARDS 개 —
+// 카드가 커서 2 · 3열에 맞게)만 보이고 나머지는 펼쳐서 본다. 펼친 상태는 다시 그려도 남고(state.dashMore) 페이지를 새로 열면 접힌다.
+// 최근 활동은 펼쳐도 DASH_FEED_MAX 개까지 — 나머지는 '전체 보기'(#/activity)
+const DASH_SHOW = 10;
+const DASH_CARDS = 6;
+const DASH_FEED_MAX = 40;
+// 진행 중인 작업 보기 방식: 카드(grid) 또는 목록(list). 보는 사람의 브라우저에 기억한다
+const dashView = () => (LS.get('dashView', 'grid') === 'list' ? 'list' : 'grid');
+
+/** 앞의 show 개 + 펼치기 단추. max 를 주면 펼쳐도 그만큼까지. solo: 카드 밖에 따로 놓는 단추 (카드 격자 아래) */
+function foldList(key, items, { max = items.length, show = DASH_SHOW, solo = false } = {}) {
+  const all = Math.min(items.length, max);
+  if (all <= show) return { shown: items.slice(0, all), toggle: '' };
+  const open = state.dashMore.has(key);
+  const toggle = html`<button type="button" class="more-toggle ${solo ? 'solo' : ''}" data-action="dash-more" data-key="${key}" aria-expanded="${open ? 'true' : 'false'}">
+    ${open ? L('접기') : L('{n}개 더 보기', { n: all - show })}${icon('chev')}</button>`;
+  return { shown: items.slice(0, open ? all : show), toggle };
+}
+
 function viewDashboard() {
   const idx = state.index;
   if (!idx.tasks.length) return viewWelcome();
@@ -1256,6 +1294,10 @@ function viewDashboard() {
   ];
   const working = active.filter((t) => t.status !== 'queued');
   const recentDone = tasks.filter((t) => t.status === 'done').slice(0, 3);
+  const attn = foldList('attn', attention);
+  const feed = foldList('feed', idx.activity, { max: DASH_FEED_MAX });
+  const asList = dashView() === 'list';
+  const work = foldList('work', working, asList ? {} : { show: DASH_CARDS, solo: true });
 
   return html`
     <div class="page-head">
@@ -1272,11 +1314,16 @@ function viewDashboard() {
       <div>
         <section class="card">
           <div class="card-head"><h2>${icon('bell')} ${L('확인이 필요한 항목')}</h2>${pend.length ? html`<a href="#/approvals">${L('승인 요청 전체')}</a>` : ''}</div>
-          ${attention.length ? html`<div class="attn-list">${attention}</div>` : html`<div class="empty">${icon('check-circle')}<p>${L('지금 확인할 항목이 없습니다')}</p></div>`}
+          ${attention.length ? html`<div class="attn-list">${attn.shown}</div>${attn.toggle}` : html`<div class="empty">${icon('check-circle')}<p>${L('지금 확인할 항목이 없습니다')}</p></div>`}
         </section>
         <section class="section">
-          <h2 class="section-title">${L('진행 중인 작업')} <span class="muted">${working.length}</span></h2>
-          ${working.length ? html`<div class="task-grid">${working.map(taskCard)}</div>` : html`<div class="card empty">${L('진행 중인 작업이 없습니다')}</div>`}
+          <div class="section-head">
+            <h2 class="section-title">${L('진행 중인 작업')} <span class="muted">${working.length}</span></h2>
+            ${working.length ? viewToggle(dashView(), 'dash-view') : ''}
+          </div>
+          ${!working.length ? html`<div class="card empty">${L('진행 중인 작업이 없습니다')}</div>`
+            : asList ? html`<div class="card task-list">${work.shown.map(taskRow)}${work.toggle}</div>`
+              : html`<div class="task-grid">${work.shown.map(taskCard)}</div>${work.toggle}`}
         </section>
         ${recentDone.length ? html`<section class="section">
           <h2 class="section-title">${L('최근 완료')} <span class="muted"><a href="#/tasks?status=done">${L('전체 보기')}</a></span></h2>
@@ -1285,7 +1332,7 @@ function viewDashboard() {
       </div>
       <section class="card">
         <div class="card-head"><h2>${icon('activity')} ${L('최근 활동')}</h2><a href="#/activity">${L('전체 보기')}</a></div>
-        <ul class="feed">${idx.activity.slice(0, 16).map(feedItem)}</ul>
+        <ul class="feed">${feed.shown.map(feedItem)}</ul>${feed.toggle}
       </section>
     </div>`;
 }
@@ -3945,6 +3992,19 @@ async function onAction(el, ev) {
     case 'art-view': {
       LS.set('artView', el.dataset.view === 'list' ? 'list' : 'grid');
       return render({ keepScroll: true });
+    }
+    case 'dash-view': {
+      LS.set('dashView', el.dataset.view === 'list' ? 'list' : 'grid');
+      return render({ keepScroll: true });
+    }
+    case 'dash-more': {
+      const k = el.dataset.key;
+      const open = !state.dashMore.has(k);
+      if (open) state.dashMore.add(k); else state.dashMore.delete(k);
+      await render({ keepScroll: true });
+      // 접으면 목록이 짧아져 단추가 화면 위로 사라질 수 있다 — 단추가 보이게
+      if (!open) $$('[data-action="dash-more"]').find((b) => b.dataset.key === k)?.scrollIntoView({ block: 'nearest' });
+      return;
     }
     case 'art-sort': {
       LS.set('artSort', el.dataset.sort === 'task' ? 'task' : 'time');
