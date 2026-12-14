@@ -261,10 +261,15 @@ VS Code 를 열지 않고, 터미널에서 `claude` 를 실행해 둔 채 웹으
 
 - **정하는 곳:** **새 작업 지시** 의 **모델 (선택)** · **추론 강도** 칸입니다. 이미 만든 작업은 작업 화면 위쪽의 모델 표시
   (예: `Opus 5.5 · Extra high 변경`)를 눌러 바꿉니다. 터미널에서는 `devtrack model T-0001 opus-5.5 --effort xhigh` 로 정하고, `--clear` 로 해제합니다.
-- **모델 목록**은 담당 AI 에 맞게 나옵니다. Claude 는 Claude 모델, Codex 는 이 컴퓨터의 Codex 가 받아 둔 모델 목록
-  (`~/.codex/models_cache.json` — Codex 를 한 번 실행하면 생기고, 없으면 기본 목록), **누구나** 는 둘 다입니다.
+- **모델 목록**은 담당 AI 에 맞게 나옵니다. Claude 는 이 컴퓨터의 Claude Code 가 받아 둔 모델 목록
+  (`~/.claude/cache/model-catalog/` 의 주 목록 — 예전 모델은 빼고, 설치한 Claude Code 보다 새 버전이 필요한 모델도 뺍니다),
+  Codex 는 이 컴퓨터의 Codex 가 받아 둔 모델 목록 (`~/.codex/models_cache.json`), **누구나** 는 둘 다입니다.
+  두 파일은 Claude Code · Codex 를 한 번 실행하면 생기고, 없거나 형식이 바뀌어 읽지 못하면 DevTrack 의 기본 목록을 씁니다.
+  여러 버전의 Codex 가 그 파일을 번갈아 쓰면(로그인 노드 여럿 · 업데이트 전에 켜 둔 VS Code 등) 가장 새 버전이 받은 목록을 씁니다.
+  새 모델이 나와 Claude Code · Codex 가 새 목록을 받으면 켜 둔 `watch` · 대기 모드가 1분 안에 웹 목록에도 넣고,
+  `devtrack model --list` 를 실행해도 바로 들어갑니다.
   목록에 없는 모델은 **직접 입력…** 을 고르고 이름을 적습니다.
-- **추론 강도**는 고른 모델이 받는 값만 나옵니다. Claude 는 Low – Max, Codex 는 모델마다 다르며 지금 모델은 Low – Ultra 입니다.
+- **추론 강도**는 고른 모델이 받는 값만 나옵니다. Claude 는 Claude Code 의 목록에 적힌 대로 모델마다 (지금 모델은 Low – Max), Codex 도 모델마다 다르며 지금 모델은 Low – Ultra (GPT-6.3-Astra 는 Persistent 까지) 입니다.
   모델이 받지 않는 강도는 저장할 때 막습니다. 터미널에서는 `devtrack model --list` 로 고를 수 있는 모델과 강도를 봅니다.
 - 비워 두면 지금처럼 어떤 모델이든 처리합니다.
 

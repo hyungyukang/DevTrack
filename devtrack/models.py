@@ -13,10 +13,14 @@ import glob
 import json
 import os
 import re
+import shutil
+import tempfile
+import time
 
 from . import DevTrackError
 
-# 웹 화면의 선택 목록 (목록에 없는 모델은 이름을 직접 적는다)
+# 웹 화면의 선택 목록 (목록에 없는 모델은 이름을 직접 적는다). Claude 는 평소에는 Claude Code 가 받아 두는
+# ~/.claude/cache/model-catalog/*-cc.json 에서 읽고 (claude_models), 읽지 못할 때만 이 목록을 쓴다
 CLAUDE_MODELS = (
     ("claude-fable-5-2", "Fable 5.2"),
     ("claude-opus-5-5", "Opus 5.5"),
@@ -28,20 +32,21 @@ CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --effort
 # Codex 모델 — 평소에는 Codex 가 받아 두는 ~/.codex/models_cache.json 에서 읽고 (codex_models), 읽지 못할 때만 이 목록을 쓴다
 _CODEX_ALL = ("low", "medium", "high", "xhigh", "max", "ultra")
 _CODEX_NO_ULTRA = ("low", "medium", "high", "xhigh", "max")
-CODEX_MODELS = (
+CODEX_MODELS = (  # Codex 0.177.4 의 목록 (2026-12-14)
+    ("gpt-6.3-astra", "GPT-6.3-Astra", _CODEX_ALL + ("persistent",)),
+    ("gpt-6.2-sol", "GPT-6.2-Sol", _CODEX_ALL),
+    ("gpt-6.2-astra", "GPT-6.2-Astra", _CODEX_ALL),
+    ("gpt-6.1-terra", "GPT-6.1 Terra", _CODEX_ALL),
     ("gpt-6.1-sol", "GPT-6.1-Sol", _CODEX_ALL),
     ("gpt-6-astra", "GPT-6-Astra", _CODEX_ALL),
-    ("gpt-6.1-terra", "GPT-6.1 Terra", _CODEX_ALL),
     ("gpt-6-sol", "GPT-6-Sol", _CODEX_ALL),
     ("gpt-6-luna", "GPT-6-Luna", _CODEX_NO_ULTRA),
-    ("gpt-5.6-sol", "GPT-5.6-Sol", _CODEX_ALL),
-    ("gpt-5.6-terra", "GPT-5.6-Terra", _CODEX_ALL),
     ("gpt-5.6-luna", "GPT-5.6-Luna", _CODEX_NO_ULTRA),
 )
 # Claude Code: low – max,  Codex: low – ultra (예전 Codex 모델은 minimal 도 받는다)
-EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 EFFORT_LABEL = {"minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high",
-                "max": "Max", "ultra": "Ultra"}
+                "max": "Max", "ultra": "Ultra", "persistent": "Persistent"}
 _EFFORT_ALIASES = {"extrahigh": "xhigh", "veryhigh": "xhigh", "maximum": "max", "med": "medium", "min": "minimal"}
 _NONE = ("", "-", "none", "default", "any", "*")
 
@@ -54,7 +59,8 @@ def normalize_model(name):
     if s.lower() in _NONE:
         return None
     low = s.lower()
-    m = re.match(r"^(?:claude[\s_-]*)?(fable|opus|sonnet|haiku)(?:[\s_-]*(\d+)(?:[\s._-]+(\d+))?)?(.*)$", low)
+    m = re.match(r"^(?:claude[\s_-]*)?(" + "|".join(re.escape(f) for f in claude_families())
+                 + r")(?:[\s_-]*(\d+)(?:[\s._-]+(\d+))?)?(.*)$", low)
     if m and (m.group(2) or not m.group(4)):
         fam, major, minor, rest = m.groups()
         if not major:
@@ -85,36 +91,56 @@ def _squash(value):
 
 
 def known_efforts():
-    """받을 수 있는 강도 이름: EFFORTS + Codex 목록에만 있는 새 이름."""
+    """받을 수 있는 강도 이름: EFFORTS + Claude · Codex 목록에만 있는 새 이름."""
     extra = []
-    for _, _, levels in codex_models()[0]:
+    for levels in [m[2] for m in claude_models()[0]] + [m[2] for m in codex_models()[0]]:
         extra.extend(e for e in levels if e not in EFFORTS and e not in extra)
     return EFFORTS + tuple(extra)
+
+
+def _claude_union():
+    """목록에 없는 Claude 모델 · 모델을 정하지 않은 Claude 담당이 받는 강도: claude --effort 의 값 + Claude 목록의 값."""
+    have = set(CLAUDE_EFFORTS)
+    for m in claude_models()[0]:
+        have.update(m[2])
+    return tuple(e for e in known_efforts() if e in have)
 
 
 def effort_label(effort):
     return EFFORT_LABEL.get(effort) or (effort or "").capitalize()
 
 
+def claude_families():
+    """Claude 모델 계열 (별칭으로 쓰는 이름): CLAUDE_FAMILIES + Claude Code 목록의 새 계열."""
+    fams = list(CLAUDE_FAMILIES)
+    for m in claude_models()[0]:
+        if m[3] and m[3] not in fams:
+            fams.append(m[3])
+    return tuple(fams)
+
+
 def _is_claude_model(model):
     m = (model or "").lower()
-    return m in CLAUDE_FAMILIES or m.startswith("claude-")
+    return m in claude_families() or m.startswith("claude-")
 
 
 def allowed_efforts(agent=None, model=None):
     """이 모델 · 담당 AI 가 받는 추론 강도 (web/js/util.js 의 effortsFor 와 같은 규칙).
-    Claude 모델 · Claude 담당은 claude --effort 의 값, 목록에 있는 Codex 모델은 그 모델이 받는 값,
+    목록에 있는 모델은 그 모델이 받는 값, 목록에 없는 Claude 모델 · Claude 담당은 claude --effort 의 값 + Claude 목록의 값,
     모델을 모르는 Codex 담당은 Codex 목록의 값 + minimal, 그 밖에는 모든 값."""
     m = (model or "").lower()
     if m:
         if _is_claude_model(m):
-            return CLAUDE_EFFORTS
+            for mid, _, levels, _ in claude_models()[0]:
+                if m == mid.lower() and levels:
+                    return levels
+            return _claude_union()
         for mid, _, levels in codex_models()[0]:
             if m == mid.lower() and levels:
                 return levels
     a = (agent or "").strip().lower()
     if a == "claude":
-        return CLAUDE_EFFORTS
+        return _claude_union()
     if a == "codex":
         union = ["minimal"]
         for _, _, levels in codex_models()[0]:
@@ -136,7 +162,7 @@ def check_effort(agent, model, effort):
 
 
 def model_label(model):
-    for mid, label in CLAUDE_MODELS:
+    for mid, label in [m[:2] for m in claude_models()[0]] + list(CLAUDE_MODELS):
         if model == mid:
             return label
     low = (model or "").lower()
@@ -177,7 +203,7 @@ def model_matches(want, have):
         return True
     if have.startswith(want) and have[len(want):len(want) + 1] in ("-", "["):
         return True
-    if want in CLAUDE_FAMILIES:
+    if want in claude_families():
         return re.match(r"^claude-{}(-|\[|$)".format(want), have) is not None
     return False
 
@@ -205,14 +231,192 @@ def spec_matches(task, have_model, have_effort):
 _codex_memo = {}
 
 
+_claude_memo = {}
+_CLAUDE_BUILTIN = tuple((mid, label, CLAUDE_EFFORTS, mid.split("-")[1]) for mid, label in CLAUDE_MODELS)
+
+
+def claude_catalog_path():
+    """Claude Code 가 받아 두는 모델 목록 파일 (~/.claude/cache/model-catalog/<계정>-cc.json) 중 가장 최근 것. 없으면 None."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    hits = glob.glob(os.path.join(base, "cache", "model-catalog", "*-cc.json"))
+    try:
+        return max(hits, key=os.path.getmtime) if hits else None
+    except OSError:
+        return None
+
+
+def claude_cli_version():
+    """설치된 Claude Code 의 버전 — claude 명령이 가리키는 파일 이름(…/versions/2.1.322)에서 (1분 동안 기억). 모르면 None."""
+    if time.time() < _claude_memo.get("ver_until", 0):
+        return _claude_memo.get("ver")
+    ver = None
+    for c in (os.environ.get("DEVTRACK_CLAUDE"), shutil.which("claude"), os.path.expanduser("~/.local/bin/claude")):
+        if c and os.path.exists(c):
+            name = os.path.basename(os.path.realpath(c))
+            ver = name if re.match(r"^\d+(\.\d+)+$", name) else None
+            break
+    _claude_memo.update(ver=ver, ver_until=time.time() + 60)
+    return ver
+
+
+def _parse_claude_catalog(data, cli_version=None):
+    """Claude Code 의 모델 목록 → 주 목록(section main)의 ((ID, 표시 이름, (강도, …), 계열), …), Claude Code 의 순서대로.
+    설치된 Claude Code 보다 새 버전이 필요한 모델(min_claude_code_version)은 뺀다 (버전을 모르면 빼지 않음)."""
+    cat = data.get("catalog") if isinstance(data.get("catalog"), dict) else {}
+    if cat.get("surface") not in (None, "cc"):
+        return ()
+    config = cat.get("config") if isinstance(cat.get("config"), dict) else {}
+    have = _version_key(cli_version) if cli_version else None
+    found = []
+    for m in config.get("models") or []:
+        if not isinstance(m, dict):
+            continue
+        mid = m.get("id")
+        if not isinstance(mid, str) or not _safe_id(mid) or not mid.lower().startswith("claude-"):
+            continue
+        if m.get("section", "main") != "main" or m.get("hidden"):
+            continue
+        need = m.get("min_claude_code_version")
+        if have and isinstance(need, str) and _version_key(need) > have:
+            continue
+        rt = m.get("runtime") if isinstance(m.get("runtime"), dict) else {}
+        raw = rt.get("effort_levels")
+        if not isinstance(raw, list):
+            th = m.get("thinking") if isinstance(m.get("thinking"), dict) else {}
+            raw = [o.get("id") for o in th.get("effort_options") or [] if isinstance(o, dict)]
+        levels = []
+        for e in raw:
+            if isinstance(e, str) and re.match(r"^[a-z]{1,16}$", e) and e not in levels:
+                levels.append(e)
+        label = m.get("name")
+        fam = rt.get("family")
+        fam = fam.lower() if isinstance(fam, str) and re.match(r"^[A-Za-z]{2,20}$", fam) else None
+        found.append((mid, label.strip() if isinstance(label, str) and label.strip() else mid, tuple(levels), fam))
+    return tuple(found)
+
+
+def claude_models():
+    """Claude 로 고를 수 있는 모델 ((ID, 표시 이름, (강도, …), 계열), …) 과 출처 'cache' · 'builtin'.
+    Claude Code 가 받아 두는 모델 목록 파일의 주 목록을 읽는다 (파일이 바뀔 때만 다시 읽음). 그 파일은 Claude Code 의
+    내부 형식이라 바뀔 수 있다 — 없거나 읽지 못하면 CLAUDE_MODELS."""
+    path = claude_catalog_path()
+    try:
+        st = os.stat(path) if path else None
+    except OSError:
+        st = None
+    if not st:
+        return _CLAUDE_BUILTIN, "builtin"
+    ver = claude_cli_version()
+    key = (path, st.st_mtime, st.st_size, ver)
+    if _claude_memo.get("key") != key:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            found = _parse_claude_catalog(data, ver) if isinstance(data, dict) else ()
+        except (OSError, ValueError, AttributeError, TypeError):
+            found = ()
+        _claude_memo.update(key=key, models=found)
+    models = _claude_memo["models"]
+    return (models, "cache") if models else (_CLAUDE_BUILTIN, "builtin")
+
+
+def catalog_sources():
+    """웹의 모델 목록이 기대는 파일들의 (경로, 시각, 크기) — 바뀌면 index.json 을 맞춘다 (cli._ModelsWatch)."""
+    out = []
+    for path in (claude_catalog_path(), codex_cache_path()):
+        try:
+            st = os.stat(path) if path else None
+        except OSError:
+            st = None
+        out.append((path, st.st_mtime, st.st_size) if st else (path, None, None))
+    return tuple(out)
+
+
 def codex_cache_path():
     base = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
     return os.path.join(base, "models_cache.json")
 
 
+# 받아 둔 버전별 목록을 이만큼 지나면 버린다 (그 버전의 Codex 를 더는 쓰지 않는 것으로 본다)
+CODEX_SNAPSHOT_DAYS = 30
+CODEX_SNAPSHOT_MAX = 5
+
+
+def codex_snapshot_path():
+    """Codex 버전별로 마지막에 받은 모델 목록 (DevTrack 이 적어 둠 — 설정 파일과 같은 폴더)."""
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "devtrack", "codex-models.json")
+
+
+def _version_key(v):
+    return tuple(int(x) if x.isdigit() else 0 for x in re.findall(r"[0-9]+|[A-Za-z]+", v or ""))
+
+
+def _parse_codex_cache(data):
+    """models_cache.json 의 내용 → 목록에 보이는 모델 ((ID, 표시 이름, (강도, …)), …), Codex 의 순서대로."""
+    found = []
+    items = [m for m in (data.get("models") or []) if isinstance(m, dict)]
+    items.sort(key=lambda m: m.get("priority") if isinstance(m.get("priority"), int) else 9999)
+    for m in items:
+        slug = m.get("slug")
+        if not isinstance(slug, str) or not _safe_id(slug) or m.get("visibility", "list") != "list":
+            continue
+        levels = []
+        for lv in m.get("supported_reasoning_levels") or []:
+            e = lv.get("effort") if isinstance(lv, dict) else None
+            if isinstance(e, str) and re.match(r"^[a-z]{1,16}$", e) and e not in levels:
+                levels.append(e)
+        label = m.get("display_name")
+        found.append((slug, label.strip() if isinstance(label, str) and label.strip() else slug, tuple(levels)))
+    return tuple(found)
+
+
+def _newest_codex_list(version, fetched, found):
+    """이번에 읽은 목록을 버전별 기록에 더하고, 가장 새 버전의 목록을 돌려준다.
+    ~/.codex 를 여러 버전의 Codex 가 함께 쓰면(로그인 노드 여럿 · 업데이트 전에 켜 둔 VS Code 등) 모델 목록 파일을 마지막에 쓴
+    쪽의 목록만 남는데, 서버는 버전마다 그 버전이 쓸 수 있는 모델만 준다 — 예전 버전이 덮어쓰면 새 모델(예: GPT-6.3)이 사라졌다.
+    기록을 읽거나 쓰지 못하면 이번 목록을 그대로 쓴다."""
+    path = codex_snapshot_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            snaps = json.load(fh)
+        if not isinstance(snaps, dict):
+            snaps = {}
+    except (OSError, ValueError):
+        snaps = {}
+    old = json.dumps(snaps, sort_keys=True)
+    if version and found:
+        snaps[version] = {"fetched_at": fetched or "", "models": [[mid, label, list(levels)] for mid, label, levels in found]}
+    limit = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - CODEX_SNAPSHOT_DAYS * 86400))
+    keep = sorted((v for v, e in snaps.items()
+                   if isinstance(e, dict) and isinstance(e.get("models"), list) and str(e.get("fetched_at") or "") >= limit),
+                  key=_version_key, reverse=True)[:CODEX_SNAPSHOT_MAX]
+    snaps = {v: snaps[v] for v in keep}
+    if json.dumps(snaps, sort_keys=True) != old:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(path))
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(snaps, fh, ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+    if not keep:
+        return found
+    try:
+        best = []
+        for mid, label, levels in snaps[keep[0]]["models"]:
+            if isinstance(mid, str) and _safe_id(mid) and isinstance(label, str) and isinstance(levels, list):
+                best.append((mid, label, tuple(e for e in levels if isinstance(e, str) and re.match(r"^[a-z]{1,16}$", e))))
+        return tuple(best) or found
+    except (TypeError, ValueError, KeyError):
+        return found
+
+
 def codex_models():
     """Codex 로 고를 수 있는 모델 ((ID, 표시 이름, (강도, …)), …) 과 출처 'cache' · 'builtin'.
     Codex 가 받아 두는 models_cache.json 에서 목록에 보이는 모델만 Codex 의 순서대로 읽는다 (파일이 바뀔 때만 다시 읽음).
+    여러 버전의 Codex 가 그 파일을 번갈아 쓰면 가장 새 버전이 받은 목록을 쓴다 (_newest_codex_list).
     파일이 없거나 형식이 바뀌어 읽지 못하면 CODEX_MODELS."""
     path = codex_cache_path()
     try:
@@ -221,35 +425,27 @@ def codex_models():
         return CODEX_MODELS, "builtin"
     key = (path, st.st_mtime, st.st_size)
     if _codex_memo.get("key") != key:
-        found = []
         try:
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
-            items = [m for m in (data.get("models") or []) if isinstance(m, dict)]
-            items.sort(key=lambda m: m.get("priority") if isinstance(m.get("priority"), int) else 9999)
-            for m in items:
-                slug = m.get("slug")
-                if not isinstance(slug, str) or not _safe_id(slug) or m.get("visibility", "list") != "list":
-                    continue
-                levels = []
-                for lv in m.get("supported_reasoning_levels") or []:
-                    e = lv.get("effort") if isinstance(lv, dict) else None
-                    if isinstance(e, str) and re.match(r"^[a-z]{1,16}$", e) and e not in levels:
-                        levels.append(e)
-                label = m.get("display_name")
-                found.append((slug, label.strip() if isinstance(label, str) and label.strip() else slug, tuple(levels)))
+            found = _parse_codex_cache(data)
+            version = data.get("client_version") if isinstance(data.get("client_version"), str) else None
+            fetched = data.get("fetched_at") if isinstance(data.get("fetched_at"), str) else None
         except (OSError, ValueError, AttributeError, TypeError):
-            found = []
-        _codex_memo.update(key=key, models=tuple(found))
+            found, version, fetched = (), None, None
+        _codex_memo.update(key=key, models=_newest_codex_list(version, fetched, found) if version else found)
     models = _codex_memo["models"]
     return (models, "cache") if models else (CODEX_MODELS, "builtin")
 
 
 def catalog():
     """웹의 모델 선택 목록 (index.json 의 models)."""
+    claude, claude_source = claude_models()
     codex, source = codex_models()
     return {
-        "claude": [{"id": mid, "label": label, "efforts": list(CLAUDE_EFFORTS)} for mid, label in CLAUDE_MODELS],
+        "claude": [{"id": mid, "label": label, "efforts": list(levels or CLAUDE_EFFORTS), "family": fam}
+                   for mid, label, levels, fam in claude],
+        "claude_source": claude_source,
         "codex": [{"id": mid, "label": label, "efforts": list(levels)} for mid, label, levels in codex],
         "codex_source": source,
     }

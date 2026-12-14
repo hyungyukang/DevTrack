@@ -3546,6 +3546,22 @@ class Store:
         self._write_json(self.index_path, index)
         return index
 
+    def refresh_models(self):
+        """index.json 의 모델 목록(웹의 모델 선택)이 지금 목록과 다르면 index.json 을 다시 만든다 → 바꿨으면 True.
+        목록은 index.json 을 만들 때(기록을 저장할 때)만 읽으므로, Codex 가 모델 목록을 새로 받아도 다음 저장까지 웹에 나오지 않았다.
+        기다리는 프로세스(watch · inbox --wait)가 Codex 의 목록 파일이 바뀌면 부르고, devtrack model --list 도 부른다."""
+        cat = models.catalog()
+        try:
+            with open(self.index_path, encoding="utf-8") as fh:
+                if json.load(fh).get("models") == cat:
+                    return False
+        except (OSError, ValueError, AttributeError):
+            pass
+        with self.locked():
+            self.rebuild_index()
+            self._sync_publish()
+        return True
+
     def publish_is_root(self, dest=None):
         """공개 폴더의 data/ 가 기록 폴더 자체인지 — 그러면 웹이 기록을 바로 읽으므로 복사하지 않는다."""
         dest = dest or self.publish_dir

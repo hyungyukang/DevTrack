@@ -262,11 +262,16 @@ and a quick cleanup **Sonnet 5.5**. A task with a model set is handled only by t
 
 - **Where to set it:** the **Model (optional)** and **Effort** fields on **New task**. For an existing task, click the model shown
   near the top of the task page (e.g. `Opus 5.5 · Extra high Change`). In a terminal, use `devtrack model T-0001 opus-5.5 --effort xhigh`, and `--clear` to remove it.
-- **The model list** follows the assigned AI. Claude shows the Claude models, Codex shows the models this computer's Codex has fetched
-  (`~/.codex/models_cache.json`, created the first time Codex runs; a built-in list is used without it), and **Anyone** shows both.
+- **The model list** follows the assigned AI. Claude shows the models this computer's Claude Code has fetched
+  (the main list in `~/.claude/cache/model-catalog/`, without older models and without models that need a newer Claude Code than the one installed),
+  Codex shows the models this computer's Codex has fetched (`~/.codex/models_cache.json`), and **Anyone** shows both.
+  Both files are created the first time Claude Code or Codex runs; without them, or when their format has changed, DevTrack's built-in list is used.
+  When several Codex versions write that file in turn (several login nodes, a VS Code window opened before an update), the list the newest version fetched is used.
+  When a new model comes out and Claude Code or Codex fetches a new list, a running `watch` or wait mode puts it in the web list within a minute,
+  and `devtrack model --list` does it at once.
   For a model that is not in the list, choose **Type a name…** and enter its name.
-- **Effort** lists only the levels the chosen model takes. Claude takes Low – Max. For Codex it depends on the model, and the current
-  models take Low – Ultra. A level the model does not take is refused on save. In a terminal, `devtrack model --list` shows the models and their levels.
+- **Effort** lists only the levels the chosen model takes. For Claude it is what Claude Code's list gives for each model (Low – Max for the current models).
+  For Codex it also depends on the model, and the current models take Low – Ultra (GPT-6.3-Astra up to Persistent). A level the model does not take is refused on save. In a terminal, `devtrack model --list` shows the models and their levels.
 - Leave it empty, and any model handles the task, as before.
 
 **Use the runner (the surest way).** Each time the runner runs a task, it starts the AI with that task's model and effort.

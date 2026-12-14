@@ -79,7 +79,14 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   `Store.listeners()` 가 살아 있는 것만(같은 컴퓨터는 PID, 다른 컴퓨터는 120초) 돌려준다. 서버 `api/agents` → 웹 `waitingBox`.
   `seen_tasks` 는 그 프로세스가 이미 본 새 작업 — 다시 깨어나지 않으므로 '이미 확인함'으로 표시
 - 작업별 AI 모델: `devtrack/models.py` — 작업의 `model` · `effort`, 이름 정리(`normalize_model`), 맞는지(`spec_matches`),
-  고를 수 있는 목록(`catalog()` → `index.json` 의 `models`: Claude 목록 + Codex 의 `~/.codex/models_cache.json`, 웹은 `setModelCatalog`)과
+  고를 수 있는 목록(`catalog()` → `index.json` 의 `models`: Claude Code 의 `~/.claude/cache/model-catalog/*-cc.json` + Codex 의 `~/.codex/models_cache.json`, 웹은 `setModelCatalog`)과
+  (Claude: `claude_models` 가 `_parse_claude_catalog` 로 `section: main` 만, `min_claude_code_version` 이 설치한 판(`claude_cli_version` — claude 링크의
+  `versions/<판>`)보다 새면 뺌, 강도는 `runtime.effort_levels`, 가족 이름 `runtime.family`. 못 읽으면 기본 `CLAUDE_MODELS`. 이름 규칙 · 담당만 정한
+  강도는 그 가족들(`claude_families` · `_claude_union`) ↔ util.js `claudeFamilies` · `claudeUnion` — 두 쪽을 함께 고칠 것)
+  (그 파일은 여러 버전의 Codex 가 번갈아 덮어쓰고 서버는 버전마다 쓸 수 있는 모델만 준다 — 예전 버전이 덮으면 새 모델이 사라졌다.
+  `_newest_codex_list` 가 버전별 목록을 `~/.config/devtrack/codex-models.json` 에 적어 두고 가장 새 버전 것을 씀, `CODEX_SNAPSHOT_DAYS` 지나면 버림.
+  index.json 은 저장할 때만 다시 만들어지므로 `Store.refresh_models` 를 기다리는 프로세스(`_ModelsWatch`, 1분, 두 파일의 `catalog_sources`) · `model --list` 가 부름.
+  기본 목록 `CODEX_MODELS` ↔ util.js `MODELS.codex` 는 함께 고칠 것)
   모델별 강도(`allowed_efforts` · 웹 `effortsFor`, 저장할 때 `check_effort`),
   지금 세션의 모델 · 강도(`session_model`: `$DEVTRACK_MODEL` > Claude Code · Codex 세션 기록 > `$CLAUDE_EFFORT`).
   `inbox` 는 다른 모델의 작업을 `[다른 모델 지정]` 으로 빼고 `start` 는 거절(`--any-model`), `watch --claude` · `--codex` 는 그 모델로 실행

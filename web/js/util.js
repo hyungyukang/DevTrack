@@ -293,44 +293,53 @@ export const agentLabel = (t) => (isUnassigned(t?.agent) ? L('담당 미정') : 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']; // claude --effort
 const CODEX_ALL = [...CLAUDE_EFFORTS, 'ultra'];
 const CODEX_NO_ULTRA = CLAUDE_EFFORTS;
-/** 모델 선택 목록. index.json 의 models (devtrack/models.py 의 catalog() — Codex 는 그 컴퓨터의 Codex 가 받아 둔 목록)를 받으면
+const CODEX_PERSISTENT = [...CODEX_ALL, 'persistent'];
+/** 모델 선택 목록. index.json 의 models (devtrack/models.py 의 catalog() — 그 컴퓨터의 Claude Code · Codex 가 받아 둔 목록)를 받으면
  *  setModelCatalog 로 바꾼다. 아래는 index.json 에 목록이 없을 때 쓰는 기본값 */
 export const MODELS = {
   claude: [['claude-fable-5-2', 'Fable 5.2'], ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'],
-    ['claude-haiku-5-5', 'Haiku 5.5']].map(([id, label]) => ({ id, label, efforts: CLAUDE_EFFORTS })),
-  codex: [['gpt-6.1-sol', 'GPT-6.1-Sol', CODEX_ALL], ['gpt-6-astra', 'GPT-6-Astra', CODEX_ALL], ['gpt-6.1-terra', 'GPT-6.1 Terra', CODEX_ALL],
-    ['gpt-6-sol', 'GPT-6-Sol', CODEX_ALL], ['gpt-6-luna', 'GPT-6-Luna', CODEX_NO_ULTRA], ['gpt-5.6-sol', 'GPT-5.6-Sol', CODEX_ALL],
-    ['gpt-5.6-terra', 'GPT-5.6-Terra', CODEX_ALL], ['gpt-5.6-luna', 'GPT-5.6-Luna', CODEX_NO_ULTRA]].map(([id, label, efforts]) => ({ id, label, efforts })),
+    ['claude-haiku-5-5', 'Haiku 5.5']].map(([id, label]) => ({ id, label, efforts: CLAUDE_EFFORTS, family: id.split('-')[1] })),
+  codex: [['gpt-6.3-astra', 'GPT-6.3-Astra', CODEX_PERSISTENT], ['gpt-6.2-sol', 'GPT-6.2-Sol', CODEX_ALL], ['gpt-6.2-astra', 'GPT-6.2-Astra', CODEX_ALL],
+    ['gpt-6.1-terra', 'GPT-6.1 Terra', CODEX_ALL], ['gpt-6.1-sol', 'GPT-6.1-Sol', CODEX_ALL], ['gpt-6-astra', 'GPT-6-Astra', CODEX_ALL],
+    ['gpt-6-sol', 'GPT-6-Sol', CODEX_ALL], ['gpt-6-luna', 'GPT-6-Luna', CODEX_NO_ULTRA], ['gpt-5.6-luna', 'GPT-5.6-Luna', CODEX_NO_ULTRA]].map(([id, label, efforts]) => ({ id, label, efforts })),
 };
 export function setModelCatalog(cat) {
   const clean = (list) => (Array.isArray(list) ? list : [])
     .filter((m) => m && typeof m.id === 'string' && m.id)
-    .map((m) => ({ id: m.id, label: String(m.label || m.id), efforts: (Array.isArray(m.efforts) ? m.efforts : []).filter((e) => /^[a-z]{1,16}$/.test(e)) }));
+    .map((m) => ({ id: m.id, label: String(m.label || m.id), efforts: (Array.isArray(m.efforts) ? m.efforts : []).filter((e) => /^[a-z]{1,16}$/.test(e)),
+      family: typeof m.family === 'string' && /^[a-z]{2,20}$/.test(m.family) ? m.family : '' }));
   for (const key of ['claude', 'codex']) {
     const list = clean(cat?.[key]);
     if (list.length) MODELS[key] = list;
   }
 }
 const CLAUDE_FAMILIES = ['fable', 'opus', 'sonnet', 'haiku'];
+/** Claude 모델 계열 (별칭으로 쓰는 이름): 기본 계열 + Claude Code 목록의 새 계열 (models.claude_families 와 같은 규칙) */
+const claudeFamilies = () => [...new Set([...CLAUDE_FAMILIES, ...MODELS.claude.map((m) => m.family).filter(Boolean)])];
 // Claude Code: low – max, Codex: low – ultra (예전 Codex 모델은 minimal 도 받는다). 설정 이름 그대로 보여 준다
-const EFFORT_NAMES = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+const EFFORT_NAMES = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' };
 const knownEfforts = () => {
   const all = Object.keys(EFFORT_NAMES);
-  for (const m of MODELS.codex) for (const e of m.efforts) if (!all.includes(e)) all.push(e);
+  for (const m of [...MODELS.claude, ...MODELS.codex]) for (const e of m.efforts) if (!all.includes(e)) all.push(e);
   return all;
 };
+/** 목록에 없는 Claude 모델 · 모델을 정하지 않은 Claude 담당이 받는 강도 (models._claude_union 과 같은 규칙) */
+const claudeUnion = () => {
+  const have = new Set([...CLAUDE_EFFORTS, ...MODELS.claude.flatMap((m) => m.efforts)]);
+  return knownEfforts().filter((e) => have.has(e));
+};
 export const effortLabel = (e) => EFFORT_NAMES[e] || (e ? e.charAt(0).toUpperCase() + e.slice(1) : '');
-const isClaudeModel = (m) => CLAUDE_FAMILIES.includes(m) || m.startsWith('claude-');
+const isClaudeModel = (m) => claudeFamilies().includes(m) || m.startsWith('claude-');
 /** 이 모델 · 담당 AI 가 받는 추론 강도 [[값, 이름]] (models.allowed_efforts 와 같은 규칙):
- *  Claude 모델 · Claude 담당은 claude --effort 의 값, 목록에 있는 Codex 모델은 그 모델이 받는 값,
+ *  목록에 있는 모델은 그 모델이 받는 값, 목록에 없는 Claude 모델 · Claude 담당은 claude --effort 의 값 + Claude 목록의 값,
  *  모델을 모르는 Codex 담당은 Codex 목록의 값 + minimal, 그 밖에는 모든 값 */
 export function effortsFor(agent, model) {
   const m = String(model ?? '').trim().toLowerCase();
   const a = String(agent ?? '').trim().toLowerCase();
   let list = null;
-  if (m && isClaudeModel(m)) list = CLAUDE_EFFORTS;
+  if (m && isClaudeModel(m)) list = MODELS.claude.find((x) => x.id.toLowerCase() === m && x.efforts.length)?.efforts || claudeUnion();
   else if (m) list = MODELS.codex.find((x) => x.id.toLowerCase() === m && x.efforts.length)?.efforts || null;
-  if (!list && a === 'claude') list = CLAUDE_EFFORTS;
+  if (!list && a === 'claude') list = claudeUnion();
   if (!list && a === 'codex') {
     const union = new Set(['minimal', ...MODELS.codex.flatMap((x) => x.efforts)]);
     list = knownEfforts().filter((e) => union.has(e));
@@ -344,7 +353,8 @@ const squash = (v) => String(v ?? '').toLowerCase().replace(/[\s_-]+/g, '');
 export function normalizeModel(name) {
   const s = String(name ?? '').trim();
   if (['', '-', 'none', 'default', 'any', '*'].includes(s.toLowerCase())) return '';
-  const m = /^(?:claude[\s_-]*)?(fable|opus|sonnet|haiku)(?:[\s_-]*(\d+)(?:[\s._-]+(\d+))?)?(.*)$/.exec(s.toLowerCase());
+  const fams = claudeFamilies().map((f) => f.replace(/[^a-z]/g, '')).join('|');
+  const m = new RegExp(`^(?:claude[\\s_-]*)?(${fams})(?:[\\s_-]*(\\d+)(?:[\\s._-]+(\\d+))?)?(.*)$`).exec(s.toLowerCase());
   if (m && (m[2] || !m[4])) return m[2] ? `claude-${m[1]}-${m[2]}${m[3] ? '-' + m[3] : ''}${m[4]}` : m[1];
   const key = squash(s);
   const codex = MODELS.codex.find((x) => squash(x.id) === key || squash(x.label) === key);
@@ -366,7 +376,7 @@ export function modelMatches(want, have) {
   const h = normalizeModel(have).toLowerCase();
   if (w === h) return true;
   if (h.startsWith(w) && ['-', '['].includes(h.charAt(w.length))) return true;
-  if (CLAUDE_FAMILIES.includes(w)) return new RegExp(`^claude-${w}(-|\\[|$)`).test(h);
+  if (claudeFamilies().includes(w)) return new RegExp(`^claude-${w}(-|\\[|$)`).test(h);
   return false;
 }
 /** 작업(t.model · t.effort)과 기다리는 AI(l.model · l.effort)가 맞는지 — true / false / null(모름). l.model '*' = 작업마다 지정 모델로 실행 */

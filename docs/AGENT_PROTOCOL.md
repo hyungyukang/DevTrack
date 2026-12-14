@@ -468,8 +468,9 @@ devtrack inbox --wait          # 2. 백그라운드로 실행 → 아직 보지 
 `devtrack new … --model claude-opus-5-5 --effort xhigh` · `devtrack model <TID> opus-5.5 --effort xhigh` · `--clear`).
 비어 있으면 어떤 모델이든 처리합니다.
 
-- **고를 수 있는 모델 · 강도**: `devtrack model --list` — Claude 모델과, 이 컴퓨터의 Codex 가 받아 둔 Codex 모델
-  (`~/.codex/models_cache.json`)과 그 모델이 받는 강도. 목록에 없는 이름도 적을 수 있지만, 목록에 있는 모델(Claude 담당은 Claude 의 값)이
+- **고를 수 있는 모델 · 강도**: `devtrack model --list` — 이 컴퓨터의 Claude Code 가 받아 둔 Claude 모델
+  (`~/.claude/cache/model-catalog/` 의 주 목록, 설치한 Claude Code 가 못 쓰는 모델은 뺌)과 Codex 가 받아 둔 Codex 모델
+  (`~/.codex/models_cache.json` — 여러 버전의 Codex 가 번갈아 쓰면 가장 새 버전의 목록), 그 모델이 받는 강도 (파일이 없으면 기본 목록). 목록에 없는 이름도 적을 수 있지만, 목록에 있는 모델(Claude 담당은 Claude 의 값)이
   받지 않는 강도는 거부된다.
 - **이 세션의 모델 · 강도**: `$DEVTRACK_MODEL` · `$DEVTRACK_EFFORT`(watch 가 넣어 줌) > Claude Code · Codex 의 세션 기록
   (`CLAUDE_CODE_SESSION_ID` · `CODEX_THREAD_ID` 로 찾은 마지막 응답의 모델 · 강도) > `$CLAUDE_EFFORT`. 모르면 확인하지 않는다.

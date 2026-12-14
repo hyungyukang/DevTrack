@@ -422,8 +422,15 @@ def cmd_model(store, args):
     """작업을 처리할 AI 모델 · 추론 강도 보기 / 정하기 / 해제."""
     if args.list:
         cat = models.catalog()
+        try:
+            if store.refresh_models():  # 웹의 모델 선택 목록도 지금 목록으로
+                _info("웹의 모델 목록을 새로 고쳤습니다")
+        except (OSError, DevTrackError):
+            pass
         lines = []
-        for title, key in (("Claude (claude --model)", "claude"),
+        for title, key in (("Claude (claude --model) — {}".format(
+                               models.claude_catalog_path() if cat["claude_source"] == "cache" else "기본 목록 (Claude Code 의 모델 목록 파일 없음)"),
+                            "claude"),
                            ("Codex (codex -m) — {}".format(
                                models.codex_cache_path() if cat["codex_source"] == "cache" else "기본 목록 (Codex 의 모델 목록 파일 없음)"),
                             "codex")):
@@ -1632,14 +1639,41 @@ def _wait_for_new(store, agent, seen_name, task=None, timeout=0, interval=3, on_
         time.sleep(max(1, interval))
 
 
+class _ModelsWatch(object):
+    """Claude Code · Codex 가 모델 목록 파일을 새로 받으면 웹의 모델 선택 목록(index.json)을 맞춘다 (EVERY 초마다 파일 시각만 봄)."""
+    EVERY = 60
+
+    def __init__(self, store):
+        self.store, self.next, self.key = store, 0, None
+
+    def maybe(self):
+        if time.time() < self.next:
+            return
+        self.next = time.time() + self.EVERY
+        try:
+            key = models.catalog_sources()
+        except OSError:
+            key = None
+        if key == self.key:
+            return
+        self.key = key
+        try:
+            self.store.refresh_models()
+        except Exception:  # 대기는 계속되어야 한다
+            pass
+
+
 def _with_mailbox(store, tick, out):
-    """기다리는 동안 GitHub 우편함도 확인한다 (설정이 없으면 하는 일 없음, 오류가 나도 대기는 계속)."""
+    """기다리는 동안 GitHub 우편함도 확인한다 (설정이 없으면 하는 일 없음, 오류가 나도 대기는 계속).
+    Claude Code · Codex 의 모델 목록이 바뀌면 웹의 모델 선택 목록도 맞춘다."""
     box = mailbox.Poller(store, user=USER, out=out)
+    model_list = _ModelsWatch(store)
 
     def run():
         if tick:
             tick()
         box.maybe()
+        model_list.maybe()
     return run
 
 
