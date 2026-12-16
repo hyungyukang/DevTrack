@@ -1131,12 +1131,22 @@ class Poller(object):
         return r
 
 
+def _due(st, every, force, now):
+    return force or (now - st.get("last_poll", 0) >= every - 1 and now >= st.get("busy_until", 0))
+
+
 def _lease(store, every, force):
-    """이번에 확인할 차례인지 (다른 대기 프로세스가 방금 확인했거나 확인 중이면 False)."""
+    """이번에 확인할 차례인지 (다른 대기 프로세스가 방금 확인했거나 확인 중이면 False).
+    차례가 아닌 것은 잠금 없이 상태 파일만 읽고 안다 (상태 파일은 통째로 바꿔 쓰므로 반쯤 쓴 내용을 읽지 않는다).
+    예전에는 대기 프로세스마다 30초마다 기록 잠금을 잡았는데, OLCF ~/www(NFS v3)에서는 잠금을 넘겨받는 데 한 번에
+    1분 넘게 걸려(2026-12-15: watch 5개가 켜진 채로 76초) 우편함 확인 · 기록이 함께 밀렸다 — 이슈가 기록되기까지 1.5–4분.
+    차례로 보일 때만 잠금을 잡고 그 안에서 다시 확인한다."""
+    if not _due(load_state(store.root), every, force, time.time()):
+        return False
     with store.locked():
         st = load_state(store.root)
         now = time.time()
-        if not force and (now - st.get("last_poll", 0) < every - 1 or now < st.get("busy_until", 0)):
+        if not _due(st, every, force, now):
             return False
         st["last_poll"] = now
         st["busy_until"] = now + 300
