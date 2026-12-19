@@ -412,7 +412,8 @@ That conversation works on that task only, and your other conversations and runn
 
 ## 7. Follow the progress
 
-- **Dashboard** — counts of tasks in progress, awaiting approval, open issues and done; items that need your attention; tasks in progress (as cards or a list — switch with the buttons next to the heading); recent activity.
+- **Dashboard** — counts of tasks in progress, awaiting approval, open issues and done; items that need your attention; tasks in progress (as cards or a list — switch with the buttons next to the heading);
+  recent activity (each item shows the task number and the start of the task title — hover for the full title).
   Needs attention and Recent activity show the first 10 items, and Tasks in progress the first 6 cards or 10 list rows; open the rest with **Show N more** below them.
 - **Tasks** — the full task list. Click a task to open its detail page.
 - **Task detail** — under the title, the assigned AI, model, repository and related tasks; below that, "what I am doing now" and the progress bar, with tabs below.

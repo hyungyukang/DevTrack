@@ -747,13 +747,29 @@ function taskRow(t) {
   </a>`;
 }
 
+/** 최근 활동에 붙이는 작업 제목 — 앞부분만: 한글 FEED_TITLE 자 너비 (영문 · 숫자는 그 두 배 글자),
+ *  넘으면 띄어쓰기에서 잘라 … (전체 제목은 마우스를 올리면) */
+const FEED_TITLE = 14;
+function shortTitle(s, n = FEED_TITLE) {
+  const ch = Array.from(String(s || '').trim());
+  let w = 0;
+  const cut = ch.findIndex((c) => (w += c.codePointAt(0) >= 0x1100 ? 2 : 1) > n * 2);
+  if (cut < 0) return ch.join('');
+  let head = ch.slice(0, cut).join('');
+  const sp = head.lastIndexOf(' ');
+  if (ch[cut] !== ' ' && sp >= head.length * 0.6) head = head.slice(0, sp); // 낱말 가운데서 자르지 않음 (너무 많이 줄지 않을 때만)
+  return `${head.replace(/[\s([{<·:,;/—–-]+$/, '')}…`;
+}
+
 function feedItem(e) {
   const k = pick(LOG_KIND, e.kind, 'info');
   return html`<li>
     <span class="ic tone-${k.tone}">${icon(k.icon)}</span>
     <div class="body">
       <div class="msg">${e.kind === 'user' ? html`<b>${L('사용자')}:</b> ${e.message}` : e.message}</div>
-      <div class="meta"><a href="#/task/${e.task_id}">${e.task_id}</a><span>${authorName(e.author)}</span>${ago(e.ts)}</div>
+      <div class="meta"><a href="#/task/${e.task_id}">${e.task_id}</a>${e.task_title
+        ? html`<a class="feed-task" href="#/task/${e.task_id}" title="${e.task_title}">${shortTitle(e.task_title)}</a>`
+        : html`<span>${authorName(e.author)}</span>`}${ago(e.ts)}</div>
     </div>
   </li>`;
 }

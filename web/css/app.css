@@ -457,6 +457,7 @@ time { white-space: nowrap; }
 .feed .msg { overflow-wrap: anywhere; }
 .feed .meta { font-size: 12px; color: var(--text-3); display: flex; gap: 8px; flex-wrap: wrap; margin-top: 1px; }
 .feed .meta a { color: var(--text-2); font-weight: 550; }
+.feed .meta a.feed-task { font-weight: 450; }
 
 .timeline { list-style: none; margin: 0; padding: 4px 0 0; position: relative; }
 .timeline::before { content: ""; position: absolute; left: 15px; top: 8px; bottom: 8px; width: 2px; background: var(--border); }
