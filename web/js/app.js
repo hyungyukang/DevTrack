@@ -1260,10 +1260,11 @@ function kpi(label, value, ic, tone, href, sub, attention = false) {
 // ====================================================================== 화면: 대시보드
 // '확인이 필요한 항목' · '진행 중인 작업' · '최근 활동' 은 처음 DASH_SHOW 개(진행 중인 작업의 카드 보기는 DASH_CARDS 개 —
 // 카드가 커서 2 · 3열에 맞게)만 보이고 나머지는 펼쳐서 본다. 펼친 상태는 다시 그려도 남고(state.dashMore) 페이지를 새로 열면 접힌다.
-// 최근 활동은 펼쳐도 DASH_FEED_MAX 개까지 — 나머지는 '전체 보기'(#/activity)
+// 최근 활동은 작업마다 마지막 활동 하나(index.json 의 last_activity — 실행 요약 · 인계 메모 저장 · 결과물 묶음은 건너뛴 것)를
+// 처음 DASH_FEED 개 — 한 작업의 기록이 목록을 채우지 않게. 모든 기록은 '전체 보기'(#/activity)
 const DASH_SHOW = 10;
 const DASH_CARDS = 6;
-const DASH_FEED_MAX = 40;
+const DASH_FEED = 15;
 // 진행 중인 작업 보기 방식: 카드(grid) 또는 목록(list). 보는 사람의 브라우저에 기억한다
 const dashView = () => (LS.get('dashView', 'grid') === 'list' ? 'list' : 'grid');
 
@@ -1311,7 +1312,9 @@ function viewDashboard() {
   const working = active.filter((t) => t.status !== 'queued');
   const recentDone = tasks.filter((t) => t.status === 'done').slice(0, 3);
   const attn = foldList('attn', attention);
-  const feed = foldList('feed', idx.activity, { max: DASH_FEED_MAX });
+  const lastActs = tasks.map((t) => { const e = t.last_activity || t.last_log; return e && { ...e, task_id: t.id, task_title: t.title }; })
+    .filter(Boolean).sort((a, b) => tsNum(b.ts) - tsNum(a.ts) || b.task_id.localeCompare(a.task_id)); // 같은 초면 나중 작업 먼저
+  const feed = foldList('feed', lastActs, { show: DASH_FEED });
   const asList = dashView() === 'list';
   const work = foldList('work', working, asList ? {} : { show: DASH_CARDS, solo: true });
 

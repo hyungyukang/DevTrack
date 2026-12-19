@@ -3501,6 +3501,7 @@ class Store:
                 "runs_active": sum(1 for r in t.get("runs") or [] if r.get("status") in ("starting", "running", "stalled")),
                 "runs_stalled": sum(1 for r in t.get("runs") or [] if r.get("status") == "stalled"),
                 "last_log": log[-1] if log else None,
+                "last_activity": _last_activity(log),
             })
             if t.get("review"):
                 summaries[-1]["review"] = _review_summary(t["review"])
@@ -4071,6 +4072,28 @@ def _ts_key(ts):
         return _dt.datetime.fromisoformat(ts).timestamp()
     except (TypeError, ValueError):
         return 0.0
+
+
+_RUN_SUMMARY_RE = re.compile(r"(실행 요약|run summary)$", re.I)
+
+
+def _routine_log(e):
+    """대시보드 '최근 활동' 에 앞세우지 않는 자동 정리 기록 — watch 실행기의 info 기록(실행 요약 · 새 대화로 넘기기 · 한도 뒤 재개 —
+    예전 실행 요약은 meta runner 가 없어 문구로 봄. 실패 · 멈춤은 warning · error 라 남는다) · 인계 메모 저장 · 연관 결과물 묶음.
+    이것만 보이면 무슨 작업인지 알기 어렵다."""
+    m = e.get("meta") or {}
+    if m.get("note_version") or m.get("group"):
+        return True
+    return e.get("kind") == "info" and bool(m.get("runner") or _RUN_SUMMARY_RE.search(e.get("message") or ""))
+
+
+def _last_activity(log):
+    """작업의 마지막 활동 (index.json 의 last_activity — 대시보드 '최근 활동' 은 작업마다 이것 하나):
+    자동 정리 기록(_routine_log)을 건너뛴 마지막 기록, 그것뿐이면 마지막 기록. detail 은 빼고 줄에 쓰는 값만."""
+    if not log:
+        return None
+    e = next((e for e in reversed(log) if not _routine_log(e)), log[-1])
+    return {k: e[k] for k in ("ts", "kind", "message", "author", "ref") if e.get(k) is not None}
 
 
 def _is_event(e):

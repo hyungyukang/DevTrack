@@ -413,8 +413,9 @@ That conversation works on that task only, and your other conversations and runn
 ## 7. Follow the progress
 
 - **Dashboard** — counts of tasks in progress, awaiting approval, open issues and done; items that need your attention; tasks in progress (as cards or a list — switch with the buttons next to the heading);
-  recent activity (each item shows the task number and the start of the task title — hover for the full title).
-  Needs attention and Recent activity show the first 10 items, and Tasks in progress the first 6 cards or 10 list rows; open the rest with **Show N more** below them.
+  recent activity (the latest activity of each task — automatic records such as run summaries, handoff note saves and artifact grouping are skipped;
+  each item shows the task number and the start of the task title — hover for the full title; **View all** shows every record).
+  Needs attention shows the first 10 items, Recent activity the first 15, and Tasks in progress the first 6 cards or 10 list rows; open the rest with **Show N more** below them.
 - **Tasks** — the full task list. Click a task to open its detail page.
 - **Task detail** — under the title, the assigned AI, model, repository and related tasks; below that, "what I am doing now" and the progress bar, with tabs below.
   - Overview: instruction, plan checklist, recent records, open issues, artifacts. A task set to get a review has an **AI review** or **AI journal review** box at the top ([6-2](#/guide/s6-2), [6-3](#/guide/s6-3))
