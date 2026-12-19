@@ -503,6 +503,7 @@ Safeguard: a commit request **does not run if the actual change differs even sli
 The commit holds only the files in the diff. Build outputs (CMake build folders, `.o` files, executables and so on) are left out even when they are not in `.gitignore`, and the request lists them under **Build outputs left out** ([6-2](#/guide/s6-2)).
 
 If you want to tell Claude something during the work, write it in the **Message to Claude** box (named after the assigned AI) on the **Progress log** tab of the task detail page and send it. Claude picks it up at its next step.
+After writing, **⌘ + Enter** (Mac) or **Ctrl + Enter** (Windows, Linux) sends it right away.
 User messages in the progress log show whether the AI has picked them up (**Seen by AI** / **Not yet seen by AI**).
 
 **Request changes · further instructions** — open an artifact (a report, figure, table, code and so on), and this box is at the bottom.
@@ -950,6 +951,8 @@ An interactive Claude told to "wait for web instructions" (`devtrack inbox --wai
 
 1. On the static web, press **New task** (or Message, Approve, Request changes, Mark as done, Cancel task, Model) as usual.
 2. Press **Send as a GitHub issue** at the top of the send window: a new GitHub issue page opens, filled in with the message below it.
+   From the keyboard: **⌘ + Enter** (Mac) or **Ctrl + Enter** (Windows, Linux) — once in the message box to **Send**, once more in the send window
+   that opens for **Send as a GitHub issue** (the window opens with that button focused, so Enter alone also works).
    The assigned AI's label (`claude` · `codex`) is already set, so you can filter the GitHub issue list by AI (no label when unassigned).
 3. Check it (you may edit it) and press **Submit new issue**.
 4. Within 30 seconds to a minute devtrack records it and the assigned AI starts. The issue gets a reply such as `✅ Registered as T-0045 …` with a link to the web (replies are in the task's language — English when you wrote the title and instruction in English).

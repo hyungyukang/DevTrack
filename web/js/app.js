@@ -991,7 +991,7 @@ function feedbackBox(t, title = L('{ai}에게 메시지', { ai: aiName(t) }), { 
         <span class="hint">${feedbackHint(t)}</span>
         ${!artifact && VISUAL_TYPES.includes(t.type) ? html`<button class="btn" data-action="visual-request" data-task="${t.id}" title="${L('문서를 요약하고 도식으로 그려 달라는 메시지를 채웁니다 — 보내기 전에 고칠 수 있습니다')}">${icon('image')} ${L('시각화 요청')}</button>` : ''}
         ${state.mode === 'live' && freshOpen(t) ? freshPickInline(t) : ''}
-        <button class="btn btn-primary" data-action="comment" data-task="${t.id}" data-artifact="${artifact?.id || ''}">${icon('send')} ${L('보내기')}</button>
+        <button class="btn btn-primary" data-action="comment" data-task="${t.id}" data-artifact="${artifact?.id || ''}" title="${L('단축키: {key}', { key: SEND_KEY })}">${icon('send')} ${L('보내기')}${kbdHint()}</button>
       </div>
     </div>
   </section>`;
@@ -3501,9 +3501,9 @@ function ghIssueBlock({ title, body, ai, files = false }) {
   const marks = `\n\n<!-- devtrack-site: ${site} -->${folder ? `\n<!-- devtrack-files: ${folder} -->` : ''}`;
   return html`<div class="gh-send">
     <div class="gh-send-btns">
-      ${folder ? html`<button class="btn" data-action="gh-upload" data-url="${upload}">${icon('upload')} ${L('파일 올리기')}</button>` : ''}
-      <button class="btn btn-primary" data-action="gh-issue" data-title="${title}" data-body="${body}" data-marks="${marks}" data-labels="${label}">${icon('github')} ${IS_ANDROID ? L('GitHub 앱으로 보내기') : L('GitHub 이슈로 보내기')}</button>
+      <button class="btn btn-primary" data-action="gh-issue" data-title="${title}" data-body="${body}" data-marks="${marks}" data-labels="${label}" title="${L('단축키: {key}', { key: SEND_KEY })}">${icon('github')} ${IS_ANDROID ? L('GitHub 앱으로 보내기') : L('GitHub 이슈로 보내기')}${kbdHint()}</button>
       ${IS_ANDROID ? html`<button class="btn" data-action="gh-issue" data-web="1" data-title="${title}" data-body="${body}" data-marks="${marks}" data-labels="${label}">${L('웹으로 보내기')}</button>` : ''}
+      ${folder ? html`<button class="btn" data-action="gh-upload" data-url="${upload}">${icon('upload')} ${L('파일 올리기')}</button>` : ''}
     </div>
     <p class="hint">${LH('<b>{repo}</b> 에 내용이 채워진 새 이슈가 열립니다. 확인하고 <b>Submit</b> 하면 devtrack 이 1분 안에 받아 {ai}에게 넘깁니다 (devtrack watch 나 대기 모드가 켜져 있어야 함).', { repo, ai })}</p>
     ${IS_ANDROID ? html`<p class="hint">${LH('<b>GitHub 앱으로 보내기</b> 는 GitHub 앱에서 새 이슈를 엽니다 (앱이 없으면 이 탭에서 GitHub 웹). 앱에 내용이 비어 있으면 앱을 업데이트하거나 <b>웹으로 보내기</b> 를 쓰세요.')}</p>` : ''}
@@ -3537,6 +3537,28 @@ function fabScroll(where) {
   const behavior = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
   if (where === 'msg') $('#main .feedback-card')?.scrollIntoView({ behavior, block: 'start' });
   else window.scrollTo({ top: where === 'top' ? 0 : document.documentElement.scrollHeight, behavior });
+}
+
+// ====================================================================== 보내기 단축키 (⌘ + Enter · Ctrl + Enter)
+// 메시지 칸에서는 '보내기', 정적 모드의 보내기 창이 열려 있으면 'GitHub 이슈로 보내기' (안드로이드는 'GitHub 앱으로 보내기') —
+// 두 번 누르면 메시지가 채워진 GitHub 새 이슈까지 간다. 단추 옆 표시(kbdHint)는 키보드가 없는 화면에서 숨긴다 (CSS)
+const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '');
+const SEND_KEY = IS_MAC ? '⌘ + Enter' : 'Ctrl + Enter';
+const kbdHint = () => html`<kbd class="kbd-hint" aria-hidden="true">${IS_MAC ? '⌘↵' : 'Ctrl ↵'}</kbd>`;
+
+function sendShortcut(ev) {
+  if (ev.key !== 'Enter' || !(ev.metaKey || ev.ctrlKey) || ev.shiftKey || ev.altKey) return;
+  const modal = $('#modal-root .modal');
+  const btn = modal ? $('[data-action="gh-issue"]:not([data-web])', modal)
+    : ev.target.closest?.('.feedback-card')?.querySelector('[data-action="comment"]');
+  if (!btn || btn.disabled) return;
+  ev.preventDefault();
+  if (!(ev.isComposing || ev.keyCode === 229)) { btn.click(); return; }
+  // 한글 조합 중이면 조합이 끝난 뒤 누른다 (마지막 글자가 메시지에서 빠지지 않게)
+  let done = false;
+  const go = () => { if (!done) { done = true; btn.click(); } };
+  ev.target.addEventListener('compositionend', () => setTimeout(go), { once: true });
+  setTimeout(go, 300);
 }
 
 // ====================================================================== 모달 / 복사
@@ -4100,6 +4122,7 @@ function bindEvents() {
   }, true);
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') { closeModal(); $('#notif-dd').classList.remove('open'); document.body.classList.remove('nav-open'); }
+    sendShortcut(ev);
   });
   window.addEventListener('hashchange', () => {
     // 같은 화면에서 필터만 바뀌면 스크롤 위치 유지

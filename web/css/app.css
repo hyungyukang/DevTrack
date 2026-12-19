@@ -1128,6 +1128,10 @@ table.tex-tabular { border-collapse: collapse; border-top: 1.6px solid #222; bor
 .gh-send { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin: 12px 0 16px; }
 .gh-send .hint { margin: 0; font-size: 13px; color: var(--text-2); line-height: 1.55; }
 .gh-send-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+/* 보내기 단축키 표시 (⌘↵ · Ctrl ↵) — 키보드가 없는 화면(휴대폰 · 태블릿)에서는 숨김 */
+.kbd-hint { margin-left: 2px; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font: inherit; font-size: 11px;
+  font-weight: 500; line-height: 16px; opacity: .7; }
+@media (hover: none), (pointer: coarse) { .kbd-hint { display: none; } }
 .copy-block { position: relative; margin-bottom: 14px; }
 .copy-block pre { margin: 0; padding: 12px 14px; padding-right: 76px; background: var(--surface-2); border: 1px solid var(--border);
   border-radius: 8px; white-space: pre-wrap; word-break: break-all; font-size: 12.5px; }
