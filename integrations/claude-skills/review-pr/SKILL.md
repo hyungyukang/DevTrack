@@ -68,7 +68,8 @@ DevTrack is the user's progress dashboard (web): it shows what you are doing, th
 - Commits: `repos/{o}/{r}/pulls/{n}/commits` (messages give intent).
 - Diff: `gh pr diff <url>`; per-file stats from `repos/{o}/{r}/pulls/{n}/files`. GitHub omits `patch` for very large files; for those, fetch base and head versions via `repos/{o}/{r}/contents/{path}?ref=<sha>` only if they matter.
 - Context beyond the diff: for every non-trivial hunk, read enough of the surrounding head-sha file (callers, the function's other branches, related headers or interfaces) to judge correctness. A finding based only on a diff hunk must say so.
-- Repo conventions: skim `CONTRIBUTING*`, `.clang-format`, linters/pre-commit config, and nearby code so style findings follow the project, not general taste.
+- Repo conventions: skim `CONTRIBUTING*`, `.clang-format`, linters/pre-commit config, and nearby code so style and design findings follow the project, not general taste; also read the developer-guide pages for the touched components (design principles, layering).
+- Learned conventions: if `~/.pr-review/<owner>-<repo>/conventions.md` exists (design rules learned from earlier reviews of this repo), check the PR against each line.
 - CI: `repos/{o}/{r}/commits/{head_sha}/check-runs` (name, conclusion). Summarize failures with the failing step if visible.
 - Existing reviews and comments: `pulls/{n}/reviews`, `pulls/{n}/comments`, `issues/{n}/comments`. Do not repeat what another reviewer already raised; if you agree with it, mention it under that reviewer's name instead.
 
@@ -82,15 +83,21 @@ Check each change for:
 - **Correctness**: logic errors, off-by-one, wrong conditions, unhandled cases, error handling, resource cleanup.
 - **Numerics and science** (when relevant): units, precision/kind mixing, division by zero, conservation, unit/dimension consistency, hard-coded constants that belong in a config or constants module.
 - **Parallel and GPU code** (when relevant): host/device memory spaces, data races, missing fences or syncs, MPI correctness, unnecessary host-device copies, thread-safety.
+- **Platform-specific code paths** (`#ifdef` on device, backend, compiler or OS; `if constexpr` on the execution space; runtime branches by device type): (1) is the branch in the portability layer or in application code? (2) which CI build compiles and runs each branch — is any branch tested on one platform only, or never? (3) is the condition the right granularity (e.g. "any GPU" when only one GPU type was measured)? (4) what would a single path cost on each platform (use the author's numbers)? (5) if the branch exists for speed, does the work done explain the gap, or is it a symptom (register spills, failed inlining) that fixing one path could remove?
 - **Performance**: work inside hot loops, needless allocations or copies, algorithmic complexity.
 - **API and compatibility**: changed interfaces, defaults, config/namelist options, file formats; backward compatibility; are all callers updated?
-- **Tests**: is the new behavior tested? Are edge cases covered? Do existing tests still mean what they meant?
+- **Tests**: is the new behavior tested? Are edge cases covered? Do existing tests still mean what they meant? For code with build- or platform-dependent paths, map each test to the path it runs on each CI configuration; a test that compares a path with itself on some build checks nothing there.
+- **Design and layering**: is the change in the right layer (portability/infrastructure vs application/physics code)? Does it bring in a construct that this part of the codebase has not used before — a preprocessor branch, a new dependency, global state, a new config mechanism, a copy of existing code? Search the base (`git grep <construct> <base_sha> -- <dir>` or code search). If this is the first use in that directory or layer, report it as a design finding and say that it sets a precedent.
 - **Readability and conventions**: naming, structure, dead code, comments and docs that no longer match the code — following the repo's own style.
 
 Rules for findings:
 - Only report what you can point to in the code. Each finding gets a **confidence**: high (verified in the code), medium (likely; explain the assumption), low (worth a question).
 - Prefer fewer, solid findings over many speculative ones. Phrase low-confidence items as questions.
 - Do not pad with praise or generic advice.
+- Correct answers do not make a problem small. Design, layering, maintainability and test-coverage problems (duplicated code paths, a test that cannot fail, a precedent the project avoids) are at least Minor; make them Major when they could block the merge or change the PR's shape. Do not demote them to Question or Nit because the results are right.
+- If a Nit (e.g. an unclear comment) reveals a deeper problem (an untested path, a design question), report the deeper problem as its own finding.
+- Prefer fixes that remove special cases. If you suggest narrowing a guard or adding a branch, also give the single-path option.
+- When the PR trades one thing for another (a platform branch, a new default, a faster but narrower algorithm), state the cost of the alternatives in the finding, from the author's data (timer CSVs, performance comments, intermediate builds) where it exists.
 - For every finding, also write a **plain-language sentence** (`plain`): what goes wrong, in which situation, in words a non-programmer understands (see "Writing for non-specialists").
 
 DevTrack: `devtrack step <TID> "코드 검토 중 (<핵심 파일/영역>)" -p 35`; when done, `devtrack check <TID> 2`.
@@ -99,6 +106,7 @@ DevTrack: `devtrack step <TID> "코드 검토 중 (<핵심 파일/영역>)" -p 3
 - Number findings R1, R2… in order of severity, then file order.
 - Save `~/.pr-review/<owner>-<repo>/review-PR-<n>.json` in the format below (DevTrack reads the same file).
 - On a rerun (e.g. the author pushed fixes), load that file first: keep existing numbers, mark each old finding **fixed** / **still open** / **no longer applicable** against the new head sha, and give new findings the next numbers.
+- On a rerun, if another reviewer raised something this review missed, add it as a new finding credited to them, and append a one-line rule to `~/.pr-review/<owner>-<repo>/conventions.md` (rule — PR #, reviewer, date) so later reviews check it.
 
 State / findings JSON:
 ```json
