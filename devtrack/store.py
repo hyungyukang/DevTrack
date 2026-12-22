@@ -157,6 +157,8 @@ NOTE_MAX = 40000
 NOTE_STALE = 15               # 메모를 쓴 뒤 기록이 이만큼 쌓이면 고쳐 두라고 알린다
 # 새 대화로 넘기기 전(watch --fresh)에 꼭 채워 둘 메모 칸 — 대화 속에서만 정한 것 · 버린 시도는 새 대화가 알 수 없다
 HANDOFF_SECTIONS = ((("결정", "decision"), "결정 · 사용자 지시"), (("주의", "pitfall", "caution", "gotcha"), "주의할 점"))
+# 감독 모드 작업은 이 칸도 — 아직 맡기지 않은 다음 묶음의 계획은 카드 게시판에 없고 메모에만 있다
+PLAN_SECTION = (("카드 계획", "card plan"), "카드 계획")
 NOTE_SECTIONS = ("목적", "결론 (지금까지)", "핵심 숫자 (단위 · 기간 · 기준 포함)", "파일 · 데이터 위치", "재현 · 실행 명령",
                  "결정 · 사용자 지시", "주의할 점 (함정 · 실패한 시도)", "남은 일 · 열린 질문")
 
@@ -194,6 +196,13 @@ def check_agent_name(name):
                             en="An AI name is up to 40 characters, with no quotes or shell symbols (e.g. Claude-long): "
                                "{}".format(name))
     return name
+
+
+def check_supervisor(agent):
+    """감독 모드 작업의 담당 AI — 카드를 나누고 DevTrack 에 직접 기록하므로 정해져 있어야 하고, Muse 는 안 된다 (기록을 실행기가 대신 한다)."""
+    if is_unassigned(agent) or agent_key(agent) == "muse":
+        raise DevTrackError("감독 모드 작업은 감독할 AI 를 정해야 합니다 (예: Claude · Codex) — '누구나' 와 Muse 는 감독이 될 수 없습니다",
+                            en="A supervised task needs a supervisor AI (e.g. Claude or Codex) — 'anyone' and Muse cannot supervise")
 
 
 def _dedicated_brief(t, keep_done=False):
@@ -953,8 +962,10 @@ class Store:
     # ------------------------------------------------------------------ 작업
     def create_task(self, title, instruction="", type="code", agent="Claude", repo=None, branch=None,
                     repo_url=None, tags=None, priority="normal", status="in_progress", created_by=None,
-                    plan=None, related=None, model=None, effort=None, review=None, lang=None, dedicated=False, card=None):
-        """card: 다른 작업의 카드로 맡기는 작업 {"task": 맡기는 작업, "spec": start_card 의 spec} (devtrack delegate --as-task). 카드 번호 배정 ·
+                    plan=None, related=None, model=None, effort=None, review=None, lang=None, dedicated=False, card=None,
+                    orchestrate=False):
+        """orchestrate: 감독 모드 — 담당 AI 가 감독이 되어 일을 나눌지 정하고 카드로 맡긴다 (규칙: devtrack rules orchestrate).
+        card: 다른 작업의 카드로 맡기는 작업 {"task": 맡기는 작업, "spec": start_card 의 spec} (devtrack delegate --as-task). 카드 번호 배정 ·
         카드 추가 · 이 작업 만들기를 한 잠금에서 하고 지시는 카드에서 만든다. 작업의 card_of 가 카드를 가리키고, 끝나면 그 카드도 끝난다.
         review: 끝나면 다른 AI 에게 리뷰받기 {"reviewer", "rounds", "model", "effort"} (review_request 가 쓴다).
         lang: 작업 언어 ko · en — 없으면 제목 · 지시의 언어 (AI 의 기록 · 결과물과 자동 기록 문구가 따른다).
@@ -968,6 +979,8 @@ class Store:
         if priority not in PRIORITIES:
             raise DevTrackError("우선순위는 {} 중 하나여야 합니다".format(", ".join(PRIORITIES)),
                                 en="Priority must be one of {}".format(", ".join(PRIORITIES)))
+        if orchestrate:
+            check_supervisor(agent)
         model, effort = models.normalize_model(model), models.normalize_effort(effort)
         models.check_effort(agent, model, effort)
         review_plan = None
@@ -1027,6 +1040,8 @@ class Store:
                 task["review_loop"] = dict(review_plan, state="planned", history=[])
             if dedicated:
                 task["dedicated"] = {"wanted": True, "at": ts, "by": created_by or task["agent"]}
+            if orchestrate:
+                task["orchestrate"] = True
             if card_of:
                 task["card_of"] = card_of
             os.makedirs(os.path.join(self.tasks_dir, tid), exist_ok=True)
@@ -1046,6 +1061,8 @@ class Store:
                           author=created_by or task["agent"])
             if dedicated:
                 self._log(task, "전용 대화로 진행하기로 함", kind="info", author=created_by or task["agent"])
+            if orchestrate:
+                self._log(task, "감독 모드로 진행하기로 함", kind="info", author=created_by or task["agent"])
             if card:
                 self._save_card_task(parent, task, spec, created_by)
             else:
@@ -1180,6 +1197,8 @@ class Store:
         cur = t.get("agent")
         if agent_key(cur) == agent_key(agent):
             return
+        if t.get("orchestrate"):
+            check_supervisor(agent)
         if is_unassigned(cur):
             t["agent"] = agent
             self._log(t, "{} 이(가) 작업을 맡았습니다".format(agent), kind="info", author=agent,
@@ -1201,6 +1220,8 @@ class Store:
             cur = t.get("agent") or "누구나"
             if agent_key(cur) == agent_key(agent):
                 return t
+            if t.get("orchestrate"):
+                check_supervisor(agent)
             models.check_effort(agent, t.get("model"), t.get("effort"))
             t["agent"] = agent
             self._log(t, "담당 AI 변경: {} → {}".format(cur, agent), kind="info", author=author,
@@ -1406,7 +1427,7 @@ class Store:
             base += "저장소 {}{} @<커밋> · ".format(repo["path"], " ({})".format(repo["branch"]) if repo.get("branch") else "")
         base += "데이터 <경로 · 버전>"
         lines = ["# {} 인계 메모 — {}".format(t["id"], t["title"]), base, ""]
-        for sec in NOTE_SECTIONS:
+        for sec in NOTE_SECTIONS + ((PLAN_SECTION[1] + " (묶음 · 맡길 일 · 완료 기준 · 선후 관계)",) if t.get("orchestrate") else ()):
             lines += ["## " + sec, "- ", ""]
         return "\n".join(lines)
 
@@ -1450,30 +1471,32 @@ class Store:
 
     def note_handoff_gaps(self, t):
         """새 대화로 넘기기 전(watch --fresh) 인계 메모에 빠진 것 — 빈 목록이면 메모만 읽고 이어 가도 된다.
-        메모가 없거나, 메모를 쓴 뒤 AI 의 기록이 쌓였거나(사용자 · 다른 AI 의 메시지 · 실행기 기록은 빼고),
-        '결정 · 사용자 지시' · '주의할 점' 칸이 비었으면 그 이유들."""
+        메모가 없거나, 메모를 쓴 뒤 AI 의 기록이 쌓였거나(사용자 · 다른 AI 의 메시지 · 실행기 기록 · 카드 게시판에 그대로 보이는
+        카드 · 묶음 기록은 빼고), '결정 · 사용자 지시' · '주의할 점' (감독 모드는 '카드 계획' 도) 칸이 비었으면 그 이유들."""
         n = t.get("note") or {}
         text = self.read_note(t["id"]) if n.get("updated_at") else None
         if not text:
             return ["메모 없음"]
         gaps = []
         after = [e for e in self._after_note(t) if e.get("kind") not in ("user", "agent")
-                 and not set(e.get("meta") or {}) & {"note_version", "fresh", "runner"}]
+                 and not set(e.get("meta") or {}) & {"note_version", "fresh", "runner", "card", "wave"}]
         if after:
             gaps.append("메모 뒤 기록 {}건".format(len(after)))
-        for keys, label in HANDOFF_SECTIONS:
+        for keys, label in HANDOFF_SECTIONS + ((PLAN_SECTION,) if t.get("orchestrate") else ()):
             if not note_section_filled(text, keys):
                 gaps.append("'{}' 칸 비어 있음".format(label))
         return gaps
 
     # ------------------------------------------------------------------ 새 대화 (devtrack watch --fresh)
-    def set_fresh(self, tid, on=True, author=None, log=True):
+    def set_fresh(self, tid, on=True, author=None, log=True, only=None):
         """실행기(devtrack watch)가 이 작업의 다음 입력을 이전 대화 대신 새 대화로 시작하게 한다 (인계 메모부터 읽음).
-        실행기가 새 대화를 열면 푼다 (log=False). 대기 모드 · VS Code 대화에는 상관없다 — 새 채팅을 열면 된다."""
+        실행기가 새 대화를 열면 푼다 (log=False, only: 그 대화가 쓴 예약 — 새 대화가 도는 동안 다시 한 예약은 남긴다). 대기 모드 · VS Code 대화에는 상관없다 — 새 채팅을 열면 된다."""
         with self.edit(tid) as t:
             had = t.get("fresh")
+            if isinstance(only, dict) and had != only:
+                return t
             if on:
-                t["fresh"] = {"at": now(), "by": author or t.get("agent") or "agent"}
+                t["fresh"] = {"id": os.urandom(6).hex(), "at": now(), "by": author or t.get("agent") or "agent"}
                 if log and not had:
                     self._log(t, "다음 입력부터 새 대화로 시작합니다 — 실행기(devtrack watch)가 이전 대화를 이어 가지 않고 "
                                  "인계 메모부터 읽는 대화를 엽니다", author=author, meta={"fresh": True})
@@ -2302,7 +2325,7 @@ class Store:
 
     def request_run_stop(self, tid, rid, author=None):
         """실행을 멈춰 달라고 적어 둔다 — 실행기가 다음 확인 때(몇 초 안) 멈춘다."""
-        from .runs import ACTIVE, find_run, label
+        from .runs import ACTIVE, find_run
         with self.edit(tid) as t:
             run = find_run(t, rid)
             # 카드의 실행은 카드의 지금 시도가 도는 중인지로 본다: 실행기만 죽어 '감시 끊김' 이어도 일꾼은 돌며 이 요청을 보고 (cards.work),
@@ -2311,11 +2334,14 @@ class Store:
                           for c in t.get("cards") or [])
             if not (on_card if run.get("card") else run.get("status") in ACTIVE):
                 raise DevTrackError("{} 은(는) 이미 끝난 실행입니다".format(run["id"]), en="Run {} has already ended".format(run["id"]))
-            run["stop_requested"] = {"by": author or t.get("agent"), "at": now()}
-            en = _lang.task_lang(t) == "en"
-            self._log(t, ("Stop requested: {}" if en else "실행 중지 요청: {}").format(label(run)), kind="warning",
-                      author=author, ref=run["id"], meta={"run": run["id"]})
+            self._ask_run_stop(t, run, author)
             return dict(run)
+
+    def _ask_run_stop(self, t, run, author):
+        from .runs import label
+        run["stop_requested"] = {"by": author or t.get("agent"), "at": now()}
+        self._log(t, ("Stop requested: {}" if _lang.task_lang(t) == "en" else "실행 중지 요청: {}").format(label(run)), kind="warning",
+                  author=author, ref=run["id"], meta={"run": run["id"]})
 
     # ------------------------------------------------------------------ AI 간 자문 · 토론 (devtrack ask · council — ask.py)
     def add_ask(self, tid, info, question, answers, body=None, author=None, token=None):
@@ -2514,14 +2540,15 @@ class Store:
                                 en="Card {} already exists — to run it again: devtrack delegate {} --retry {}".format(cid, t["id"], cid))
         return cid
 
-    def start_card(self, tid, spec, author=None):
-        """카드를 만들고 실행권을 준다 → 카드 (띄우는 것은 cards.launch). spec: id (없으면 다음 번호를 여기서, 잠금 안에서 정한다) · wave · agent ·
+    def start_card(self, tid, spec, author=None, defer=False):
+        """defer: 실행권 없이 '대기' 로만 둔다 — 여기서 띄울 수 없을 때 (runs.sandboxed), 기다리는 실행기의 cards.sweep 이 띄운다.
+        카드를 만들고 실행권을 준다 → 카드 (띄우는 것은 cards.launch). spec: id (없으면 다음 번호를 여기서, 잠금 안에서 정한다) · wave · agent ·
         tier · model · effort · goal · inputs · done_when · budget · minutes · write. 별도 작업으로 맡기는 카드는 create_task(card=)."""
         with self.edit(tid) as t:
             self._card_room(t)
-            return copy.deepcopy(self._add_card(t, spec, author))
+            return copy.deepcopy(self._add_card(t, spec, author, defer))
 
-    def _add_card(self, t, spec, author=None):
+    def _add_card(self, t, spec, author=None, defer=False):
         """잠금 안에서 카드를 더한다 → 카드. spec 에 task 가 있으면 실행권 없이 그 작업이 끝나기를 기다린다."""
         from . import cards as _cards
         have = t.setdefault("cards", [])
@@ -2536,11 +2563,12 @@ class Store:
                       kind="run", author=author, ref=card["task"], meta={"card": card["id"]})
         else:
             self._write_card_file(t, card, "card.md", _cards.card_text(t, card))
-            self._give_lease(t, card, author)
+            if not defer:
+                self._give_lease(t, card, author)
         return card
 
-    def retry_card(self, tid, cid, changes, author=None):
-        """끝난 카드를 다시 돌린다 (모델 · 예산 등을 바꿔서). 앞선 시도의 결과는 카드에서 뗀다 — 새 시도가 중지되거나
+    def retry_card(self, tid, cid, changes, author=None, defer=False):
+        """defer: start_card 와 같음. 끝난 카드를 다시 돌린다 (모델 · 예산 등을 바꿔서). 앞선 시도의 결과는 카드에서 뗀다 — 새 시도가 중지되거나
         끊겨도 다른 목표의 결과가 지금 카드의 것으로 보이지 않게. 파일은 새 시도의 기록을 저장한 뒤에만 지운다 (저장에 실패하면 앞선 결과가
         그대로 남게). 그 사이에 끊겼으면 일꾼이 붙을 때(attach_card) 정리한다."""
         from . import cards as _cards
@@ -2560,7 +2588,8 @@ class Store:
             card.update(changes, lost=0, status="queued", error=None, message=None, ended_at=None)
             self._open_wave(t, card)
             self._drop_result(card)
-            self._give_lease(t, card, author)
+            if not defer:
+                self._give_lease(t, card, author)
             self._save(t)
             try:
                 self._fresh_card_dir(t, card)
@@ -2626,13 +2655,13 @@ class Store:
 
     def attach_card(self, tid, cid, lid):
         """일꾼 프로세스가 실행권에 자기 자리를 적는다 → 카드, 실행권을 잃었으면 None."""
-        from . import cards as _cards
+        from . import cards as _cards, runs as _runs
         with self._card_edit(tid) as (t, save):
             card = self._valid(t, cid, lid)
             if not card or card["lease"].get("pid"):
                 return None
             card["lease"].update(host=socket.gethostname(), pid=os.getpid(), started=_pid_started(os.getpid()),
-                                 until=time.time() + _cards.lease_seconds())
+                                 until=time.time() + _cards.lease_seconds(), **_runs.space_info())
             self._fresh_card_dir(t, card)
             save()
             return copy.deepcopy(card)
@@ -2715,6 +2744,28 @@ class Store:
             save()
             return True
 
+    def stop_card(self, tid, cid, author=None):
+        """카드 하나를 멈춘다 → 그 뒤의 상태. 시작 전(재시도 대기 포함)이면 바로 닫고('stopped'), 도는 중이면 그 시도에 중지를 적는다('running').
+        상태 확인과 기록이 한 잠금 안이라 띄우기(claim_card) · 거두기(expire_card)와 겹쳐도 요청이 사라지지 않는다 — 거두는 쪽은 적힌 요청을 보고 닫는다."""
+        from . import cards as _cards, runs as _runs
+        with self._card_edit(tid) as (t, save):
+            card = _cards.find_card(t, cid)
+            if card.get("task"):
+                raise DevTrackError("작업으로 맡긴 카드입니다 — 그 작업을 취소하세요: devtrack cancel {}".format(card["task"]),
+                                    en="This card is a separate task — cancel that task: devtrack cancel {}".format(card["task"]))
+            if card["status"] == "queued":
+                self._log(t, ("Stop requested: {}" if _lang.task_lang(t) == "en" else "카드 중지 요청: {}").format(card["id"]),
+                          kind="warning", author=author, meta={"card": card["id"]})
+                self._close_card(t, card, "stopped", "stopped")
+                save()
+                return "stopped"
+            if card["status"] != "running":
+                raise DevTrackError("{} 은(는) 도는 중이 아닙니다 ({})".format(card["id"], _cards.STATES[card["status"]]),
+                                    en="Card {} is not running ({})".format(card["id"], card["status"]))
+            self._ask_run_stop(t, _runs.find_run(t, card["attempts"][-1]["run"]), author)
+            save()
+            return "running"
+
     def _card_task(self, t, card):
         """작업으로 맡긴 카드의 (작업, 상태). 없거나, 만들다 실패해 같은 번호를 다른 작업이 쓰고 있으면 (None, "deleted")."""
         try:
@@ -2760,12 +2811,13 @@ class Store:
         from . import cards as _cards
         from .runs import RUNNER
         T = _cards.texts(t)
+        ran = card["status"] == "running"  # 대기에서 닫히면 마지막 시도는 이미 끝난 앞선 시도다 — 그 결과를 덮지 않는다
         card.update(status=status, error=error, message=(message or "")[:500] or None, ended_at=now(), lease=None)
-        if card["attempts"] and card["attempts"][-1]["status"] != "lost":
+        if ran and card["attempts"] and card["attempts"][-1]["status"] != "lost":
             card["attempts"][-1].update(status=status, error=error)
         bad = status != "done"
         self._log(t, T["closed"].format(id=card["id"], state=T["states"][status], who=_cards.who(card), bits=_cards.bits(card, T)),
-                  kind="warning" if bad else "success", author=RUNNER, ref=card.get("task") or card["attempts"][-1]["run"],
+                  kind="warning" if bad else "success", author=RUNNER, ref=card.get("task") or (card["attempts"][-1]["run"] if card["attempts"] else None),
                   meta={"card": card["id"]})
         if t["status"] in ("cancelled", "done"):
             return
@@ -3889,7 +3941,7 @@ class Store:
                     "lang": _lang.task_lang(t),
                     "model": t.get("model"), "effort": t.get("effort"),
                     "review_of": of.get("task"), "review_same_session": bool(of.get("same_session")),
-                    "dedicated": _dedicated_brief(t, keep_done=True)}
+                    "dedicated": _dedicated_brief(t, keep_done=True), "orchestrate": bool(t.get("orchestrate"))}
             c = t.get("cancelled") or {}
             if t["status"] == "cancelled" and c.get("agent_ack") is False:
                 items.append(dict(base, type="cancelled", reason=c.get("reason", ""), ts=c.get("at")))
@@ -4288,7 +4340,7 @@ class Store:
                 "progress": t.get("progress", 0), "current_step": t.get("current_step", ""),
                 "repo": t.get("repo") or {}, "tags": t.get("tags") or [], "related": t.get("related") or [],
                 "model": t.get("model"), "effort": t.get("effort"),
-                "dedicated": _dedicated_brief(t), "fresh": t.get("fresh"),
+                "dedicated": _dedicated_brief(t), "orchestrate": bool(t.get("orchestrate")), "fresh": t.get("fresh"),
                 "review_loop": _loop_summary(t.get("review_loop")), "review_of": (t.get("review_of") or {}).get("task"),
                 "created_at": t["created_at"], "updated_at": t["updated_at"],
                 "completed_at": t.get("completed_at"),

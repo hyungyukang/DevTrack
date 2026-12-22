@@ -82,6 +82,7 @@ EN_LOG = [
     (r"모델 지정: (.*)", lambda g: "Model set: {}".format(g[0])),
     (r"(.+) 이\(가\) 작업을 맡았습니다", lambda g: "{} took the task".format(g[0])),
     (r"담당 AI 변경: (.+) → (.+)", lambda g: "Assigned AI: {} → {}".format(g[0], g[1])),
+    (r"감독 모드로 진행하기로 함", lambda g: "To be done in supervisor mode"),
     (r"전용 대화로 진행하기로 함", lambda g: "To be done in a dedicated conversation"),
     (r"전용 대화: (.+) 의 대화가 맡음", lambda g: "Dedicated conversation: a {} conversation took the task".format(g[0])),
     (r"전용 대화를 다른 대화로 옮김 \((.+)\)",

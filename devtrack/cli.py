@@ -282,7 +282,7 @@ def cmd_new(store, args):
         review={"reviewer": args.review_by, "rounds": args.review_rounds, "model": args.review_model,
                 "effort": args.review_effort, "doc": args.review_doc, "venue": args.review_venue}
         if args.review_by else None,
-        dedicated=args.dedicated,
+        dedicated=args.dedicated, orchestrate=args.orchestrate,
     )
     if not queued:  # AI 가 스스로 만들어 진행하는 작업 — 이 세션이 맡은 작업으로 적어 둔다
         _note_session(store, t["id"])
@@ -293,7 +293,14 @@ def cmd_new(store, args):
         _info(DEDICATED_HINT.format(t["id"]))
     elif args.dedicated:
         _info("→ 전용 대화로 진행: " + _dedicated_how(t["id"], t.get("agent")))
+    if args.orchestrate and not queued:
+        _info(_orchestrate_line(t["id"]))
     _out(args, t, t["id"])
+
+
+def _orchestrate_line(tid):
+    """감독 모드 작업의 AI 에게: 감독 규칙을 읽고 진행 (inbox · start · show)."""
+    return "→ 감독 모드: /orchestrate {} 스킬로 진행 (스킬이 없으면 devtrack rules orchestrate 를 읽고 그대로)".format(tid)
 
 
 def _check_model(store, tid, args):
@@ -340,6 +347,8 @@ def cmd_start(store, args):
                     ", ".join("{} {}".format(o["id"], o["title"]) for o in others)))
         if _lang_line(t):
             _info(_lang_line(t))
+        if t.get("orchestrate"):
+            _info(_orchestrate_line(t["id"]))
         for line in _related_note_lines(store, t):
             _info(line)
 
@@ -677,6 +686,7 @@ def cmd_delegate(store, args):
         raise DevTrackError("--wave 는 1 이상의 번호입니다", en="--wave must be 1 or more")
     goal = (_text(args.goal, args.goal_file) or "").strip()
     cards.sweep(store, normalize_task_id(args.task))
+    defer = runs.sandboxed()  # Codex 실행기의 샌드박스 안 — 여기서 띄우면 이 실행이 끝날 때 함께 죽는다
     t = store.load(args.task)
     base = (t.get("repo") or {}).get("path")
     if goal:
@@ -702,7 +712,7 @@ def cmd_delegate(store, args):
             model, effort = aicli.pick(ai, tier, args.model or (old["model"] if keep and not tier else None),
                                        args.effort or (old["effort"] if keep and not tier else None), default="medium")
             changes.update(agent=ai, tier=tier, model=model, effort=effort)
-        card = store.retry_card(t["id"], old["id"], changes, author=args.author)
+        card = store.retry_card(t["id"], old["id"], changes, author=args.author, defer=defer)
     else:
         if not args.to or not goal:
             raise DevTrackError("--to <AI> 와 --goal \"…\" 이 필요합니다", en="--to <AI> and --goal \"…\" are required")
@@ -716,16 +726,17 @@ def cmd_delegate(store, args):
                      "budget": cards.BUDGETS[tier or "medium"], "minutes": cards.MINUTES[tier or "medium"], "write": "none"}, **changes)
         if args.as_task:
             return _delegate_task(store, args, t, spec)
-        card = store.start_card(t["id"], spec, author=args.author)
-    card = cards.launch(store, t["id"], card)
+        card = store.start_card(t["id"], spec, author=args.author, defer=defer)
+    if not defer:
+        card = cards.launch(store, t["id"], card)
     if args.json:
         _out(args, card)
     else:
         print(card["id"])
-        if card["status"] == "running":
-            _info("{} {} 시작 (묶음 {}) → {} · {:g}분 · 예산 {} — 묶음이 끝나거나 문제가 생기면 [실행 알림] 이 옵니다. "
+        if card["status"] in ("queued", "running"):
+            _info("{} {} {} (묶음 {}) → {} · {:g}분 · 예산 {} — 묶음이 끝나거나 문제가 생기면 [실행 알림] 이 옵니다. "
                   "더 맡길 카드가 없으면 여기서 턴을 마치세요 (보기: devtrack cards {})".format(
-                      t["id"], card["id"], card["wave"], cards.who(card), card["minutes"], usage.fmt_tokens(card["budget"]), t["id"]))
+                      t["id"], card["id"], "대기 — devtrack watch 가 곧(30초 안) 띄움" if card["status"] == "queued" else "시작", card["wave"], cards.who(card), card["minutes"], usage.fmt_tokens(card["budget"]), t["id"]))
             if card["write"] == "worktree" and gitops.changed_paths(base):
                 _info("주의: 저장소에 커밋하지 않은 변경이 있습니다 — 카드의 worktree 는 마지막 커밋에서 시작하므로 그 변경이 없습니다")
         elif card["status"] == "failed":
@@ -773,21 +784,15 @@ def _card_lines(store, t, c, report=False):
 def cmd_cards(store, args):
     """카드 게시판: 묶음마다 상태, --wave · 카드 ID 를 주면 결과 보고까지."""
     tid = normalize_task_id(args.task)
-    if not os.environ.get(cards.WORKER_ENV):
+    if not os.environ.get(cards.WORKER_ENV) and not args.stop:  # 멈추려는 대기 카드를 먼저 띄우지 않게
         cards.sweep(store, tid)
     t = store.load(tid)
     have = t.get("cards") or []
     if args.card:
         c = cards.find_card(t, args.card)
         if args.stop:
-            if c.get("task"):
-                raise DevTrackError("작업으로 맡긴 카드입니다 — 그 작업을 취소하세요: devtrack cancel {}".format(c["task"]),
-                                    en="This card is a separate task — cancel that task: devtrack cancel {}".format(c["task"]))
-            if c["status"] != "running":
-                raise DevTrackError("{} 은(는) 도는 중이 아닙니다 ({})".format(c["id"], cards.STATES[c["status"]]),
-                                    en="Card {} is not running ({})".format(c["id"], c["status"]))
-            store.request_run_stop(tid, c["attempts"][-1]["run"], author=args.author)
-            print("{} {} 중지를 요청했습니다 (몇 초 안에 멈춤)".format(tid, c["id"]))
+            done = store.stop_card(tid, c["id"], author=args.author) == "stopped"
+            print("{} {} {}".format(tid, c["id"], "중지됨 (시작 전)" if done else "중지를 요청했습니다 (몇 초 안에 멈춤)"))
             return 0
         have = [c]
     elif args.stop:
@@ -1598,7 +1603,7 @@ def _sent_lines(it):
 
 
 def _format_inbox(items):
-    out = []
+    out, led = [], set()
     for it in items:
         if it["type"] == "new_task":
             who = "담당 미정 — 먼저 시작한 AI 가 맡음" if is_unassigned(it.get("agent")) else "담당 " + it["agent"]
@@ -1685,6 +1690,10 @@ def _format_inbox(items):
                 out.append(_indent("코멘트: " + it["comment"]))
             if it["decision"] == "approved" and it.get("has_action"):
                 out.append(_indent("→ devtrack apply {task_id} {id}".format(**it)))
+        # 어떤 입력으로 깨어나도(카드 묶음 알림 · 메시지 · 결정) 새 대화가 감독 규칙부터 읽게 — 작업마다 한 번
+        if it.get("orchestrate") and it["type"] not in NOTICE_TYPES and it["task_id"] not in led:
+            led.add(it["task_id"])
+            out.append(_indent(_orchestrate_line(it["task_id"])))
     return out
 
 
@@ -2102,6 +2111,7 @@ RULE_TOPICS = [
     ("decisions", "사용자 결정이 도착하는 방법", "결정 받기 · 작업 도중 취소 · 삭제 (hook)"),
     ("ask", "다른 AI 에게 짧게 묻기", "devtrack ask · council — 자문 · 구조화 토론을 언제 · 어떻게"),
     ("cards", "카드로 나눠 맡기기", "devtrack delegate · cards — 일을 카드로 나눠 다른 AI 에게 맡기기"),
+    ("orchestrate", "감독 모드", "감독 모드 — 나눌지 판단 · 카드 계획 · 배분 · 통합 · 검증 · 새 대화로 이어 가기 (/orchestrate)"),
     ("runs", "오래 걸리는 실행", "devtrack run — 백그라운드 실행 · 중간 확인 · 멈춤 의심 · Slurm"),
     ("claude-md", "에 넣을 내용", "CLAUDE.md · AGENTS.md 에 넣을 문구"),
 ]
@@ -2459,7 +2469,7 @@ def _watch_prompt(agent, tid, items, fresh=False, gaps=None):
     ]
     if fresh:
         lines += [
-            "이 작업의 이전 대화는 이어 가지 않고 새 대화로 시작했습니다 (사용자가 devtrack watch --fresh 로 정함). "
+            "이 작업의 이전 대화는 이어 가지 않고 새 대화로 시작했습니다 (devtrack watch --fresh). "
             "먼저 devtrack show {0} --brief 로 인계 메모 · 상태 · 주요 결과물을 읽고, 메모 뒤에 쌓인 기록은 "
             "devtrack show {0} 의 최근 기록에서 확인하세요. 메모의 '결정 · 사용자 지시' 와 '주의할 점' 을 그대로 따르고, "
             "파일은 이번 입력에 필요한 것만 엽니다.".format(tid),
@@ -2506,7 +2516,7 @@ def _stop_reason(store, tid):
 
 def _handoff_prompt(agent, tid, gaps):
     return "\n".join([
-        "DevTrack: 사용자가 {} 작업의 다음 입력부터 이 대화를 이어 가지 않고 새 대화로 시작하게 했습니다 "
+        "DevTrack: {} 작업의 다음 입력부터 이 대화를 이어 가지 않고 새 대화로 시작합니다 "
         "(devtrack watch --fresh). 새 대화는 이 대화를 보지 못하고 인계 메모(devtrack show {} --brief)부터 읽습니다.".format(tid, tid),
         "이번 실행에서는 다른 일은 하지 말고 인계 메모만 최신으로 써 주세요 (지금 메모에서 빠진 것: {}).".format(", ".join(gaps)),
         "",
@@ -3123,7 +3133,7 @@ def _muse_run(store, args, agent, tid, items, exe, extra, default_cwd, tick, res
         return None
     want_model, want_effort = models.task_spec(t)
     spec = models.spec_label(want_model, want_effort)
-    fresh = bool(t.get("fresh"))
+    fresh = t.get("fresh")
     mark = stop_mark(t)
 
     def stop():
@@ -3367,14 +3377,16 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
     want_model, want_effort = models.task_spec(t)
     spec = models.spec_label(want_model, want_effort)
     kind, exe = runner or (None, None)
-    fresh = bool(t.get("fresh"))  # watch --fresh: 이전 대화를 이어 가지 않고 인계 메모부터 읽는 새 대화로
-    prompt = _watch_prompt(agent, tid, items, fresh=fresh)
+    fresh = t.get("fresh")  # watch --fresh: 이전 대화를 이어 가지 않고 인계 메모부터 읽는 새 대화로
+    prompt = _watch_prompt(agent, tid, items, fresh=bool(fresh))
     tmpdir = tempfile.mkdtemp(prefix="devtrack-watch-")
     last_msg = os.path.join(tmpdir, "last-message.txt")
     # watch 를 실행한 쪽(예: Claude 대화)의 세션 ID 가 넘어가면 실행한 AI 의 작업이 그 세션 것으로 적힌다
     env = {k: v for k, v in os.environ.items()
            if k not in SESSION_ENV + ("DEVTRACK_MODEL", "DEVTRACK_EFFORT", "CLAUDE_EFFORT")}
     env.update({"DEVTRACK_AGENT": agent, "DEVTRACK_DATA": store.root, "DEVTRACK_TASK": tid, "DEVTRACK_WATCH": "1"})
+    if runs.pid_space():  # 샌드박스 안인지 알 수 있게 (runs.sandboxed)
+        env[runs.PIDNS_ENV] = runs.pid_space()
     env["PATH"] = os.path.join(REPO_ROOT, "bin") + os.pathsep + env.get("PATH", "")
     if kind:  # 지정 모델로 실행한다 — 실행된 AI 의 devtrack 명령이 모델 확인에 쓴다
         if want_model:
@@ -3594,11 +3606,12 @@ def _watch_stopped(store, agent, tid, stopped):
 
 
 def _fresh_done(store, agent, tid, fresh):
-    """watch --fresh 로 예약한 새 대화를 열었음 — 표시를 풀고 기록한다 (다음 입력부터는 이 새 대화를 이어 감)."""
+    """watch --fresh 로 예약한 새 대화를 열었음 — 그 예약(fresh)만 풀고 기록한다. 새 대화가 도는 동안 다시 예약했으면(감독이 다음 묶음을
+    맡긴 뒤) 그 예약은 남아 다음 입력도 새 대화로 간다."""
     if not fresh:
         return
     try:
-        store.set_fresh(tid, on=False, log=False)
+        store.set_fresh(tid, on=False, log=False, only=fresh)
     except DevTrackError:
         return
     _watch_log(store, tid, "새 {} 대화로 시작했습니다 — 이전 대화는 이어 가지 않고 인계 메모부터 읽습니다".format(agent),
@@ -3625,6 +3638,7 @@ def _watch_fresh(store, args):
     elif gaps:
         lines.append("  인계 메모가 최신이 아니어서({}) 새 대화를 열기 전에 이전 {} 대화가 메모부터 정리합니다 (호출 한 번)".format(
             ", ".join(gaps), " · ".join(agents)))
+        lines.append("  지금 메모의 그 칸을 채우면 이 호출은 하지 않습니다 (devtrack note {} - 로 저장, 할 말이 없으면 '없음')".format(tid))
     else:
         lines.append("  인계 메모가 최신이라 이전 대화를 거치지 않고 바로 새 대화를 엽니다")
     d = dedication(t)
@@ -3768,6 +3782,10 @@ def cmd_watch(store, args):
                         _watch_run(store, args, agent, tid, pending, runner, extra, default_cwd, tick=box_tick)
                     finally:
                         listening.set("waiting")
+                    try:  # 샌드박스 안의 감독이 '대기' 로 둔 카드를 바로 띄운다 — --once 는 여기서 끝난다
+                        cards.sweep(store, tid)
+                    except (DevTrackError, OSError, ValueError):  # 작업이 지워짐 등 — 대기는 계속
+                        pass
             if args.once:
                 return 0
             _info("다음 입력을 기다리는 중…")
@@ -3902,6 +3920,14 @@ def _dedicated_text(t):
     return "맡을 대화 기다리는 중 — " + _dedicated_how(t["id"], t.get("agent"))
 
 
+def _show_supervision(t):
+    """감독 모드 · 카드 줄 (show · show --brief — 새 대화가 된 감독이 게시판부터 보게)."""
+    if t.get("orchestrate"):
+        print("  감독 모드: 켬 — 규칙: /orchestrate {} 또는 devtrack rules orchestrate".format(t["id"]))
+    if t.get("cards"):  # 다른 AI 에게 맡긴 카드 (devtrack delegate)
+        print("  카드: {}개 — {} (devtrack cards {})".format(len(t["cards"]), cards.counts_text(t["cards"], cards.texts("ko")), t["id"]))
+
+
 def _show_brief(store, t):
     """다른 작업 · 다음 대화가 이 작업을 참고할 때 먼저 읽는 짧은 보기: 상태 · 주요 결과물 · 인계 메모."""
     print("{}  {}".format(t["id"], t["title"]))
@@ -3926,6 +3952,7 @@ def _show_brief(store, t):
         print("  열린 문제: " + " · ".join("{} {}".format(i["id"], i["title"]) for i in opened[:5]))
     arts = t.get("artifacts", [])
     docs = [a for a in arts if a.get("kind") in BRIEF_KINDS and a.get("category") != "source" and not a.get("parent")]
+    _show_supervision(t)
     if docs:
         print("  주요 결과물 (리포트 · 문서):")
         for a in docs[-5:]:
@@ -4041,8 +4068,7 @@ def cmd_show(store, args):
               + " (devtrack runs {})".format(t["id"]))
     if t.get("card_of"):
         print("  카드: {} 에서 나눈 {} — 끝나면 그 작업의 AI 에게 알려집니다".format(t["card_of"]["task"], t["card_of"]["card"]))
-    if t.get("cards"):  # 다른 AI 에게 맡긴 카드 (devtrack delegate)
-        print("  카드: {}개 — {} (devtrack cards {})".format(len(t["cards"]), cards.counts_text(t["cards"], cards.texts("ko")), t["id"]))
+    _show_supervision(t)
     asks = t.get("asks") or []
     if asks:  # 다른 AI 에게 물은 것 (devtrack ask · council)
         tot = usage.total(usage.ask_sessions(t))
@@ -4426,6 +4452,9 @@ def build_parser():
     sp.add_argument("--dedicated", action="store_true",
                     help="전용 대화로 진행 — 한 대화가 이 작업만 맡고 다른 대화 · 실행기는 받지 않음 (오래 걸리는 작업). "
                          "--queued 가 아니면 이 대화가 맡는다")
+    sp.add_argument("--orchestrate", action="store_true",
+                    help="감독 모드 — 담당 AI 가 감독이 되어 일을 나눌지 정하고, 나누면 카드로 다른 AI 에게 맡긴 뒤 합친다 "
+                         "(규칙: devtrack rules orchestrate)")
     sp.add_argument("--review-by", metavar="AI", help="개발이 끝나면 이 AI 에게 리뷰받기 (예: Codex) — 커밋 승인 요청 전에 "
                                                       "devtrack review-request 로 리뷰를 통과해야 함")
     sp.add_argument("--review-rounds", type=int, help="리뷰 최대 횟수 (기본 {})".format(REVIEW_ROUNDS_DEFAULT))

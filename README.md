@@ -142,6 +142,7 @@ To use it from anywhere, link it into your PATH: `ln -s "$PWD/bin/devtrack" ~/bi
   At the top right: **Mark as done** (moves an unfinished task to done, with an optional note) · **Cancel task** (a cancelled task can be restarted with **Resume task**) · **Delete**.
   The assigned AI and the model and effort set for the task (click either to change). The assigned AI can be a name you type (e.g. `Claude-long`),
   and a long task can be put in a **dedicated conversation** — one conversation works on it alone while other conversations keep the other tasks.
+  With **supervisor mode** on in a new task, the assigned AI splits large work into cards for Claude, Codex and Muse and merges the results (`devtrack new --orchestrate`).
   A task set to get a review has an **AI review** / **AI journal review** box: each round's verdict, open findings, the reviewed changes (and for papers the response and the review & response record).
   For a task not started yet, it shows whether the assigned AI is waiting for web instructions right now (wait mode · `devtrack watch`) and, if not, how to wake it (local server mode)
 - **Approvals** — open the commit diff or the report, then **Approve / Request changes / Reject** with a comment

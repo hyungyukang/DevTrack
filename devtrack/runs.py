@@ -540,7 +540,7 @@ class Monitor(object):
 
     # -------------------------------------------------------------- 시작
     def begin(self):
-        runner = {"pid": os.getpid(), "host": socket.gethostname()}
+        runner = {"pid": os.getpid(), "host": socket.gethostname(), **space_info()}
         if self.mode == "process":
             if not self.log_path:
                 self.log_path = os.path.join(self.store.root, ".agent", "runs", self.tid, self.rid + ".log")
@@ -891,6 +891,66 @@ def monitor(store, tid, rid):
 
 
 # ---------------------------------------------------------------------------- 기다리기 · 중지 · 끊긴 감시
+INIT_SPACE = "pid:[4026531836]"  # 컴퓨터 전체의 프로세스 번호 공간 (리눅스 커널의 고정값) — 여기서는 모든 샌드박스의 프로세스가 보인다
+PIDNS_ENV = "DEVTRACK_PIDNS"  # devtrack watch 가 띄운 AI 에게 알려 주는, 실행기의 프로세스 번호 공간
+
+
+def pid_space():
+    """이 프로세스의 프로세스 번호 공간 (Linux 의 PID 네임스페이스, 모르면 None)."""
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+
+
+def sandboxed():
+    """실행기(devtrack watch)와 프로세스 번호 공간이 다른 샌드박스 안인가 (codex exec). 여기서 띄운 백그라운드 프로세스는 샌드박스가 끝나면
+    함께 죽고, 바깥 프로세스는 번호로 찾을 수 없어 살아 있어도 죽은 것으로 보인다 — 카드를 띄우거나 끊김을 판단하지 않는다."""
+    outer = os.environ.get(PIDNS_ENV)
+    return bool(outer) and pid_space() not in (None, outer)
+
+
+def space_info():
+    """실행기 · 실행권 기록에 적는 번호 공간: ns (이 프로세스의 것) · outer (샌드박스 안이면 그 바깥 실행기의 것 — 거기서는 이 프로세스가 보인다)."""
+    out = {"ns": pid_space()}
+    if sandboxed():
+        out["outer"] = os.environ[PIDNS_ENV]
+    return out
+
+
+def foreign(rec):
+    """기록(실행기 · 실행권)의 프로세스 번호가 지금과 다른 번호 공간의 것인가 — 그 번호로 신호를 보내면 엉뚱한 프로세스가 맞는다."""
+    here = pid_space()
+    return bool(here and rec.get("ns") and rec["ns"] != here)
+
+
+def proc_alive(rec):
+    """이 컴퓨터의 기록(pid · ns)이 가리키는 프로세스가 살아 있는가. 여기서 알 수 없으면 None (다른 샌드박스 안 · ns 가 없는 예전 기록).
+    다른 번호 공간의 것은 그 공간을 품은 쪽 — 컴퓨터 전체의 공간이나 기록에 적힌 바깥(outer, 컨테이너 안의 실행기) — 에서만 없다고 판단한다."""
+    if foreign(rec):
+        return _in_space(rec["ns"], int(rec["pid"])) if pid_space() in (INIT_SPACE, rec.get("outer")) else None
+    if not rec.get("ns") and sandboxed():
+        return None
+    return pid_alive(rec["pid"])
+
+
+def _in_space(ns, pid):
+    """번호 공간 ns 안에서 pid 번인 프로세스가 있는가 (그 공간을 품은 공간에서만 부른다)."""
+    for x in os.listdir("/proc"):
+        if not x.isdigit():
+            continue
+        try:
+            with open("/proc/{}/status".format(x), encoding="utf-8", errors="replace") as fh:
+                ids = next((ln.split()[1:] for ln in fh if ln.startswith("NSpid:")), [])
+            if len(ids) > 1 and int(ids[-1]) == pid and os.readlink("/proc/{}/ns/pid".format(x)) == ns:
+                return True
+        except PermissionError:  # 다른 사용자의 샌드박스
+            continue
+        except (OSError, ValueError):  # 그 사이 끝남
+            continue
+    return False
+
+
 def check_lost(store, tid=None):
     """이 컴퓨터에서 실행기가 없어진 실행을 '감시 끊김' 으로 (실행기가 죽었거나 컴퓨터가 다시 켜짐). 고친 수."""
     host, n = socket.gethostname(), 0
@@ -898,7 +958,7 @@ def check_lost(store, tid=None):
     for t in tasks:
         for r in t.get("runs") or []:
             rn = r.get("runner") or {}
-            if r.get("status") not in ACTIVE or rn.get("host") != host or not rn.get("pid") or pid_alive(rn["pid"]):
+            if r.get("status") not in ACTIVE or rn.get("host") != host or not rn.get("pid") or proc_alive(rn) is not False:
                 continue
             # 실행기가 막 끝을 기록하고 끝났을 수 있으니 다시 읽어 본다
             fresh = find_run(store.load(t["id"]), r["id"])
@@ -908,7 +968,7 @@ def check_lost(store, tid=None):
             W = texts(en)
             pid = r.get("pid")
             if r.get("mode") in ("process", "pid") and pid:
-                state = W["lost_alive" if pid_alive(pid) else "lost_gone"].format(pid=pid)
+                state = W["lost_alive" if not foreign(rn) and pid_alive(pid) else "lost_gone"].format(pid=pid)
             else:
                 state = W["lost_unknown"]
             store.run_update(t["id"], r["id"], fields={"status": "lost", "ended_at": _now()},
@@ -997,7 +1057,11 @@ def stop(store, tid, rid, author, out=print):
     tid = store.load(tid)["id"]
     rn = run.get("runner") or {}
     here = rn.get("host") == socket.gethostname()
-    if here and rn.get("pid") and pid_alive(rn["pid"]):
+    alive = proc_alive(rn) if here and rn.get("pid") else False
+    if alive is None:
+        out("{} 의 실행기는 이 샌드박스에서 보이지 않습니다 — 실행기가 다음 확인 때 멈춥니다".format(label(run)))
+        return 0
+    if alive:
         deadline = time.time() + STOP_GRACE + 10
         while time.time() < deadline:
             run = find_run(store.load(tid), rid)
@@ -1011,7 +1075,7 @@ def stop(store, tid, rid, author, out=print):
         out("{} 의 실행기는 다른 컴퓨터({})에 있습니다 — 그 실행기가 다음 확인 때 멈춥니다".format(label(run), rn["host"]))
         return 0
     # 실행기가 없음: 이 컴퓨터의 프로세스면 직접 멈추고 기록
-    pid = run.get("pid")
+    pid = None if foreign(rn) else run.get("pid")  # 다른 번호 공간의 명령은 그 공간과 함께 끝났다
     if run.get("mode") == "process" and pid and pid_alive(pid):
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:

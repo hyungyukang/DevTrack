@@ -106,6 +106,15 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   보통 실행 알림은 `run_update` 가 끈다. 도는 카드가 있는 묶음에 카드를 더하면 알림 상태를 그대로 둔다(`_open_wave`). 중지 · 작업 취소는 Monitor 와
   일꾼(`STOP_CHECK`)이 함께 보고 `finish_card` 가 잠금 안에서 다시 본다(`cards.stop_wanted`). 일꾼 환경의 `DEVTRACK_CARD` 가 있으면 cli 가 기록 명령을 거절한다. `--as-task` 작업은 `card_of`, 끝나면 `edit()` 가 카드를 닫음.
   Claude 의 쓰기 범위는 지시뿐이다(이 서버에 bwrap 이 없음 — Codex · Muse 는 자기 샌드박스). 웹 `cardsBoard` · `CARD_STATE` · `CARD_ERROR` (상태 · 까닭을 더하면 함께)
+- 감독 모드: 작업의 `orchestrate`(true, `create_task(orchestrate=)` — `new --orchestrate` · 서버 · 웹 `orchestrateField` · 우편함 `감독 모드: 켬`). 담당은 정해져 있어야 하고
+  Muse 는 안 됨(`store.check_supervisor` ↔ app.js `submitNewTask`). inbox 는 작업마다 한 번 `_orchestrate_line` 을 붙인다 — 새 작업뿐 아니라 카드 묶음 알림 · 메시지 · 결정에도
+  (새 대화가 어떤 입력으로 깨어나도 규칙부터 읽게). 규칙 본문은 AGENT_PROTOCOL 의 '감독 모드' 절 하나이고 스킬 `orchestrate` 는 그것을 불러 따르기만 한다 — 두 곳에 적지 말 것.
+  이어 가기는 게시판 + 인계 메모: 틀 · `note_handoff_gaps` 에 `카드 계획` 칸(`PLAN_SECTION`)이 더해지고, 카드 · 묶음 자동 기록(meta `card` · `wave`)은 메모 뒤 기록으로 세지 않는다
+  (세면 `watch --fresh` 마다 이전 대화를 한 번 더 부른다). 데모 T-0006.
+  Codex 감독: `codex exec` 의 샌드박스는 프로세스 번호 공간이 따로라 그 안에서 띄운 일꾼은 실행이 끝날 때 함께 죽고, 바깥 프로세스는 죽은 것으로 보인다. watch 가 `DEVTRACK_PIDNS` 로
+  자기 공간을 알려 주고 `runs.sandboxed()` 면 delegate 는 카드를 '대기' 로만 두며(`defer`) `cards.sweep` 은 아무것도 하지 않는다 — 띄우기는 watch 가 입력 하나를 처리한 직후(`--once` 도)와 `_CardsWatch` 가 한다.
+  실행기 · 실행권에 `ns` 를 적고 `runs.proc_alive` 가 같은 공간이면 번호로, 그 공간을 품은 곳(`INIT_SPACE` · 기록의 `outer` = 샌드박스를 띄운 실행기의 공간)이면 NSpid 로 보며, 알 수 없으면 None(끊김으로 판단하지 않음).
+  `foreign` 인 번호에는 신호를 보내지 않는다. 새 대화 예약(`fresh`)은 `id` 가 있어 실행기가 쓴 예약만 푼다(`set_fresh(only=)`)
 - 작업별 AI 모델: `devtrack/models.py` — 작업의 `model` · `effort`, 이름 정리(`normalize_model`), 맞는지(`spec_matches`),
   고를 수 있는 목록(`catalog()` → `index.json` 의 `models`: Claude Code 의 `~/.claude/cache/model-catalog/*-cc.json` + Codex 의 `~/.codex/models_cache.json`, 웹은 `setModelCatalog`)과
   (Claude: `claude_models` 가 `_parse_claude_catalog` 로 `section: main` 만, `min_claude_code_version` 이 설치한 판(`claude_cli_version` — claude 링크의
@@ -338,6 +347,9 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
   일꾼 `kill -9`(한 번 다시, 두 번째는 실패) · 만료 뒤 늦은 등록(버림 — 아직 거두기 전에도) · 실행기만 `kill -9` 뒤 중지 · 일꾼 시작 실패 · 도는 묶음에 카드 추가(첫 실패 알림 유지) · HTML 결과 파일(`.bin` · 내려받기) · `--as-task` · `--retry` 중 저장 오류 · 갱신을 쓴 직후 멈춘 일꾼 · 여러 프로세스의 동시 `sweep`(재시도 하나) · 동시 4번째 / 13번째 카드 거절 · 일꾼의 `delegate` 거절 ·
   묶음 알림 횟수 · `--retry` · `--stop` · 작업 취소 · 삭제 · `worktree`(원본 그대로) · `--as-task` 완료 / 취소 · 영어 작업을 본다. 실제 CLI 는 `--tier small` 로 하나씩,
   `watch --claude --once` 가 띄운 감독 대화가 `[실행 알림]` 으로 깨어나는지. 웹은 데모 T-0006 의 **카드 게시판** (결과 펼치기 · 390px · 다크 · 영어 · 정적)
+- 감독 모드 변경 후: 임시 데이터에서 `new --orchestrate`(누구나 · Muse 는 거절) → inbox · `start` · `show --brief` 의 `감독 모드` 줄, 카드 묶음 알림만 있는 inbox 에도 그 줄,
+  웹 붙여 넣기 지시문 ↔ `mailbox.parse_issue` 왕복, 가짜 claude 의 `watch --claude` 로 맡김 → 메모 → `watch --fresh` → 묶음 알림이 이전 대화를 거치지 않고 새 대화를 여는지.
+  실제 AI 로는 작은 연습 작업 하나만 (계획 → 카드 → 새 대화 → 통합 → 보고)
 - 실행 감시(`runs.py`) 변경 후: 임시 데이터에서 `DEVTRACK_RUN_POLL=0.2` 로 줄이고 `--every 0.05 --stall 0.1` 같은 짧은 값으로
   성공(`--progress`) · 실패 · 출력 없이 쉬는 명령(멈춤 의심 → 다시 움직임 → 문제 닫힘, `runs --wait` exit 4 → 0) · `--no-wait` + `inbox --wait` 깨어남 ·
   `runs --stop` · 사용자 취소(명령 종료, 알림 없음) · 실행기 `kill -9` 뒤 `runs`(감시 끊김) · `--pid` · `--fg --watch` · 영어 작업 문구,

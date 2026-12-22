@@ -11,6 +11,7 @@ DevTrack 에 기록하도록 고친 Claude Code 스킬입니다. `devtrack` 명�
 | `make-slides` | 논문 · 문서 · 작업으로 **PowerPoint 발표 자료** — 이야기 구성 · 시간 배분, 작업 · 연결된 작업의 그림, 발표자 노트, `devtrack pptx` (표준 라이브러리) + 미리보기 PDF 로 넘침 점검. K-Dense scientific-slides (MIT) 를 고친 것 (이미지 생성 API · 문헌 검색 없음) | 작업의 결과물: pptx + 같은 이름의 미리보기 PDF (웹에서 함께 보임) |
 | `make-poster` | 학회 **포스터** (A0 · A1 · 48x36in …) — 핵심 메시지 1–3개 · 300–800단어, 제목 띠 + 2–4단 블록, 단 채움 · 그림 해상도 점검, LaTeX 포스터도 선택. K-Dense latex-posters · pptx-posters (MIT) 를 고친 것 | 작업의 결과물: pptx + 미리보기 PDF |
 | `review-doc` | 논문 · 보고서 · 제안서(PDF · Word · LaTeX) 리뷰 → 문서 요약 · 목적 대비 미비한 부분 · 논리 · 문장/맞춤법 (과학 논문은 형식 · 선행 연구와의 차이 · 결론의 근거까지) → 보완 · 수정 항목 R1, R2… 를 **PDF 리포트**로 | 문서 리뷰 화면: 리뷰 의견 · 문서 요약 · 영역별 평가 · 원문 → 수정 제안, 리뷰 리포트(PDF) · 원본 보기, 리포트 확인 요청 |
+| `orchestrate` | **감독 모드** 작업의 감독: 나눌지 판단 → 카드 · 묶음 계획 → `devtrack delegate` 로 Claude · Codex · Muse 에게 맡김 → 결과 보고만 읽고 통합 → 검증 → 보고 · 승인 요청. 규칙 본문은 `devtrack rules orchestrate` 하나 (Claude · Codex 공용, 스킬은 그것을 불러 따름) | 작업 화면의 **감독 모드** 표시 · **카드 게시판** |
 
 ### 외부 스킬을 DevTrack 에 맞게 고친 것 (MIT, [NOTICE](NOTICE.md))
 
@@ -43,7 +44,7 @@ cp ~/devtrack/integrations/claude-skills/review-pr/SKILL.md ~/.claude/skills/rev
 `review-doc` 과 외부 스킬 네 개는 다른 스킬 없이 혼자 동작합니다 (메일 기능 없음). 필요한 것만 링크하세요.
 
 ```bash
-for s in review-doc visualize-doc write-paper make-slides make-poster prove-fix surgical-check adversarial-review deep-read; do
+for s in orchestrate review-doc visualize-doc write-paper make-slides make-poster prove-fix surgical-check adversarial-review deep-read; do
   mkdir -p ~/.claude/skills/$s
   ln -sf <DevTrack 저장소>/integrations/claude-skills/$s/SKILL.md ~/.claude/skills/$s/SKILL.md
 done
@@ -58,7 +59,7 @@ DevTrack 의 `devtrack pptx` 로 만듭니다. `review-doc` 과 저널 심사위
 **Codex 에서도** 같은 파일을 씁니다 (Codex 는 `allowed-tools` 를 무시하고, `${CLAUDE_SKILL_DIR}` 는 이 파일이 있는 폴더로 읽습니다).
 
 ```bash
-for s in review-pr review-doc visualize-doc write-paper make-slides make-poster prove-fix surgical-check adversarial-review deep-read; do
+for s in orchestrate review-pr review-doc visualize-doc write-paper make-slides make-poster prove-fix surgical-check adversarial-review deep-read; do
   mkdir -p ~/.codex/skills/$s
   ln -sf <DevTrack 저장소>/integrations/claude-skills/$s/SKILL.md ~/.codex/skills/$s/SKILL.md
 done

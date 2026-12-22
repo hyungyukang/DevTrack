@@ -723,7 +723,7 @@ function taskCard(t, { thumbs = false, links = false, repo = false, fresh = fals
     ${figs.length ? html`<div class="tc-thumbs">${figs.map((a) => html`<img src="${artifactUrl(a.task_id, a)}" alt="" loading="lazy" title="${a.title}">`)}</div>` : ''}
     <div class="tc-prog">${progressBar(t)}<span class="pct">${t.progress || 0}%</span></div>
     <div class="tc-meta">
-      <span>${agentLabel(t)}${dedicatedInfo(t) ? html` <span class="tc-ded" title="${dedicatedInfo(t).title}">${icon('lock')}${L('전용')}</span>` : ''}</span><span>${ago(t.updated_at)}</span>
+      <span>${agentLabel(t)}${dedicatedInfo(t) ? html` <span class="tc-ded" title="${dedicatedInfo(t).title}">${icon('lock')}${L('전용')}</span>` : ''}${t.orchestrate ? html` <span class="tc-ded" title="${L('담당 AI 가 감독이 되어 일을 나눠 맡기고 합칩니다')}">${icon('branch')}${L('감독')}</span>` : ''}</span><span>${ago(t.updated_at)}</span>
       ${t.pending_approvals ? html`<span class="flag amber">${icon('bell')}${L('승인§개수')} ${t.pending_approvals}</span>` : ''}
       ${t.open_issues ? html`<span class="flag ${t.max_severity >= 2 ? 'red' : 'orange'}">${icon('alert')}${L('문제')} ${t.open_issues}</span>` : ''}
     </div>`;
@@ -745,7 +745,7 @@ function taskRow(t) {
     <div class="tl-step">${now.text ? html`<span class="lbl">${now.label}</span>${now.text}` : html`<span class="muted">${L('기록 없음')}</span>`}</div>
     <div class="tl-side">
       <div class="tl-prog">${progressBar(t)}<span class="pct">${t.progress || 0}%</span></div>
-      <span>${agentLabel(t)}${ded ? html` <span class="tc-ded" title="${ded.title}">${icon('lock')}${L('전용')}</span>` : ''}</span><span>${ago(t.updated_at)}</span>
+      <span>${agentLabel(t)}${ded ? html` <span class="tc-ded" title="${ded.title}">${icon('lock')}${L('전용')}</span>` : ''}${t.orchestrate ? html` <span class="tc-ded" title="${L('담당 AI 가 감독이 되어 일을 나눠 맡기고 합칩니다')}">${icon('branch')}${L('감독')}</span>` : ''}</span><span>${ago(t.updated_at)}</span>
     </div>
   </a>`;
 }
@@ -1560,7 +1560,7 @@ function nowCard(t) {
 /** 작업 머리말의 담당 AI 표시 (전용 대화면 함께) — 끝나지 않은 작업은 눌러서 담당 AI · 전용 대화를 바꾼다 */
 function agentChip(t) {
   const d = dedicatedInfo(t);
-  const inner = html`${icon('cpu')} ${agentLabel(t)}${d ? html`<span class="th-dedicated ${d.bound ? 'bound' : ''}" title="${d.title}">${icon('lock')} ${d.label}</span>` : ''}`;
+  const inner = html`${icon('cpu')} ${agentLabel(t)}${d ? html`<span class="th-dedicated ${d.bound ? 'bound' : ''}" title="${d.title}">${icon('lock')} ${d.label}</span>` : ''}${t.orchestrate ? html`<span class="th-dedicated bound" title="${L('담당 AI 가 감독이 되어 일을 나눠 맡기고 합칩니다')}">${icon('branch')} ${L('감독 모드')}</span>` : ''}`;
   if (!ACTIVE.includes(t.status)) return html`<span title="${L('담당 AI')}">${inner}</span>`;
   return html`<button type="button" class="th-model set" data-action="task-agent" data-task="${t.id}" title="${L('담당 AI · 전용 대화')}">${inner}<span class="th-model-edit">${L('변경§버튼')}</span></button>`;
 }
@@ -1867,8 +1867,8 @@ function cardRow(t, c) {
       ${c.result || files.length ? html`<button class="btn btn-sm" data-action="card-result" data-key="${key}" aria-expanded="${open ? 'true' : 'false'}">${icon('file-text')} ${L('결과§카드')}</button>` : ''}
       ${c.answer ? html`<a class="btn btn-sm btn-ghost" href="${dir}/answer.md?v=${tries.length}" target="_blank" rel="noopener">${L('답 전문')}</a>` : ''}
       ${c.task ? '' : html`<a class="btn btn-sm btn-ghost" href="${dir}/card.md?v=${tries.length}" target="_blank" rel="noopener">${L('지시서')}</a>`}
-      ${running && run && !run.stop_requested ? (state.mode === 'live'
-        ? html`<button class="btn btn-sm btn-reject" data-action="run-stop" data-task="${t.id}" data-run="${run.id}">${icon('pause')} ${L('중지')}</button>`
+      ${(running && run && !run.stop_requested) || (c.status === 'queued' && !c.task) ? (state.mode === 'live'
+        ? html`<button class="btn btn-sm btn-reject" data-action="card-stop" data-task="${t.id}" data-card="${c.id}">${icon('pause')} ${L('중지')}</button>`
         : html`<button class="btn btn-sm btn-ghost" data-action="copy" data-copy="${stop}" title="${stop}">${icon('copy')} ${L('중지 명령')}</button>`) : ''}
     </div>
     ${open ? html`<div class="cb-result">${c.result ? html`<div class="markdown-body compact" data-card-result="${dir}/result.md?v=${encodeURIComponent(c.ended_at || '')}">${L('불러오는 중…')}</div>` : ''}
@@ -1954,6 +1954,20 @@ async function actRunStop(el) {
   try {
     await api(`api/tasks/${task}/runs/${run}/stop`, {});
     toast({ title: L('중지를 요청했습니다'), meta: `${task} ${run}`, tone: 'green' });
+    await poll({ force: true });
+  } catch (e) {
+    toast({ title: L('중지하지 못했습니다'), meta: e.message, tone: 'red' });
+    el.disabled = false;
+  }
+}
+
+async function actCardStop(el) {
+  const { task, card } = el.dataset;
+  if (!confirm(L('{card} 카드를 멈출까요? 시작 전이면 시작하지 않고, 도는 중이면 맡은 AI 가 종료됩니다.', { card }))) return;
+  el.disabled = true;
+  try {
+    await api(`api/tasks/${task}/cards/${card}/stop`, {});
+    toast({ title: L('중지를 요청했습니다'), meta: `${task} ${card}`, tone: 'green' });
     await poll({ force: true });
   } catch (e) {
     toast({ title: L('중지하지 못했습니다'), meta: e.message, tone: 'red' });
@@ -3094,6 +3108,7 @@ function viewNewTask({ q = {} } = {}) {
         ${agentField(LS.get('newAgent', 'Claude'))}
         <label class="field"><span>${L('우선순위')}</span><select name="priority"><option value="normal">${L('보통')}</option><option value="high">${L('높음')}</option><option value="low">${L('낮음')}</option></select></label>
       </div>
+      ${orchestrateField()}
       ${dedicatedField(false)}
       ${listenersSummary()}
       ${modelFields(LS.get('newAgent', 'Claude'))}
@@ -3208,6 +3223,12 @@ function syncAgentCustom(select) {
 function dedicatedField(on) {
   return html`<label class="check-field"><input type="checkbox" name="dedicated" value="1" ${on ? raw('checked') : ''}>
     <span><b>${L('전용 대화에서 진행')}</b> — ${L('오래 걸리는 작업용: 한 대화가 이 작업만 맡아 다른 작업과 섞이지 않습니다. 다른 작업은 다른 대화 · 실행기가 그대로 처리합니다.')}</span></label>`;
+}
+
+/** 감독 모드 칸 (새 작업 지시): 담당 AI 가 감독 — 나눌지, 누구에게 맡길지는 감독이 정한다 */
+function orchestrateField() {
+  return html`<label class="check-field"><input type="checkbox" name="orchestrate" value="1">
+    <span><b>${L('감독 모드')}</b> — ${L('담당 AI 가 감독이 되어 큰 일은 카드로 나눠 Claude · Codex · Muse 에게 맡기고 결과를 확인해 합칩니다. 작은 일이면 나누지 않고 혼자 합니다.')}</span></label>`;
 }
 
 /** 작업의 전용 대화 상태 (없으면 null) — 작업 파일의 dedicated · index 의 요약 둘 다 */
@@ -3433,6 +3454,12 @@ async function submitNewTask(ev) {
     return;
   }
   data.dedicated = !!data.dedicated;
+  data.orchestrate = !!data.orchestrate;
+  if (data.orchestrate && (isUnassigned(data.agent) || sameAgent(data.agent, 'Muse'))) { // store.check_supervisor 와 같은 규칙
+    toast({ title: L('감독할 AI 를 정해 주세요'), meta: L("'누구나' 와 Muse 는 감독이 될 수 없습니다 (예: Claude · Codex)"), tone: 'red' });
+    form.elements.agent.focus();
+    return;
+  }
   Object.assign(data, readModelFields(form.querySelector('[data-model-fields]:not([data-prefix])')));
   const rv = REVIEW_TYPES.includes(data.type) && data.review_by ? readModelFields(form.querySelector('[data-model-fields][data-prefix="review_"]')) : null;
   for (const k of ['model_pick', 'model_custom', 'review_model_pick', 'review_model_custom', 'review_effort']) delete data[k];
@@ -3481,7 +3508,7 @@ async function submitNewTask(ev) {
     relIds.length ? `--related ${relIds.join(' ')}` : '',
     modelArgs(data),
     reviewArgs(data),
-    data.dedicated ? '--queued --dedicated' : '',
+    data.dedicated || data.orchestrate ? '--queued' : '', data.dedicated ? '--dedicated' : '', data.orchestrate ? '--orchestrate' : '',
     data.instruction ? `-i ${shellQuote(data.instruction)}` : '',
   ].filter(Boolean).join(' ');
   const msg = [
@@ -3494,12 +3521,14 @@ async function submitNewTask(ev) {
     rels.length ? `관련 작업: ${rels.map((t) => `${t.id} ${t.title}`).join(', ')} (devtrack new 에 --related ${relIds.join(' ')})` : null,
     data.model || data.effort ? `모델: ${specLabel(data.model, data.effort)} (devtrack new 에 ${modelArgs(data)})` : null,
     data.review_by ? reviewMsgLine(data) : null,
+    data.orchestrate ? '감독 모드: 켬 (devtrack new 에 --orchestrate) — 담당 AI 가 감독이 되어 나눌지 정하고, 나누면 카드로 맡깁니다' : null,
     data.dedicated ? '전용 대화: 켬 (devtrack new 에 --dedicated) — 이 지시를 받은 대화가 이 작업 전용이 되어 이 작업만 합니다' : null,
     '',
     data.instruction ? `지시 내용:\n${data.instruction}` : '',
     '',
     'devtrack 으로 작업을 등록하고, 진행 단계·문제점·결과물을 기록하면서 진행해 주세요. 커밋/푸시 전에는 반드시 승인 요청을 올려 주세요.'
-      + (TYPE_SKILL[data.type] ? ` 이 유형은 /${TYPE_SKILL[data.type]} 스킬로 진행합니다.` : ''),
+      + (TYPE_SKILL[data.type] ? ` 이 유형은 /${TYPE_SKILL[data.type]} 스킬로 진행합니다.` : '')
+      + (data.orchestrate ? ' 감독 모드는 /orchestrate 스킬 (또는 devtrack rules orchestrate) 대로 진행합니다.' : ''),
   ].filter((x) => x !== null).filter((x, i, arr) => x !== '' || (arr[i - 1] !== '' && i > 0)).join('\n');
   openModal({
     title: L('{ai}에게 보낼 작업 지시', { ai }),
@@ -4042,6 +4071,7 @@ async function onAction(el, ev) {
     case 'fresh-off': return actFresh(el, false);
     case 'note-save': return actNote(el, 'save');
     case 'run-stop': return actRunStop(el);
+    case 'card-stop': return actCardStop(el);
     case 'card-result': { const { key } = el.dataset; if (!state.openCards.delete(key)) state.openCards.add(key); return render({ auto: true }); }
     case 'task-complete': return openCompleteTask(el.dataset.task);
     case 'task-complete-go': return actCompleteTask(el);

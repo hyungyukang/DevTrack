@@ -324,11 +324,13 @@ def deadline(store, tid, card):
 
 def lease_alive(store, tid, card):
     """카드의 실행권이 살아 있는가. 같은 컴퓨터면 프로세스가 사라진 것도 바로 안다."""
-    from .store import _pid_started, pid_alive
+    from . import runs
+    from .store import _pid_started
     le = card.get("lease") or {}
-    if le.get("pid") and le.get("host") == socket.gethostname() \
-            and (not pid_alive(le["pid"]) or le.get("started") != _pid_started(le["pid"])):
-        return False
+    if le.get("pid") and le.get("host") == socket.gethostname():
+        alive = runs.proc_alive(le)  # None: 이 샌드박스에서는 알 수 없음 — 기한으로만 본다
+        if alive is False or (alive and not runs.foreign(le) and le.get("started") != _pid_started(le["pid"])):
+            return False
     return deadline(store, tid, card) > time.time()
 
 
@@ -346,10 +348,11 @@ def _told_to_stop(store, tid, cid):
         return True
 
 
-def _kill_orphan(child, host):
+def _kill_orphan(child, lease):
     """실행권을 잃은 시도가 남긴 CLI 를 멈춘다 (이 컴퓨터 · 번호를 다시 쓴 다른 프로세스가 아닐 때만)."""
+    from . import runs
     from .store import _pid_started
-    if not child or host != socket.gethostname() or child.get("started") is None \
+    if not child or lease.get("host") != socket.gethostname() or runs.foreign(lease) or child.get("started") is None \
             or child["started"] != _pid_started(child.get("pid")):
         return
     for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -381,7 +384,11 @@ def launch(store, tid, card):
 
 def sweep(store, tid=None):
     """만료된 실행권을 거두고, 대기로 돌아간 카드를 다시 띄우고, 작업으로 맡긴 카드(--as-task)의 끝을 옮겨 적는다 → 바꾼 카드 수.
-    기다리는 프로세스(watch · inbox --wait) · 도는 카드의 일꾼 · delegate · cards 가 부른다. 할 일이 있을 때만 잠근다."""
+    기다리는 프로세스(watch · inbox --wait) · 도는 카드의 일꾼 · delegate · cards 가 부른다. 할 일이 있을 때만 잠근다.
+    샌드박스 안(runs.sandboxed)에서는 아무것도 하지 않는다 — 바깥의 실행기가 한다."""
+    from . import runs
+    if runs.sandboxed():
+        return 0
     n = 0
     if tid:
         tids = [tid]
@@ -405,7 +412,7 @@ def sweep(store, tid=None):
                 child = read_beat(store, t["id"], c["id"], le["id"]).get("child")
                 if store.expire_card(t["id"], c["id"], le["id"]):
                     n += 1
-                    _kill_orphan(child, le.get("host"))
+                    _kill_orphan(child, le)
                     drop_beat(store, t["id"], c["id"], le["id"])
             elif c["status"] == "queued" and closed:
                 n += bool(store.close_queued_card(t["id"], c["id"]))

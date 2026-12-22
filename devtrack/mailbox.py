@@ -362,6 +362,7 @@ HEADER_KEYS = {
     "우선순위": "priority", "priority": "priority",
     "관련작업": "related", "related": "related", "연결": "related",
     "모델": "model", "model": "model",
+    "감독모드": "orchestrate", "orchestrate": "orchestrate", "supervisormode": "orchestrate",
     "전용대화": "dedicated", "전용": "dedicated", "dedicated": "dedicated",
     "강도": "effort", "추론강도": "effort", "effort": "effort",
     "리뷰": "review", "심사": "review", "review": "review", "리뷰어": "review", "reviewer": "review",
@@ -436,8 +437,8 @@ def _new_args(value):
              "--review-doc": "review_doc", "--review-venue": "review_venue"}
     while i < len(words):
         w = words[i]
-        if w == "--dedicated":
-            out["dedicated"] = True
+        if w in ("--dedicated", "--orchestrate"):
+            out[w[2:]] = True
             i += 1
             continue
         if w == "--related":
@@ -465,8 +466,9 @@ def task_fields(head, task_types):
             f.update(args)
     if "agent" in head:
         f["agent"] = head["agent"].strip()
-    if "dedicated" in head and "dedicated" not in f:
-        f["dedicated"] = _on(head["dedicated"])
+    for k in ("dedicated", "orchestrate"):
+        if k in head and k not in f:
+            f[k] = _on(head[k])
     if "type" in head:
         v = head["type"].strip()
         m = re.search(r"\((\w+)\)\s*$", v)
@@ -500,7 +502,7 @@ def task_fields(head, task_types):
     return f
 
 
-ON_WORDS = ("켬", "켜기", "예", "네", "on", "yes", "true", "1", "--dedicated")
+ON_WORDS = ("켬", "켜기", "예", "네", "on", "yes", "true", "1", "--dedicated", "--orchestrate")
 
 
 def _on(text):
@@ -892,6 +894,7 @@ TEXT = {
     "registered": ("✅ **{tid}** 로 등록했습니다 — 담당: {agent} · 유형: {type}{ded}",
                    "✅ Registered as **{tid}** — assigned AI: {agent} · type: {type}{ded}"),
     "ded_mark": (" · 전용 대화", " · dedicated conversation"),
+    "orch_mark": (" · 감독 모드", " · supervisor mode"),
     "sent": ("✅ **{tid}** 에 메시지를 보냈습니다{art}", "✅ Message sent to **{tid}**{art}"),
     "sent_art": (" (결과물 {a})", " (artifact {a})"),
     "sent_fresh": ("🔄 새 대화에서 처리합니다 — 실행기(devtrack watch)가 인계 메모를 먼저 최신으로 고치고 그 메모부터 읽는 "
@@ -1021,7 +1024,8 @@ def apply(store, act, issue_no, user, got=None, failed=None):
                               branch=act.get("branch") or None, priority=act.get("priority") or "normal",
                               status="queued", created_by=user, related=act.get("related") or [],
                               model=act.get("model") or None, effort=act.get("effort") or None, review=review,
-                              tags=["issue-{}".format(issue_no)], dedicated=bool(act.get("dedicated")))
+                              tags=["issue-{}".format(issue_no)], dedicated=bool(act.get("dedicated")),
+                              orchestrate=bool(act.get("orchestrate")))
         lg = _lang.task_lang(t)
         arts = []
         if got or failed:
@@ -1030,7 +1034,7 @@ def apply(store, act, issue_no, user, got=None, failed=None):
         return t["id"], "\n".join(x for x in [_t(
             lg, "registered", tid=t["id"], agent=t.get("agent") or "-",
             type=t["type"] if lg == "en" else TASK_TYPES.get(t["type"], t["type"]),
-            ded=_t(lg, "ded_mark") if t.get("dedicated") else ""),
+            ded=(_t(lg, "orch_mark") if t.get("orchestrate") else "") + (_t(lg, "ded_mark") if t.get("dedicated") else "")),
             files_summary(arts, failed, lg), dedicated_hint(t)] if x)
     if not tid:
         raise DevTrackError("작업 번호를 찾지 못했습니다", en="No task number was found")

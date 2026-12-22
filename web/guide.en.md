@@ -137,9 +137,10 @@ The `/review-doc` skill reviews a paper, report or proposal (PDF, Word, LaTeX) a
 The `/visualize-doc` skill turns a long paper or document into a structured summary and diagrams (schematics) ([Document review](#/guide/s9), item 5).
 `/write-paper` writes and revises a manuscript tied to its evidence, and `/make-slides` and `/make-poster` make PowerPoint slides and posters
 ([Paper writing](#/guide/s9), items 5 and 6). These three are K-Dense's public skills (MIT) adapted to DevTrack; they use no external service.
+`/orchestrate` loads the rules the assigned AI follows on a **supervisor mode** task (step 7-3).
 
 ```bash
-for s in review-pr review-doc visualize-doc write-paper make-slides make-poster; do
+for s in review-pr review-doc visualize-doc write-paper make-slides make-poster orchestrate; do
   mkdir -p ~/.claude/skills/$s
   ln -sf ~/devtrack/integrations/claude-skills/$s/SKILL.md ~/.claude/skills/$s/SKILL.md
 done
@@ -516,6 +517,19 @@ For a large task, the AI in charge can split the work into pieces (cards) and ha
 - **Over budget** means the card used more tokens than planned. Its result is still there.
 - **To stop a card**: the **Stop** button on the local server (live) page, or `devtrack cards T-0012 C3 --stop`. Cancelling the task stops its cards too.
 - Card sheets and results appear on this site like other records. The card sheet and input files are sent to the company that runs that AI.
+
+### 7-3. Supervisor mode — the AI splits, hands out and merges the work
+
+For a large task where you also want the AI to decide who does what, turn on **Supervisor mode** in **New task**. You only choose the supervisor (the assigned AI).
+
+1. The supervisor first decides **whether to split** the work. Small work (under about 1.5M tokens) is not split; it does that alone. If you want it split regardless, say so in the instruction.
+2. If it splits, it plans cards and waves and hands them to other AIs. Progress shows on the **card board** (7-2), and the plan and reasoning in the **handoff note**.
+3. After each wave the supervisor checks and merges the results. At the end it reports, or asks you to approve a commit. Commits and posts still need your approval.
+
+- **To wake the supervisor**, a conversation in wait mode or `devtrack watch` (`--claude` or `--codex`) must be running. The supervisor rests while cards run, so it uses no tokens then.
+- If the supervisor's conversation closes or is replaced, a new one reads the card board and handoff note and carries on. On tasks handled by a runner, the supervisor may switch to a new conversation itself when a stage ends.
+- Muse and **anyone** cannot supervise (Muse can still take cards).
+- In a terminal: `devtrack new "Title" --queued --agent Claude --orchestrate -i "…"`. In a hand-written GitHub issue, put `Supervisor mode: on` at the top.
 
 ## 8. Approve · request changes · reject
 
@@ -1173,7 +1187,7 @@ writable_roots = ["/Users/me/devtrack/data"]    # allow writing to the DevTrack 
 **③ Review and paper skills** (for code or document reviews, paper writing, visualization, slides or posters) — link the same files as for Claude.
 
 ```bash
-for s in review-pr review-doc visualize-doc write-paper make-slides make-poster; do
+for s in review-pr review-doc visualize-doc write-paper make-slides make-poster orchestrate; do
   mkdir -p ~/.codex/skills/$s
   ln -sf ~/devtrack/integrations/claude-skills/$s/SKILL.md ~/.codex/skills/$s/SKILL.md
 done
@@ -1362,7 +1376,7 @@ Commands you use yourself:
 | `devtrack svgcheck fig.svg --png` | Check an SVG diagram (executable code, text that overflows or overlaps, text off the canvas) and render a PNG preview (9. Document review, item 5) |
 | `devtrack usage` | AI token usage per task — measured from this computer's Claude Code and Codex conversation records and compared by way of working (direct chat · wait mode · watch). `usage T-0012` per conversation, `--type paper` like with like, `--save` keeps it on the task page (12. FAQ) |
 | `devtrack ask` · `council` | The AI asks another AI (Claude, Codex or Muse) a short question mid-task, or asks several at once and compares their answers. Questions and answers appear in the activity log, and the tokens used in the **AI token usage** card as `devtrack ask · Consult`. Answers to questions sent with files are not shown on the web, because they may repeat the files. The question is sent to that AI's provider |
-| `devtrack delegate` · `cards` | The AI splits work into cards for other AIs · see their state and results — `cards T-0012 --wave 1` reports · `cards T-0012 C3 --stop` stop one (7-2) |
+| `devtrack delegate` · `cards` | The AI splits work into cards for other AIs · see their state and results — `cards T-0012 --wave 1` reports · `cards T-0012 C3 --stop` stop one (7-2). To hand over the splitting too, use supervisor mode (`new --orchestrate`, 7-3) |
 | `devtrack runs` | See commands running under `devtrack run` — `runs T-0012 R-1` summary · `--log 80` last output · `--stop` stop it (7-1) |
 | `devtrack watch --claude` | Handle instructions sent to Claude on the web, with each task's model (6-1) |
 | `devtrack watch --fresh T-0012` | Start the task's next input in a new conversation that reads the handoff note instead of the old conversation (saves tokens on long tasks; if the note is out of date the old conversation updates it first; `--off` cancels; 6-1) |

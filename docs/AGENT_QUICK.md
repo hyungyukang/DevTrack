@@ -60,6 +60,7 @@ devtrack done $TID -m "요약"
 | 다른 AI 의 짧은 의견 · 계획 점검이 필요할 때 (`devtrack ask` · `council`) | `ask` |
 | 큰 작업을 조각으로 나눠 다른 AI 에게 맡길 때 (`devtrack delegate` · `cards`), 카드 묶음의 `[실행 알림]` | `cards` |
 | 분석 · 시뮬레이션 등 유형별 요령 | `types` |
+| inbox · `start` · `show` 에 `감독 모드` 가 보임 (`/orchestrate` 스킬도 이 규칙을 읽음) | `orchestrate` |
 | 오래 걸리는 실행이 멈춤 의심 · 실패, Slurm 작업 따라가기, `[실행 알림]` | `runs` |
 
 DevTrack 명령도 필요한 때 안내를 출력한다 (inbox 의 `→ …` 줄, `start` 의 관련 작업 메모, 리뷰 요청 · 판정 메시지의 다음 할 일). 그 안내를 따른다.

@@ -136,9 +136,10 @@ Claude Code 는 `~/.claude/CLAUDE.md` 에 적힌 내용을 모든 대화에서 �
 `/visualize-doc` 스킬은 긴 논문 · 문서를 짜임새 있게 요약하고 도식(모식도)으로 그려 올립니다 ([문서 리뷰](#/guide/s9) 5번).
 `/write-paper` 는 논문 원고를 근거와 맞춰 쓰고 고치며, `/make-slides` · `/make-poster` 는 PowerPoint 발표 자료 · 포스터를 만듭니다
 ([논문 작성](#/guide/s9) 5 · 6번). 이 셋은 K-Dense 의 공개 스킬(MIT)을 DevTrack 에 맞게 고친 것으로, 외부 서비스는 쓰지 않습니다.
+`/orchestrate` 는 **감독 모드** 작업에서 담당 AI 가 따르는 규칙을 불러옵니다 (7-3단계).
 
 ```bash
-for s in review-pr review-doc visualize-doc write-paper make-slides make-poster; do
+for s in review-pr review-doc visualize-doc write-paper make-slides make-poster orchestrate; do
   mkdir -p ~/.claude/skills/$s
   ln -sf ~/devtrack/integrations/claude-skills/$s/SKILL.md ~/.claude/skills/$s/SKILL.md
 done
@@ -511,6 +512,19 @@ devtrack runs                                  # 실행 중인 것 모두 (runs 
 - **예산 초과** 는 정한 토큰보다 많이 썼다는 알림입니다 — 결과는 남아 있습니다.
 - **멈추기**: 로컬 서버(실시간) 화면의 **중지** 단추, 또는 `devtrack cards T-0012 C3 --stop`. 작업을 취소해도 멈춥니다.
 - 지시서와 결과는 다른 기록처럼 이 사이트에 실리고, 지시서와 입력 파일은 맡은 AI 의 회사로 전송됩니다.
+
+### 7-3. 감독 모드 — AI 가 나누고 맡기고 합치기
+
+큰 일을 맡기면서 누구에게 무엇을 시킬지까지 AI 에게 정하게 하려면 **새 작업 지시** 에서 **감독 모드** 를 켭니다. 사용자는 감독할 AI(담당 AI)만 고르면 됩니다.
+
+1. 감독이 먼저 **나눌지** 정합니다. 작은 일(예상 1.5M 토큰 미만)이면 나누지 않고 혼자 합니다. 꼭 나누게 하려면 지시에 적으세요.
+2. 나누기로 하면 카드와 묶음을 계획하고 다른 AI 에게 맡깁니다. 진행은 **카드 게시판**(7-2)에, 계획과 판단은 **인계 메모** 에 보입니다.
+3. 묶음이 끝날 때마다 감독이 결과를 확인하고 합친 뒤, 마지막에 보고하거나 커밋 승인을 요청합니다. 커밋 · 게시는 평소처럼 승인 후에만 합니다.
+
+- **감독이 깨어나려면** 대기 모드 대화나 `devtrack watch` 가 켜져 있어야 합니다 (`--claude` 또는 `--codex`). 카드가 도는 동안 감독은 쉬므로 토큰을 쓰지 않습니다.
+- 감독 대화가 닫히거나 새 대화로 바뀌어도 카드 게시판과 인계 메모를 읽고 이어 갑니다. 실행기가 처리하는 작업은 단계가 끝날 때 감독이 스스로 새 대화로 바꾸기도 합니다.
+- Muse 와 **누구나** 는 감독이 될 수 없습니다 (Muse 는 카드를 맡을 수는 있습니다).
+- 터미널에서는 `devtrack new "제목" --queued --agent Claude --orchestrate -i "…"`, 손으로 쓰는 GitHub 이슈에서는 맨 위에 `감독 모드: 켬` 을 적습니다.
 
 ## 8. 승인 · 수정 요청 · 거절
 
@@ -1163,7 +1177,7 @@ writable_roots = ["/Users/me/devtrack/data"]    # 작업 폴더 밖에 있는 De
 **③ 리뷰 · 논문 스킬** (코드 · 문서 리뷰, 논문 작성 · 시각화 · 발표 자료 · 포스터를 맡길 경우) — Claude 와 같은 파일을 링크합니다.
 
 ```bash
-for s in review-pr review-doc visualize-doc write-paper make-slides make-poster; do
+for s in review-pr review-doc visualize-doc write-paper make-slides make-poster orchestrate; do
   mkdir -p ~/.codex/skills/$s
   ln -sf ~/devtrack/integrations/claude-skills/$s/SKILL.md ~/.codex/skills/$s/SKILL.md
 done
@@ -1351,7 +1365,7 @@ DevTrack 작업은 승인된 요청(`devtrack apply`)으로만 커밋합니다. 
 | `devtrack svgcheck fig.svg --png` | SVG 도식 점검 (실행 코드 · 넘치거나 겹친 글자 · 캔버스 밖) + PNG 미리보기 (9. 문서 리뷰 5번) |
 | `devtrack usage` | 작업별 AI 토큰 사용량 — 이 컴퓨터의 Claude Code · Codex 대화 기록에서 재고 진행 방식(직접 대화 · 대기 모드 · watch)별로 비교. `usage T-0012` 대화별 내역, `--type paper` 같은 유형끼리, `--save` 작업 화면에 남기기 (12. 자주 묻는 질문) |
 | `devtrack ask` · `council` | AI 가 작업 중에 다른 AI(Claude · Codex · Muse)에게 짧게 묻기 · 같은 질문을 동시에 묻고 답을 나란히 보기. 질문과 답은 진행 기록에, 쓴 토큰은 작업 화면의 **AI 토큰 사용량** 칸에 `devtrack ask · 자문` 으로 보임. 파일을 함께 보낸 자문의 답은 파일 내용이 옮겨질 수 있어 웹에 싣지 않음. 질문은 그 AI 의 회사로 전송됩니다 |
-| `devtrack delegate` · `cards` | AI 가 일을 카드로 나눠 다른 AI 에게 맡기기 · 카드의 상태와 결과 보기 — `cards T-0012 --wave 1` 결과 보고 · `cards T-0012 C3 --stop` 멈추기 (7-2) |
+| `devtrack delegate` · `cards` | AI 가 일을 카드로 나눠 다른 AI 에게 맡기기 · 카드의 상태와 결과 보기 — `cards T-0012 --wave 1` 결과 보고 · `cards T-0012 C3 --stop` 멈추기 (7-2). 나누는 일까지 맡기려면 감독 모드 (`new --orchestrate`, 7-3) |
 | `devtrack runs` | 실행 중인 명령(`devtrack run`) 보기 — `runs T-0012 R-1` 요약 · `--log 80` 마지막 출력 · `--stop` 멈추기 (7-1) |
 | `devtrack watch --claude` | 웹에서 Claude 에게 온 지시를 작업마다 정한 모델로 처리 (6-1) |
 | `devtrack watch --fresh T-0012` | 그 작업의 다음 입력은 이전 대화 대신 인계 메모부터 읽는 새 대화로 (긴 작업의 토큰 절약, 메모가 최신이 아니면 이전 대화가 먼저 정리, `--off` 취소, 6-1) |

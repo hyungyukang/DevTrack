@@ -854,7 +854,15 @@ const EN = {
   '중지 요청함 — 실행기가 곧 멈춥니다': 'Stop requested — the runner will stop it shortly',
   '{run} 실행을 멈출까요? 실행 중인 명령이 종료됩니다 (Slurm 작업은 scancel).': 'Stop run {run}? The running command will be terminated (Slurm jobs are cancelled with scancel).',
   '중지를 요청했습니다': 'Stop requested',
+  '{card} 카드를 멈출까요? 시작 전이면 시작하지 않고, 도는 중이면 맡은 AI 가 종료됩니다.': 'Stop card {card}? If it has not started it never will; if it is running, the AI working on it is ended.',
   '중지하지 못했습니다': 'Could not stop it',
+  // 감독 모드
+  '감독 모드': 'Supervisor mode',
+  '감독': 'Supervisor',
+  '담당 AI 가 감독이 되어 큰 일은 카드로 나눠 Claude · Codex · Muse 에게 맡기고 결과를 확인해 합칩니다. 작은 일이면 나누지 않고 혼자 합니다.': 'The assigned AI acts as supervisor: it splits large work into cards for Claude, Codex and Muse, then checks and merges the results. Small work is not split; it does that alone.',
+  '담당 AI 가 감독이 되어 일을 나눠 맡기고 합칩니다': 'The assigned AI supervises: it hands out parts of the work and merges the results',
+  '감독할 AI 를 정해 주세요': 'Choose the supervisor AI',
+  "'누구나' 와 Muse 는 감독이 될 수 없습니다 (예: Claude · Codex)": "'Anyone' and Muse cannot supervise (choose Claude or Codex, for example)",
   // 전용 대화 · 담당 AI 바꾸기
   '직접 입력…': 'Type a name…',
   '예: Claude-long': 'e.g. Claude-long',

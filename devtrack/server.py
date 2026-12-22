@@ -15,6 +15,7 @@ API
   POST /api/tasks/<T>/fresh                      {on}     실행기(watch)의 다음 입력을 새 대화로 (인계 메모부터) · on=false 는 취소
   POST /api/tasks/<T>/agent                      {agent?, dedicated?: bool}  담당 AI 바꾸기 · 전용 대화 켜기/끄기
   POST /api/tasks/<T>/delete                     {confirm: "<작업 ID>"}  (ID 가 일치해야 삭제)
+  POST /api/tasks/<T>/cards/<C>/stop              카드(devtrack delegate) 중지 — 시작 전이면 바로 닫고, 도는 중이면 중지 요청
   POST /api/tasks/<T>/runs/<R>/stop               실행(devtrack run) 중지 요청 — 실행기가 몇 초 안에 멈춘다
 
 웹 비밀번호(devtrack password)가 있으면 data/ · api/ 는 비밀번호를 넣은 브라우저의 쿠키가 있어야 열린다 (access.py).
@@ -169,7 +170,7 @@ def make_handler(store, web_root, verbose=False):
                             status="queued", created_by=USER, related=[r for r in related if r],
                             model=(body.get("model") or "").strip() or None,
                             effort=(body.get("effort") or "").strip() or None,
-                            dedicated=bool(body.get("dedicated")),
+                            dedicated=bool(body.get("dedicated")), orchestrate=bool(body.get("orchestrate")),
                             review={"reviewer": (body.get("review_by") or "").strip(),
                                     "rounds": body.get("review_rounds") or None,
                                     "model": (body.get("review_model") or "").strip() or None,
@@ -240,6 +241,9 @@ def make_handler(store, web_root, verbose=False):
                     if m:
                         run = store.request_run_stop(m.group(1), m.group(2), author=USER)
                         return self._json({"ok": True, "run": {"id": run["id"], "status": run["status"]}})
+                    m = re.match(r"^/api/tasks/(T-\d+)/cards/(C\d+)/stop$", path)
+                    if m:
+                        return self._json({"ok": True, "card": {"id": m.group(2), "status": store.stop_card(m.group(1), m.group(2), author=USER)}})
                     m = re.match(r"^/api/tasks/(T-\d+)/approvals/(A-\d+)/decision$", path)
                     if m:
                         selected = body.get("selected")

@@ -1449,7 +1449,7 @@ def _scenario(s, clk, tmp):
                     "- CPU 결과 대비 상대오차 1e-10 이내\n- 오류 체크 매크로 추가\n- **커밋 전 승인 필수**",
         plan=["CUDA 커널 구조 분석", "hipify 변환 및 빌드 설정", "MI250X 단일 GCD 성능 측정", "수치 검증 (CPU 대비)", "커밋 승인 요청"],
         tags=["hip", "hpc", "gpu"], model="claude-opus-5-5", effort="xhigh",
-        review={"reviewer": "Codex", "model": "gpt-6-astra", "effort": "high", "rounds": 3})
+        review={"reviewer": "Codex", "model": "gpt-6-astra", "effort": "high", "rounds": 3}, orchestrate=True)
     tid6 = t6["id"]
     clk.at(185); s.update_task(tid6, step="CUDA 커널 1개, 메모리 전송 5곳 확인", progress=5)
     clk.at(175); s.check_plan(tid6, [1])
