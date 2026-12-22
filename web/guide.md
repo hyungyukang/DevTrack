@@ -1295,6 +1295,7 @@ DevTrack 작업은 승인된 요청(`devtrack apply`)으로만 커밋합니다. 
 | `devtrack doc T-0005 --figures` | 작업과 연결된 작업의 그림 파일 경로 (발표 자료 · 포스터용) |
 | `devtrack svgcheck fig.svg --png` | SVG 도식 점검 (실행 코드 · 넘치거나 겹친 글자 · 캔버스 밖) + PNG 미리보기 (9. 문서 리뷰 5번) |
 | `devtrack usage` | 작업별 AI 토큰 사용량 — 이 컴퓨터의 Claude Code · Codex 대화 기록에서 재고 진행 방식(직접 대화 · 대기 모드 · watch)별로 비교. `usage T-0012` 대화별 내역, `--type paper` 같은 유형끼리, `--save` 작업 화면에 남기기 (12. 자주 묻는 질문) |
+| `devtrack ask` · `council` | AI 가 작업 중에 다른 AI(Claude · Codex · Muse)에게 짧게 묻기 · 같은 질문을 동시에 묻고 답을 나란히 보기. 질문과 답은 진행 기록에, 쓴 토큰은 작업 화면의 **AI 토큰 사용량** 칸에 `devtrack ask · 자문` 으로 보임. 파일을 함께 보낸 자문의 답은 파일 내용이 옮겨질 수 있어 웹에 싣지 않음. 질문은 그 AI 의 회사로 전송됩니다 |
 | `devtrack runs` | 실행 중인 명령(`devtrack run`) 보기 — `runs T-0012 R-1` 요약 · `--log 80` 마지막 출력 · `--stop` 멈추기 (7-1) |
 | `devtrack watch --claude` | 웹에서 Claude 에게 온 지시를 작업마다 정한 모델로 처리 (6-1) |
 | `devtrack watch --fresh T-0012` | 그 작업의 다음 입력은 이전 대화 대신 인계 메모부터 읽는 새 대화로 (긴 작업의 토큰 절약, 메모가 최신이 아니면 이전 대화가 먼저 정리, `--off` 취소, 6-1) |

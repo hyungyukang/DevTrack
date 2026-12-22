@@ -23,6 +23,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import threading
 import time
 
 try:
@@ -36,6 +37,8 @@ from . import DevTrackError, lang as _lang, access, gitops, mailbox, manuscript,
 # 최대 시간은 길게 둔다: 15초였을 때 OLCF ~/www 에서 기다리던 프로세스들이 모두 블로킹 줄로 넘어가 줄서기가 끝나지 않았다 (T-0086)
 _LOCK_RETRY = (0.01, 0.25)
 _LOCK_SPIN = 600
+REBUT_RENEW = 30   # 초: 토론 반박의 예약을 갱신하는 간격 (Store.rebut_lease)
+REBUT_LEASE = 300  # 초: 갱신이 이만큼 끊긴 다른 컴퓨터의 예약은 무시
 
 
 def _flock(fh):
@@ -451,6 +454,15 @@ def pid_alive(pid):
     except OSError:
         return True
     return True
+
+
+def _pid_started(pid):
+    """프로세스가 시작한 때 (Linux 의 /proc, 부팅 뒤 틱) — 끝난 프로세스의 번호를 다른 프로세스가 다시 쓰는 경우를 가린다. 모르면 None."""
+    try:
+        with open("/proc/{}/stat".format(int(pid))) as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, TypeError, IndexError):
+        return None
 
 
 def _safe_name(name):
@@ -1249,6 +1261,7 @@ class Store:
             shutil.rmtree(self.task_dir(tid))
             # 실행 출력(devtrack run) — 아직 돌던 실행기는 작업이 없어진 것을 보고 명령을 멈춘 뒤 끝난다
             shutil.rmtree(os.path.join(self.root, ".agent", "runs", tid), ignore_errors=True)
+            shutil.rmtree(os.path.join(self.root, ".agent", "asks", tid), ignore_errors=True)
             items = [d for d in self.deleted_tasks() if d.get("id") != tid]
             items.append({"id": tid, "title": t["title"], "type": t["type"], "agent": t.get("agent"),
                           "status": t["status"], "at": now(), "by": author, "ack": author != USER})
@@ -1778,7 +1791,7 @@ class Store:
                     t = self.load(tid)
                 except (DevTrackError, OSError, ValueError):
                     continue
-                old = (t.get("usage") or {}).get("sessions") or []
+                old = _usage.with_asks((t.get("usage") or {}).get("sessions"), t)
                 new = [_usage.strip_private(r) for r in by_task.get(tid) or []]
                 if not old and not new:
                     continue
@@ -2163,6 +2176,161 @@ class Store:
             self._log(t, ("Stop requested: {}" if en else "실행 중지 요청: {}").format(label(run)), kind="warning",
                       author=author, ref=run["id"], meta={"run": run["id"]})
             return dict(run)
+
+    # ------------------------------------------------------------------ AI 간 자문 · 토론 (devtrack ask · council — ask.py)
+    def add_ask(self, tid, info, question, answers, body=None, author=None, token=None):
+        """자문 · 토론 한 번을 남긴다 → 기록(Q-n). 전문은 tasks/<T>/asks/Q-n.md · .json, 진행 기록에는 앞부분, 사용량은 작업의
+        usage 에 바로 (자문은 대화 기록을 남기지 않아 devtrack usage 가 잴 수 없다). info: kind (ask · council) · tier · files,
+        토론은 round · of · points. answers: aicli.call 의 결과들. body: 2회전에서 다시 실을 질문 + 파일 발췌.
+        파일을 실은 자문은 답 · 오류 문구가 파일 내용을 옮길 수 있으므로 답과 body 를 웹에 공개되지 않는 .agent/asks 에 나만 읽게 두고,
+        공개 기록(json · md · 진행 기록 · task.json)에는 상태 · 사용량만 적는다. token: 2회전의 예약(rebut_lease) — 그 예약이
+        지금도 내 것이고 아직 성공한 반박이 없을 때만 남긴다."""
+        from . import ask as _ask
+        with self.edit(tid) as t:
+            if token:
+                _ask.first_round(t, info["of"])
+                if (self._read_rebut(t["id"], info["of"]) or {}).get("token") != token:
+                    raise DevTrackError("{} 의 반박 예약을 다른 실행이 넘겨받았습니다".format(info["of"]),
+                                        en="Another run took over the rebuttal of {}".format(info["of"]))
+            qid = self._next(t, "Q")
+            for name in (qid + ".json", qid + ".answers.md"):  # 저장이 중간에 실패해 번호만 되돌아간 예전 기록의 파일
+                if os.path.exists(self._ask_private(t["id"], name)):
+                    os.unlink(self._ask_private(t["id"], name))
+            private = bool(info.get("files"))
+            shown = _ask.public_answers(answers) if private else answers
+            # uid: 이 기록과 파일이 짝인지 확인하는 값 (ask_record) — 번호는 저장에 실패하면 다시 쓰일 수 있다
+            rec = dict(info, id=qid, uid=os.urandom(8).hex(), ts=now(), author=author or t.get("agent"), question=_ask.flat(question, 200),
+                       file="asks/{}.md".format(qid), answers=[{k: v for k, v in a.items() if k != "text"} for a in shown])
+            lang = _lang.task_lang(t)
+            if private:
+                rec["private"] = ".agent/asks/{}/{}.answers.md".format(t["id"], qid)
+                self._write_private(t["id"], qid + ".json",
+                                    json.dumps(dict(rec, question=question, answers=answers, body=body), ensure_ascii=False, indent=2))
+                self._write_private(t["id"], qid + ".answers.md", _ask.markdown(rec, question, answers, lang, public=False))
+            base = os.path.join(self.task_dir(t["id"]), "asks")
+            self._write_json(os.path.join(base, qid + ".json"), dict(rec, question=question, answers=shown))
+            _chmod(base, 0o755)
+            path = os.path.join(base, qid + ".md")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(_ask.markdown(rec, question, shown, lang))
+            _chmod(path, 0o644)
+            t.setdefault("asks", []).append(rec)
+            sessions = _usage.with_asks((t.get("usage") or {}).get("sessions"), t)
+            if sessions:
+                t["usage"] = {"measured_at": now(), "sessions": sessions, "total": _usage.total(sessions)}
+            message, kind = _ask.log_message(rec, shown, lang)
+            self._log(t, message, kind=kind, author=author, ref=qid, detail=_ask.log_detail(rec, question, shown, lang))
+            return rec
+
+    def _ask_private(self, tid, name):
+        return os.path.join(self.root, ".agent", "asks", normalize_task_id(tid), name)
+
+    def _write_private(self, tid, name, text):
+        """웹에 공개되지 않고 나만 읽는 자문 파일 (폴더 0700 · 파일 0600). 읽는 쪽이 쓰다 만 것을 보지 않게 한 번에 바꾼다."""
+        path = self._ask_private(tid, name)
+        d = os.path.dirname(path)
+        os.makedirs(d, exist_ok=True)
+        _chmod(d, 0o700)
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)  # mkstemp 는 0600 으로 만든다
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, path)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+
+    @contextlib.contextmanager
+    def rebut_lease(self, tid, qid):
+        """1회전 토론 qid 의 반박을 예약한 동안 → 예약의 표 (add_ask 의 token). 기다리는 동안 예약을 계속 갱신하고 끝나면 푼다."""
+        token, stop = self.reserve_rebut(tid, qid), threading.Event()
+
+        def renew():
+            while not stop.wait(REBUT_RENEW):
+                try:
+                    if not self.renew_rebut(tid, qid, token):
+                        return
+                except OSError:  # 잠깐 못 쓰면 다음 차례에
+                    pass
+        thread = threading.Thread(target=renew, daemon=True)
+        thread.start()
+        try:
+            yield token
+        finally:
+            stop.set()
+            thread.join(10)  # 갱신하던 중이면 마친 뒤에 푼다 (푼 예약을 다시 쓰지 않게)
+            self.release_rebut(tid, qid, token)
+
+    def reserve_rebut(self, tid, qid):
+        """반박을 잠금 아래에서 예약한다 → 표. 이미 반박했거나 다른 실행이 반박하는 중이면 오류 — 동시에 요청해도 AI 를 한 번만 부르게.
+        같은 컴퓨터의 예약은 그 프로세스가 살아 있는 동안 (시간이 지나도) 유효하고, 다른 컴퓨터의 예약은 REBUT_LEASE 초 동안 갱신이
+        없으면 끊긴 것으로 본다."""
+        from . import ask as _ask
+        with self.locked():
+            _ask.first_round(self.load(tid), qid)
+            old, here = self._read_rebut(tid, qid), socket.gethostname()
+            if old:
+                if old.get("host") == here:
+                    alive = pid_alive(old.get("pid")) and old.get("started") == _pid_started(old.get("pid"))
+                else:
+                    seen = self._read_rebut(tid, qid, old.get("token")) or {}
+                    alive = max(old.get("until") or 0, seen.get("until") or 0) > time.time()
+                if alive:
+                    raise DevTrackError(
+                        "{} 의 반박이 이미 진행 중입니다 — 끝나면 devtrack show {} 로 결과를 보세요".format(qid, tid),
+                        en="A rebuttal of {} is already running — see devtrack show {} when it finishes".format(qid, tid))
+            data = {"token": os.urandom(8).hex(), "host": here, "pid": os.getpid(), "started": _pid_started(os.getpid()),
+                    "until": time.time() + REBUT_LEASE}
+            self._write_private(tid, qid + ".rebut", json.dumps(data))
+            if old:
+                self._drop_renewal(tid, qid, old.get("token"))
+            return data["token"]
+
+    def renew_rebut(self, tid, qid, token):
+        """예약의 기한을 늘린다 → 아직 내 예약인지. 기록 잠금은 잡지 않는다 (주기적으로 잠그면 다른 명령이 느려짐) — 그래서 예약
+        파일(Q-n.rebut, 잠금 아래에서만 바뀜)은 건드리지 않고 내 표의 파일에만 적는다. 그 틈에 다른 실행이 넘겨받아도 새 예약은 그대로다."""
+        if (self._read_rebut(tid, qid) or {}).get("token") != token:
+            return False
+        self._write_private(tid, "{}.rebut.{}".format(qid, token), json.dumps({"until": time.time() + REBUT_LEASE}))
+        return True
+
+    def release_rebut(self, tid, qid, token):
+        with self.locked():
+            if (self._read_rebut(tid, qid) or {}).get("token") == token:
+                os.unlink(self._ask_private(tid, qid + ".rebut"))
+            self._drop_renewal(tid, qid, token)
+
+    def _drop_renewal(self, tid, qid, token):
+        try:
+            os.unlink(self._ask_private(tid, "{}.rebut.{}".format(qid, token)))
+        except OSError:
+            pass
+
+    def _read_rebut(self, tid, qid, token=None):
+        """지금 예약 (token 을 주면 그 표의 갱신 시각). 없거나 읽지 못하면 None."""
+        name = qid + ".rebut" + ("." + token if token else "")
+        try:
+            with open(self._ask_private(tid, name), encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def ask_record(self, tid, rec):
+        """작업에 확정된 기록(rec, 작업의 asks 하나)의 전문 — 질문 · 답의 글, 파일을 실은 것은 body 까지. 파일이 비공개 폴더에 있는지는
+        rec 이 정하고, 그 기록의 파일이 아니면 (저장이 중간에 실패한 다른 기록) 읽지 않는다."""
+        name = rec["id"] + ".json"
+        path = self._ask_private(tid, name) if rec.get("private") else os.path.join(self.task_dir(tid), "asks", name)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict) or any(data.get(k) != rec.get(k) for k in ("id", "uid", "ts")):
+            raise DevTrackError("{} 의 기록 파일을 읽을 수 없습니다: {}".format(rec["id"], path),
+                                en="Cannot read the record of {}: {}".format(rec["id"], path))
+        return data
 
     def ack_run_events(self, tid, rid=None):
         """실행 알림(멈춤 의심 · 끝남 …)을 처리됨으로 — devtrack run · runs --wait 가 AI 에게 직접 알렸을 때."""

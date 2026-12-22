@@ -57,6 +57,7 @@ devtrack done $TID -m "요약"
 | 대기 모드 · GitHub 우편함 · 보낸 파일 | `wait` |
 | 담당 AI · 모델 지정 · 전용 대화 · `devtrack watch` 로 실행됨 | `agents` |
 | 승인이 필요한지 모를 때 · 결정이 오는 방법 · 작업 도중 취소 | `approvals` · `decisions` |
+| 다른 AI 의 짧은 의견 · 계획 점검이 필요할 때 (`devtrack ask` · `council`) | `ask` |
 | 분석 · 시뮬레이션 등 유형별 요령 | `types` |
 | 오래 걸리는 실행이 멈춤 의심 · 실패, Slurm 작업 따라가기, `[실행 알림]` | `runs` |
 

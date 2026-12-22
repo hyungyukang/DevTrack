@@ -26,18 +26,19 @@ from . import models
 # 가격 비율 (입력 = 1). Claude: 입력 · 캐시 쓰기 5분 · 1시간 · 캐시 읽기 · 출력, Codex(OpenAI): 캐시 안 된 입력 · 캐시 입력 · 출력
 CLAUDE_WEIGHTS = (1.0, 1.25, 2.0, 0.1, 5.0)
 CODEX_WEIGHTS = (1.0, 0.1, 8.0)
+MUSE_WEIGHTS = CODEX_WEIGHTS  # 임시: 가격 비율을 확인하지 못해 Codex 와 같게
 WEIGHTS_TEXT = ("Claude 입력 1 · 캐시 쓰기 1.25(5분)/2(1시간) · 캐시 읽기 0.1 · 출력 5, "
-                "Codex 입력 1 · 캐시 입력 0.1 · 출력 8 (API 가격 비율)")
+                "Codex 입력 1 · 캐시 입력 0.1 · 출력 8 (API 가격 비율), Muse 는 임시로 Codex 와 같게")
 REWRITE_MIN = 20000
 # 대화 · 작업 합계의 칸 (저장하는 기록도 같은 이름)
 SUM_FIELDS = ("calls", "weighted", "input", "cache_write", "cache_read", "output", "rewrites", "rewrite_weighted",
               "compactions", "side_calls")
 STOP_SUBS = ("done", "cancel")  # 이 명령 뒤로는 그 작업이 끝남 — 다음 작업 명령까지의 호출은 다음 작업에
 
-MODES = ("chat", "wait", "watch")
-MODE_LABELS = {"chat": "직접 대화", "wait": "대기 모드", "watch": "watch 실행기"}
+MODES = ("chat", "wait", "watch", "ask")
+MODE_LABELS = {"chat": "직접 대화", "wait": "대기 모드", "watch": "watch 실행기", "ask": "자문"}
 ENTRY_LABELS = {"claude-vscode": "VS Code", "vscode": "VS Code", "cli": "터미널", "sdk-cli": "claude -p",
-                "exec": "codex exec", "codex_vscode": "VS Code"}
+                "exec": "codex exec", "codex_vscode": "VS Code", "ask": "devtrack ask"}
 WATCH_MARK = "devtrack watch"  # cli._watch_prompt 의 첫 줄 ("devtrack watch 가 이 세션을 실행했습니다")
 
 TID_RE = re.compile(r"\bT-\d{4,}\b")
@@ -153,6 +154,29 @@ def _claude_usage(c, u):
              weighted=a * inp + b5 * w5 + b1 * w1 + r * rd + o * out)
 
 
+def claude_call(u):
+    """Claude 의 usage 하나 → 호출 하나의 기록 (input · cache_write · cache_read · output · ctx · weighted · calls)."""
+    c = {"calls": 1}
+    _claude_usage(c, u)
+    return c
+
+
+def openai_call(inp, cached, out, weights=CODEX_WEIGHTS, calls=1):
+    """Codex · Muse 의 토큰 수(입력은 캐시를 포함한 값) → 호출 하나의 기록."""
+    inp, out = inp or 0, out or 0
+    cached = min(cached or 0, inp)
+    a, r, o = weights
+    return {"calls": calls, "input": inp - cached, "cache_write": 0, "cache_read": cached, "output": out, "ctx": inp,
+            "weighted": a * (inp - cached) + r * cached + o * out}
+
+
+def add_calls(a, b):
+    """호출 기록 둘을 더한다 (다시 부른 자문). 한쪽이 None 이면 다른 쪽."""
+    if not a or not b:
+        return a or b
+    return {k: max(a[k], b[k]) if k == "ctx" else a[k] + b[k] for k in a}
+
+
 def read_claude(path, side=False):
     """Claude Code 대화 기록 (~/.claude/projects/<폴더>/<대화>.jsonl, 서브에이전트는 side=True). 읽지 못하면 None."""
     info = _new_info("Claude", path)
@@ -247,13 +271,9 @@ def read_codex(path):
                     continue  # 같은 누적값을 다시 알린 것
                 prev = total
                 last = data.get("last_token_usage") or {}
-                inp = last.get("input_tokens") or 0
-                cached = min(last.get("cached_input_tokens") or 0, inp)
-                out = last.get("output_tokens") or 0
-                a, r, o = CODEX_WEIGHTS
-                calls.append({"ts": d.get("timestamp") or "", "model": model, "effort": effort, "side": False,
-                              "cmds": cmds, "input": inp - cached, "cache_write": 0, "cache_read": cached,
-                              "output": out, "ctx": inp, "weighted": a * (inp - cached) + r * cached + o * out})
+                call = openai_call(last.get("input_tokens"), last.get("cached_input_tokens"), last.get("output_tokens"))
+                call.pop("calls")
+                calls.append(dict(call, ts=d.get("timestamp") or "", model=model, effort=effort, side=False, cmds=cmds))
                 cmds = []
             elif kind == "response_item" and p.get("type") in ("function_call", "custom_tool_call", "local_shell_call"):
                 text = p.get("arguments") or p.get("input") or json.dumps(p.get("action") or {}, ensure_ascii=False)
@@ -491,6 +511,44 @@ def measure(root, work_cmds, tasks=None, since=None, scan=False):
     for recs in result["tasks"].values():
         recs.sort(key=lambda r: r["first"])
     return result
+
+
+# ---------------------------------------------------------------- 자문 (devtrack ask · council)
+def _utc(ts):
+    """'2026-12-22T11:28:00-05:00' → 대화 기록과 같은 모양 '2026-12-22T16:28:00Z'."""
+    try:
+        return _dt.datetime.fromisoformat(ts).astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return ts or ""
+
+
+def ask_sessions(task, since=None):
+    """작업의 자문 기록(asks)에 적어 둔 사용량을 AI · 모델 · 강도마다 한 줄로. 자문은 대화 기록을 남기지 않아 measure 로는 재지 못한다."""
+    found = collections.OrderedDict()
+    for q in task.get("asks") or []:
+        ts = _utc(q.get("ts"))
+        for a in q.get("answers") or []:
+            u = a.get("usage")
+            if not u or (since and ts[:len(since)] < since):
+                continue
+            key = "ask:{}:{}:{}".format(a.get("ai"), a.get("model"), a.get("effort")).lower()
+            rec = found.get(key)
+            if rec is None:
+                rec = found[key] = dict(empty_sum(), key=key, agent=a.get("ai"), entry="ask", mode="ask", max_ctx=0,
+                                        first=ts, last=ts, tasks=1, model=a.get("model"), effort=a.get("effort"))
+            for k in ("calls", "weighted", "input", "cache_write", "cache_read", "output"):
+                rec[k] += u.get(k) or 0
+            rec["max_ctx"] = max(rec["max_ctx"], u.get("ctx") or 0)
+            rec["last"] = ts
+    for rec in found.values():
+        rec["weighted"] = round(rec["weighted"])
+    return list(found.values())
+
+
+def with_asks(sessions, task, since=None):
+    """대화별 기록에서 예전 자문 줄을 빼고 지금 자문 기록으로 다시 넣는다."""
+    rest = [s for s in sessions or [] if isinstance(s, dict) and s.get("mode") != "ask"]  # 빈 줄은 merge 처럼 건너뜀
+    return sorted(rest + ask_sessions(task, since), key=lambda s: s.get("first") or "")
 
 
 # ---------------------------------------------------------------- 보여 주기

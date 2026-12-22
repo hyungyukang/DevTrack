@@ -5,6 +5,7 @@
 """
 
 import argparse
+import contextlib
 import collections
 import json
 import os
@@ -20,7 +21,8 @@ import time
 import unicodedata
 import uuid
 
-from . import DevTrackError, __version__, access, gitops, lang as _lang, mailbox, models, runs, usage
+from . import DevTrackError, __version__, access, aicli, ask as _ask, gitops, lang as _lang, mailbox, models, runs, usage
+from .aicli import SESSION_ENV, find_claude, find_codex, terminate as _terminate
 from .store import (
     APPROVAL_KINDS, DOC_KINDS, DOC_VERDICT_LABEL, LOG_KINDS, PRIORITIES, SEVERITIES, STATUSES, TASK_TYPES, TYPE_SKILLS, USER,
     REVIEW_ROUNDS_DEFAULT, REVIEW_ROUNDS_MAX, Store, agent_key, is_unassigned, normalize_item_id, normalize_task_id,
@@ -528,6 +530,129 @@ def cmd_run(store, args):
     return runs.wait(store, tid, rid, timeout=(args.timeout or 0) * 60 or None)
 
 
+def _ask_question(store, args):
+    """ask · council 공통: (작업, 언어, 질문, [(파일 이름, 발췌)]) — 부르기 전에 확인할 것은 모두 여기서 (토큰을 쓴 뒤 실패하지 않게)."""
+    t = store.load(args.task)
+    if t["status"] == "cancelled":
+        raise DevTrackError("{} 은(는) 취소된 작업입니다".format(t["id"]), en="{} is cancelled".format(t["id"]))
+    if not 10 <= args.timeout <= 3600:
+        raise DevTrackError("--timeout 은 10 ~ 3600 초로 적으세요", en="--timeout must be 10 to 3600 seconds")
+    if not 10 <= args.max_words <= 3000:
+        raise DevTrackError("--max-words 는 10 ~ 3000 으로 적으세요", en="--max-words must be 10 to 3000")
+    if args.question and args.prompt_file:
+        raise DevTrackError("-q 와 --prompt-file 은 하나만 쓰세요", en="Use only one of -q and --prompt-file")
+    try:
+        question = _text(args.question, args.prompt_file) or ""
+    except (OSError, ValueError) as e:
+        raise DevTrackError("질문 파일을 읽을 수 없습니다: {} ({})".format(args.prompt_file, e),
+                            en="Cannot read the question file: {} ({})".format(args.prompt_file, e))
+    return t, _lang.task_lang(t), question.strip(), _ask.read_files(args.files)
+
+
+def _ask_save(store, args, tid, info, question, answers, body=None, token=None):
+    """기록하지 못해도 받은 답은 출력한다 → 기록 (못 남겼으면 None)."""
+    try:
+        return store.add_ask(tid, info, question, answers, body=body, author=args.author, token=token)
+    except (OSError, DevTrackError) as e:
+        _info("경고: 답은 받았지만 작업에 기록하지 못했습니다 — {}".format(e))
+        return None
+
+
+def _ask_exit(answers):
+    """0 답 있음 · 3 모두 시간 초과 · 1 그 밖의 실패."""
+    if any(a["ok"] for a in answers):
+        return 0
+    return 3 if all(a["error"] == "timeout" for a in answers) else 1
+
+
+def cmd_ask(store, args):
+    """다른 AI 에게 짧은 자문: 읽기 전용 · 새 대화로 한 번 부르고 답만 출력한다 (질문 · 답 · 사용량은 작업에 남음)."""
+    ai = aicli.ai_name(args.to)
+    model, effort = aicli.pick(ai, args.tier, args.model, args.effort)
+    t, lang, question, files = _ask_question(store, args)
+    if not question:
+        raise DevTrackError("질문을 -q \"…\" 또는 --prompt-file 로 적으세요", en="Give the question with -q or --prompt-file")
+    prompt = _ask.ask_prompt(_ask.body(question, files, lang), args.max_words, lang)
+    answers = aicli.call_many([{"ai": ai, "prompt": prompt, "model": model, "effort": effort}], timeout=args.timeout)
+    info = {"kind": "ask", "tier": args.tier or (None if args.model or args.effort else "small"),
+            "files": [name for name, _ in files]}
+    rec = _ask_save(store, args, t["id"], info, question, answers)
+    a = answers[0]
+    if args.json:
+        _out(args, dict(rec or info, answers=answers))
+    elif a["ok"]:
+        print(a["text"])
+    if not a["ok"]:
+        _info("오류: {} 의 답을 받지 못했습니다 — {}{}".format(_ask.who_text(a), _ask.why_text(a, _ask.texts("ko")),
+                                                    " (--timeout {})".format(args.timeout) if a["error"] == "timeout" else ""))
+    return _ask_exit(answers)
+
+
+def cmd_council(store, args):
+    """구조화 토론: 여러 AI 에게 같은 질문을 동시에 (서로의 답을 보지 않음) → 답을 번호마다 나란히. 2회전은 갈린 번호만 반박 1회."""
+    t, lang, question, files = _ask_question(store, args)
+    tid, points = t["id"], None
+    if args.round == 1:
+        if args.points or args.of:
+            raise DevTrackError("--points · --of 는 --round 2 와 함께 씁니다", en="--points and --of go with --round 2")
+        ais = _ask.council_ais(args.to)
+        if not question:
+            raise DevTrackError("질문을 --prompt-file 또는 -q 로 적으세요 — 물을 것을 1. 2. 3. 으로 번호 매기면 답이 그 번호로 옵니다",
+                                en="Give the question with --prompt-file or -q — number the points 1. 2. 3. and the answers "
+                                   "follow the numbers")
+        content = _ask.body(question, files, lang)
+        prompt = _ask.ask_prompt(content, args.max_words, lang, council=True)
+        specs = []
+        for ai in ais:
+            model, effort = aicli.pick(ai, args.tier, default="medium")
+            specs.append({"ai": ai, "prompt": prompt, "model": model, "effort": effort})
+        info = {"kind": "council", "round": 1, "tier": args.tier or "medium", "files": [name for name, _ in files]}
+    else:
+        if args.to or question or files:
+            raise DevTrackError("2회전은 1회전의 질문 · 파일 · AI 를 그대로 씁니다 — --points 만 적으세요",
+                                en="Round 2 reuses the question, files and AIs of round 1 — give only --points")
+        if not args.points:
+            raise DevTrackError("반박할 번호를 --points \"2,3\" 처럼 적으세요", en="Give the numbers to rebut, like --points \"2,3\"")
+        points = _ask.parse_points(args.points)
+        first = _ask.first_round(t, normalize_item_id(args.of, "Q") if args.of else None)
+        full = store.ask_record(tid, first)
+        question = full["question"]
+        content = full.get("body") or question  # body: 질문 + 파일 발췌 (파일을 실은 토론만)
+        good = [a for a in full["answers"] if a["ok"] and a.get("text")]
+        if len(good) < 2:
+            raise DevTrackError("{} 에 답한 AI 가 둘이 안 되어 반박할 수 없습니다".format(first["id"]),
+                                en="Fewer than two AIs answered {}, so there is nothing to rebut".format(first["id"]))
+        items = {a["ai"]: _ask.split_items(a["text"])[0] for a in good}
+        unknown = [n for n in points if not any(n in v for v in items.values())]
+        if unknown:
+            raise DevTrackError("{} 의 답에 없는 번호입니다: {}".format(first["id"], _ask.points_text(unknown)),
+                                en="No answer in {} has these numbers: {}".format(first["id"], _ask.points_text(unknown)))
+        specs = []
+        for a in good:
+            model, effort = aicli.pick(a["ai"], args.tier) if args.tier else (a["model"], a["effort"])
+            specs.append({"ai": a["ai"], "model": model, "effort": effort,
+                          "prompt": _ask.rebut_prompt(content, points, a["ai"], items, args.max_words, lang)})
+        info = {"kind": "council", "round": 2, "of": first["id"], "points": points, "tier": args.tier or first.get("tier"),
+                "files": first.get("files") or []}
+    # 예약은 기록한 뒤에 풀린다 — 성공한 반박은 기록이, 실패 · 중단한 반박은 아무것도 다음 요청을 막지 않는다
+    with store.rebut_lease(tid, info["of"]) if args.round == 2 else contextlib.nullcontext() as token:
+        answers = aicli.call_many(specs, timeout=args.timeout)
+        rec = _ask_save(store, args, tid, info, question, answers, body=content if args.round == 1 else None, token=token)
+    if args.json:
+        _out(args, dict(rec or info, answers=answers))
+    elif rec:
+        path = os.path.join(store.root, rec["private"]) if rec.get("private") else os.path.join(store.task_dir(tid), rec["file"])
+        print(_ask.summary(rec, answers, path, tid, lang, points))
+    else:
+        for a in answers:  # 원문을 남기지 못했으므로 답 전체를
+            print("## {}\n\n{}\n".format(_ask.who_text(a), a["text"] if a["ok"] else _ask.why_text(a, _ask.texts(lang))))
+    bad = [a for a in answers if not a["ok"]]
+    if bad:  # 일부만 실패하면 exit 0 이므로 따로 알린다
+        _info("{}: 답하지 못한 AI — {}".format("오류" if len(bad) == len(answers) else "경고", " · ".join(
+            "{} ({})".format(a["ai"], _ask.why_text(a, _ask.texts("ko"))) for a in bad)))
+    return _ask_exit(answers)
+
+
 def _num(x):
     return int(x) if float(x) == int(x) else x
 
@@ -708,11 +833,12 @@ def _usage_detail(t, sessions, read):
     print("        " + _usage_extra(tot))
     print("  대화별")
     for r in sessions:
-        name = (r.get("session") or r.get("key") or "")[:8]
+        name = "ask" if r.get("mode") == "ask" else (r.get("session") or r.get("key") or "")[:8]
         spec = " ".join(x for x in (r.get("model"), r.get("effort")) if x)
         span = "{} → {}".format(usage.local_time(r.get("first")), usage.local_time(r.get("last")))
         print("    {}  {}  {}  {}  {}{}".format(name, r.get("agent", ""), usage.way_label(r), spec, span,
-                                               "" if r.get("key") in read else "  (저장된 측정 — 이 컴퓨터에 대화 기록 없음)"))
+                                               "" if r.get("key") in read or r.get("mode") == "ask" else
+                                               "  (저장된 측정 — 이 컴퓨터에 대화 기록 없음)"))
         shared = " — 이 대화가 기록한 작업 {}개 중 하나".format(r["tasks"]) if (r.get("tasks") or 0) > 1 else ""
         print("              " + _usage_line(r) + shared)
         print("              " + _usage_extra(r))
@@ -733,7 +859,7 @@ def cmd_usage(store, args):
     read = set(res["read"])
     found = {}
     for tid in pick:
-        old = [] if args.since else ((tasks[tid].get("usage") or {}).get("sessions") or [])
+        old = usage.with_asks([] if args.since else (tasks[tid].get("usage") or {}).get("sessions"), tasks[tid], args.since)
         merged = usage.merge(old, res["tasks"].get(tid) or [], read)
         if merged or tids:
             found[tid] = merged
@@ -1796,6 +1922,7 @@ RULE_TOPICS = [
     ("agents", "여러 AI 함께 쓰기", "담당 AI · 모델 지정 · devtrack watch"),
     ("review-loop", "AI 끼리 리뷰 반복", "코드 리뷰 반복 · 논문 심사 반복 · AI 메시지"),
     ("decisions", "사용자 결정이 도착하는 방법", "결정 받기 · 작업 도중 취소 · 삭제 (hook)"),
+    ("ask", "다른 AI 에게 짧게 묻기", "devtrack ask · council — 자문 · 구조화 토론을 언제 · 어떻게"),
     ("runs", "오래 걸리는 실행", "devtrack run — 백그라운드 실행 · 중간 확인 · 멈춤 의심 · Slurm"),
     ("claude-md", "에 넣을 내용", "CLAUDE.md · AGENTS.md 에 넣을 문구"),
 ]
@@ -1852,14 +1979,12 @@ def cmd_rules(store, args):
 # ---------------------------------------------------------------------------- 취소 · 삭제를 일하는 중인 AI 에 알리기
 # 작업에 기록하는 명령 — 실행한 AI 세션을 그 작업에 적어 두고, 사용자가 취소 · 삭제한 작업이면 거절한다
 TASK_WORK_CMDS = ("start", "step", "status", "link", "log", "plan", "check", "issue", "resolve", "artifact", "group",
-                  "review", "latex", "request", "apply", "done", "review-request", "review-done", "run", "dedicate")
+                  "review", "latex", "request", "apply", "done", "review-request", "review-done", "run", "dedicate",
+                  "ask", "council")
 # 훅이 막지 않는 명령: devtrack 과 출력을 다듬는 정도만 (확인 기록 · 상태 보기는 할 수 있게)
 HOOK_SAFE_CMDS = ("devtrack", "echo", "printf", "true", "cd", "head", "tail", "grep", "cat")
 _SHELL_SEPARATORS = (";", "&&", "||", "|", "|&", "&", ";;")
 _SHELL_REDIRECTS = (">", ">>", "<", "<<", "<<<", ">&", "<&", "&>", "&>>", ">|")
-
-
-SESSION_ENV = ("DEVTRACK_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
 
 
 def _session_id():
@@ -2141,53 +2266,7 @@ def cmd_hook(store, args):
 
 # ---------------------------------------------------------------------------- watch (AI 실행기)
 # 앱에 들어 있는 Codex CLI 위치 (macOS). 여러 개면 가장 새 버전을 쓴다 — 오래된 CLI 는 새 모델을 못 쓴다
-CODEX_BUNDLED = (
-    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
-    "~/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
-    "/Applications/Codex.app/Contents/Resources/codex",
-    "~/Applications/Codex.app/Contents/Resources/codex",
-    "~/.vscode/extensions/openai.chatgpt-*/bin/*/codex",
-    "~/.vscode-server/extensions/openai.chatgpt-*/bin/*/codex",  # VS Code 원격(SSH) 서버 — HPC 에서 Codex 확장만 쓸 때
-)
 NOTICE_TYPES = ("cancelled", "deleted", "completed")
-
-
-def _codex_version(path):
-    try:
-        out = subprocess.run([path, "--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             timeout=10).stdout.decode("utf-8", "replace")
-    except (OSError, subprocess.SubprocessError):
-        return None
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
-    return tuple(int(x) for x in m.groups()) if m else None
-
-
-def find_codex():
-    """Codex CLI 찾기: $DEVTRACK_CODEX > PATH 의 codex > 앱에 들어 있는 CLI 중 가장 새 버전. (경로, 버전) 을 돌려준다."""
-    for c in (os.environ.get("DEVTRACK_CODEX"), shutil.which("codex")):
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
-            return c, _codex_version(c)
-    import glob
-    found = []
-    for pat in CODEX_BUNDLED:
-        for c in sorted(glob.glob(os.path.expanduser(pat))):
-            if os.path.isfile(c) and os.access(c, os.X_OK):
-                found.append((_codex_version(c) or (0,), c))
-    if found:
-        ver, c = max(found)
-        return c, ver if ver != (0,) else None
-    raise DevTrackError("codex 명령을 찾을 수 없습니다 — Codex CLI 를 설치하거나 DEVTRACK_CODEX 에 경로를 지정하세요")
-
-
-def find_claude():
-    """Claude Code CLI 찾기: $DEVTRACK_CLAUDE > PATH 의 claude > 기본 설치 위치."""
-    for c in (os.environ.get("DEVTRACK_CLAUDE"), shutil.which("claude"), "~/.local/bin/claude",
-              "~/.claude/local/claude"):
-        if c:
-            c = os.path.expanduser(c)
-            if os.path.isfile(c) and os.access(c, os.X_OK):
-                return c
-    raise DevTrackError("claude 명령을 찾을 수 없습니다 — Claude Code CLI 를 설치하거나 DEVTRACK_CLAUDE 에 경로를 지정하세요")
 
 
 def _watch_prompt(agent, tid, items, fresh=False, gaps=None):
@@ -2246,23 +2325,6 @@ def _stop_reason(store, tid):
     if t.get("status") == "done" and (t.get("completed") or {}).get("agent_ack") is False:
         return "completed"
     return None
-
-
-def _terminate(proc):
-    if proc.poll() is not None:
-        return
-    group = hasattr(os, "killpg")
-    try:
-        os.killpg(proc.pid, signal.SIGTERM) if group else proc.terminate()
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL) if group else proc.kill()
-        except OSError:
-            pass
-        proc.wait()
-    except OSError:
-        pass
 
 
 def _handoff_prompt(agent, tid, gaps):
@@ -3234,6 +3296,12 @@ def cmd_show(store, args):
         print("  실행 중: " + " · ".join("{} {} {}째".format(runs.label(r), runs.RUN_STATES.get(r["status"]),
                                                           runs.fmt_dur(runs.run_age(r))) for r in act)
               + " (devtrack runs {})".format(t["id"]))
+    asks = t.get("asks") or []
+    if asks:  # 다른 AI 에게 물은 것 (devtrack ask · council)
+        tot = usage.total(usage.ask_sessions(t))
+        print("  자문: {}번 · 환산 {} — 마지막 {} → {} ({})".format(
+            len(asks), usage.fmt_tokens(tot["weighted"]), asks[-1]["id"], " · ".join(a["ai"] for a in asks[-1]["answers"]),
+            os.path.join(store.task_dir(t["id"]), asks[-1]["file"])))
     if t.get("plan"):
         print("  계획:")
         for i, p in enumerate(t["plan"]):
@@ -3732,6 +3800,36 @@ def build_parser():
     sp.add_argument("--runner", metavar="RID", help=argparse.SUPPRESS)
     sp.add_argument("command", nargs="*", metavar="-- 명령",
                     help="실행할 명령 (옵션 뒤에 -- 를 두고) — 한 덩어리로 주면 셸로 실행 (파이프 · && · 리다이렉트)")
+
+    def ask_options(sp, tier_help):
+        sp.add_argument("--tier", choices=list(aicli.TIERS), help=tier_help)
+        sp.add_argument("-q", "--question", help="질문")
+        sp.add_argument("--prompt-file", metavar="FILE", help="질문을 파일에서 읽기 (- 는 stdin)")
+        sp.add_argument("--files", nargs="+", metavar="PATH[:줄-줄]",
+                        help="함께 보낼 파일 발췌 (예: src/a.cpp:120-180) — 부른 AI 는 파일을 직접 읽지 못함")
+        sp.add_argument("--max-words", type=int, default=_ask.MAX_WORDS, metavar="N",
+                        help="답 길이 상한 (낱말, 기본 {})".format(_ask.MAX_WORDS))
+        sp.add_argument("--timeout", type=int, default=aicli.TIMEOUT, metavar="SEC",
+                        help="제한 시간 (초, 다시 부르기 포함, 기본 {}) — 넘으면 exit 3".format(aicli.TIMEOUT))
+
+    sp = add("ask", cmd_ask, "다른 AI(Claude · Codex · Muse)에게 짧은 자문 — 읽기 전용 · 새 대화, 답만 출력",
+             epilog="예: devtrack ask T-0012 --to Codex -q \"이 오차가 CFL 조건 때문일 수 있나?\" --files src/a.cpp:120-180   ·   "
+                    "devtrack ask T-0012 --to Muse --tier large --prompt-file q.md   (언제 쓰나: devtrack rules ask)")
+    sp.add_argument("task")
+    sp.add_argument("--to", required=True, metavar="AI", help="부를 AI: " + " · ".join(aicli.AIS))
+    ask_options(sp, "모델 등급 (기본 small) — --model · --effort 와 함께 쓰지 않음")
+    sp.add_argument("--model", metavar="M", help="모델을 직접 지정")
+    sp.add_argument("--effort", metavar="E", help="추론 강도를 직접 지정 (안 적으면 small 등급의 강도)")
+
+    sp = add("council", cmd_council, "구조화 토론 — 여러 AI 에게 같은 질문을 동시에 묻고 답을 번호마다 나란히 (2회전: 갈린 번호만 반박 1회)",
+             epilog="예: devtrack council T-0012 --to Codex Muse --prompt-file plan_check.md   ·   "
+                    "devtrack council T-0012 --round 2 --points \"2,3\"   (언제 쓰나: devtrack rules ask)")
+    sp.add_argument("task")
+    sp.add_argument("--to", nargs="+", metavar="AI", help="부를 AI 2 ~ {}개".format(_ask.COUNCIL_MAX))
+    ask_options(sp, "모델 등급 (기본 medium, 2회전은 1회전과 같게)")
+    sp.add_argument("--round", type=int, choices=(1, 2), default=1, help="2 는 반박 (한 번만)")
+    sp.add_argument("--points", metavar="N,N", help="2회전: 다시 물을 번호 (1회전 요약의 번호)")
+    sp.add_argument("--of", metavar="Q-ID", help="2회전: 반박할 1회전 토론 (기본: 마지막 것)")
 
     sp = add("runs", cmd_runs, "실행(devtrack run) 목록 · 상태 · 마지막 출력 · 기다리기 · 중지",
              epilog="예: devtrack runs   ·   devtrack runs T-0012   ·   devtrack runs T-0012 R-1 --log 80   ·   "

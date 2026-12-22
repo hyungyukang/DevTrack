@@ -81,6 +81,18 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
 - 기다리는 AI 표시: `inbox --wait` · `watch` 가 `_Listening` 으로 `.agent/listeners/<kind>-<agent>-<pid>.json` 을 남기고(30초 갱신),
   `Store.listeners()` 가 살아 있는 것만(같은 컴퓨터는 PID, 다른 컴퓨터는 120초) 돌려준다. 서버 `api/agents` → 웹 `waitingBox`.
   `seen_tasks` 는 그 프로세스가 이미 본 새 작업 — 다시 깨어나지 않으므로 '이미 확인함'으로 표시
+- AI 간 자문 · 토론: `devtrack/aicli.py` (세 CLI 공통 호출부 — `find_*` · 등급표 `TIERS` · `command` · `parse_*` · `call_many`) + `devtrack/ask.py`
+  (질문 틀 `TEXT` ko · en, `read_files`, `split_items` · `summary`) + `Store.add_ask`. 질문은 명령줄에 싣지 않고(`ps`) 표준입력 · `--prompt-file` 로,
+  빈 임시 폴더에서 도구를 끄고 부른다. `transient` 만 남은 시간 안에서 1회 재시도, 한도(`limit`) · 시간 초과는 그대로 끝.
+  기록은 작업의 `asks` (Q-n) · `asks/Q-n.md` · `.json`(파일 발췌는 이름만), 파일을 실은 자문(`private`)은 발췌 · 답 · 오류 문구를
+  공개되지 않는 `.agent/asks/<T>/`(`Q-n.answers.md` · `.json`)에만 두고 공개 기록에는 `ask.public_answers`(상태 · 사용량)만. 전문은 `Store.ask_record`
+  로만 읽는다 — 확정된 기록의 `private` 이 폴더를 정하고 `uid` 가 맞아야 한다 (저장에 실패하면 번호가 다시 쓰이므로).
+  반박은 `Store.rebut_lease`(`Q-n.rebut` — 같은 컴퓨터는 프로세스가 사는 동안, 다른 컴퓨터는 `REBUT_LEASE` 초 갱신이 없을 때까지)로 예약하고,
+  예약 파일은 잠금 아래에서만 바꾸고 갱신은 표마다 다른 `Q-n.rebut.<표>` 에만 적는다 (늦은 갱신이 넘겨받은 예약을 덮지 않게).
+  `add_ask(token=)` 이 저장할 때 예약의 주인인지 다시 본다.
+  멈출 때는 `terminate` 가 대표가 아니라 프로세스 묶음 전체가 끝났는지 본다. 제한 시간은 CLI 찾기부터 종료 시각(`end`) 하나로 센다
+  사용량은 대화 기록이 없으므로 `asks` 에서 `usage.ask_sessions` 로 만들어 `usage.with_asks` 가 대화별 기록에 끼운다 (진행 방식 `ask`).
+  CLI 옵션이 바뀌면 `command` · `parse_*` 만 고친다. 요약은 `SUMMARY_LINES`(40줄)를 넘지 않게
 - 작업별 AI 모델: `devtrack/models.py` — 작업의 `model` · `effort`, 이름 정리(`normalize_model`), 맞는지(`spec_matches`),
   고를 수 있는 목록(`catalog()` → `index.json` 의 `models`: Claude Code 의 `~/.claude/cache/model-catalog/*-cc.json` + Codex 의 `~/.codex/models_cache.json`, 웹은 `setModelCatalog`)과
   (Claude: `claude_models` 가 `_parse_claude_catalog` 로 `section: main` 만, `min_claude_code_version` 이 설치한 판(`claude_cli_version` — claude 링크의
@@ -282,6 +294,12 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
   `DEVTRACK_CHROME=/없음` 으로 SVG 대체 그림 경고, 데모 T-0005 의 pptx 두 개, 웹 `#/artifact/T-0005/<pptx>` 의 미리보기 PDF. 실제 PowerPoint 로도 한 번 열어 본다.
 - 과학 글쓰기 스킬 · inbox 안내 변경 후: 임시 데이터에 "발표 자료 만들어 주세요" · "A0 포스터" · "4장 초안 다시 써 주세요" · "슬라이드 잘 봤어요"(안내 없음)
   메시지와 그런 지시의 새 작업을 넣어 `inbox --all-agents` 의 `→ … 요청` 줄을 본다. 스킬 파일에 외부 주소 · 원작자 인용 지시가 다시 들어오지 않았는지 grep.
+- 자문 · 토론(`aicli.py` · `ask.py`) 변경 후: 가짜 claude · codex · muse(`DEVTRACK_CLAUDE` · `DEVTRACK_CODEX` · `DEVTRACK_MUSE`, 받은 명령 · 표준입력 ·
+  프롬프트를 파일에 적음)로 성공 · 첫 번만 일시적 실패(두 번 부름) · 계속 실패 · 없는 모델 · 한도(한 번만 부름) · 빈 답 · 깨진 출력 · SIGTERM 을
+  무시하는 자식이 있는 멈춤(`--timeout 10` → exit 3, 프로세스가 안 남음) · 답을 내고 끝나지 않음(답은 살림) · 부른 쪽 SIGTERM,
+  `council` 의 동시 호출 · 40줄 이내 · 한쪽 실패 · `--round 2`(고른 번호만, 두 번째는 거절), 질문이 명령줄에 없는지, 발췌가 `asks/` 에 없는지,
+  발췌를 옮긴 답 · 오류가 공개 기록(`asks/` · task.json · index.json · 공개 폴더)에 없는지, 대표만 먼저 끝나고 자식이 남는 경우, 동시 반박(하나만 부름), 저장 실패 뒤 같은 번호의 다른 토론,
+  `usage --save` 뒤에도 자문 사용량이 남는지, 영어 작업 문구를 본다. 실제 CLI 는 `--tier small` 로 한 번씩만
 - 실행 감시(`runs.py`) 변경 후: 임시 데이터에서 `DEVTRACK_RUN_POLL=0.2` 로 줄이고 `--every 0.05 --stall 0.1` 같은 짧은 값으로
   성공(`--progress`) · 실패 · 출력 없이 쉬는 명령(멈춤 의심 → 다시 움직임 → 문제 닫힘, `runs --wait` exit 4 → 0) · `--no-wait` + `inbox --wait` 깨어남 ·
   `runs --stop` · 사용자 취소(명령 종료, 알림 없음) · 실행기 `kill -9` 뒤 `runs`(감시 끊김) · `--pid` · `--fg --watch` · 영어 작업 문구,

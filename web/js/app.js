@@ -1776,8 +1776,8 @@ function taskOverview(t, openIssues) {
 
 // ---------------------------------------------------------------------- AI 토큰 사용량 (devtrack usage --save — usage.py)
 // 진행 방식 이름은 usage.py 의 MODE_LABELS · ENTRY_LABELS 와 같게
-const USAGE_MODE = { chat: '직접 대화', wait: '대기 모드', watch: 'watch 실행기' };
-const USAGE_ENTRY = { 'claude-vscode': 'VS Code', vscode: 'VS Code', codex_vscode: 'VS Code', cli: '터미널', 'sdk-cli': 'claude -p', exec: 'codex exec' };
+const USAGE_MODE = { chat: '직접 대화', wait: '대기 모드', watch: 'watch 실행기', ask: '자문' };
+const USAGE_ENTRY = { 'claude-vscode': 'VS Code', vscode: 'VS Code', codex_vscode: 'VS Code', cli: '터미널', 'sdk-cli': 'claude -p', exec: 'codex exec', ask: 'devtrack ask' };
 
 /** 토큰 수 (1234 → 1.2k, 2345678 → 2.35M) */
 function fmtTok(n) {
@@ -1806,7 +1806,7 @@ function usageCard(t) {
         <div class="us-head"><b>${usageWay(s)}</b><span class="mono">${fmtTok(s.weighted)}</span></div>
         <div class="us-meta muted">${s.agent || 'AI'}${s.model || s.effort ? ` · ${specLabel(s.model, s.effort)}` : ''} · ${fmtAbs(s.first)} · ${L('호출 {n}회', { n: s.calls || 0 })}${s.rewrites ? ` · ${L('캐시 다시 쓰기 {n}회', { n: s.rewrites })}` : ''}${(s.tasks || 0) > 1 ? ` · ${L('이 대화가 한 작업 {n}개 중 하나', { n: s.tasks })}` : ''}</div>
       </li>`)}</ul>
-      <div class="hint">${L('환산 = 입력 1 · 캐시 쓰기 1.25–2 · 캐시 읽기 0.1 · 출력 5 (Claude, Codex 는 캐시 입력 0.1 · 출력 8) — API 가격 비율로 더한 값입니다. 캐시 다시 쓰기는 쉬었다 깨어나 캐시가 식었거나 압축한 뒤 문맥을 새로 읽은 호출입니다.')}</div>
+      <div class="hint">${L('환산 = 입력 1 · 캐시 쓰기 1.25–2 · 캐시 읽기 0.1 · 출력 5 (Claude, Codex · Muse 는 캐시 입력 0.1 · 출력 8) — API 가격 비율로 더한 값입니다. 캐시 다시 쓰기는 쉬었다 깨어나 캐시가 식었거나 압축한 뒤 문맥을 새로 읽은 호출입니다.')}</div>
       <div class="hint">${L('측정')} ${fmtAbs(u.measured_at)} · ${L('갱신')}: <code>devtrack usage --save</code></div>
     </div>
   </section>`;
