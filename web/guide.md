@@ -263,7 +263,7 @@ VS Code 를 열지 않고, 터미널에서 `claude` 를 실행해 둔 채 웹으
   (예: `Opus 5.5 · Extra high 변경`)를 눌러 바꿉니다. 터미널에서는 `devtrack model T-0001 opus-5.5 --effort xhigh` 로 정하고, `--clear` 로 해제합니다.
 - **모델 목록**은 담당 AI 에 맞게 나옵니다. Claude 는 이 컴퓨터의 Claude Code 가 받아 둔 모델 목록
   (`~/.claude/cache/model-catalog/` 의 주 목록 — 예전 모델은 빼고, 설치한 Claude Code 보다 새 버전이 필요한 모델도 뺍니다),
-  Codex 는 이 컴퓨터의 Codex 가 받아 둔 모델 목록 (`~/.codex/models_cache.json`), **누구나** 는 둘 다입니다.
+  Codex 는 이 컴퓨터의 Codex 가 받아 둔 모델 목록 (`~/.codex/models_cache.json`), Muse 는 Muse 가 받아 둔 목록 (`~/.local/share/muse/model-catalog/`), **누구나** 는 모두입니다.
   두 파일은 Claude Code · Codex 를 한 번 실행하면 생기고, 없거나 형식이 바뀌어 읽지 못하면 DevTrack 의 기본 목록을 씁니다.
   여러 버전의 Codex 가 그 파일을 번갈아 쓰면(로그인 노드 여럿 · 업데이트 전에 켜 둔 VS Code 등) 가장 새 버전이 받은 목록을 씁니다.
   새 모델이 나와 Claude Code · Codex 가 새 목록을 받으면 켜 둔 `watch` · 대기 모드가 1분 안에 웹 목록에도 넣고,
@@ -278,6 +278,7 @@ VS Code 를 열지 않고, 터미널에서 `claude` 를 실행해 둔 채 웹으
 ```bash
 devtrack watch --claude      # Claude: claude -p --model … --effort … 로 실행
 devtrack watch --codex       # Codex: codex exec -m … 로 실행 (11단계)
+devtrack watch --muse        # Muse: muse exec --model … 로 실행 (11-3)
 ```
 
 - 같은 작업에 온 다음 메시지 · 승인 결정은 **같은 대화로 이어 갑니다** (Claude · Codex 모두). 그래서 작업의 맥락이 끝까지 유지됩니다.
@@ -1053,7 +1054,7 @@ Claude 와 Codex 를 함께 쓸 수 있습니다. 작업마다 **담당 AI** 를
 
 | 새 작업 지시의 "담당 AI" | 누가 처리하나 |
 |---|---|
-| Claude · Codex · Gemini | 고른 AI 만. 그 작업의 메시지 · 승인 결정 · 취소도 그 AI 에게만 갑니다 |
+| Claude · Codex · Muse · Gemini | 고른 AI 만. 그 작업의 메시지 · 승인 결정 · 취소도 그 AI 에게만 갑니다 |
 | 누구나 (먼저 시작한 AI) | 먼저 시작한 AI 가 맡고, 그때부터 그 AI 의 작업이 됩니다 |
 | 직접 입력 (예: `Claude-long`) | 그 이름으로 켠 대화 · 실행기만 (`DEVTRACK_AGENT=Claude-long`) |
 
@@ -1185,6 +1186,28 @@ devtrack watch --codex
 - 이 터미널 창은 열어 두세요 (멈추기: Ctrl+C). 다시 켜면 꺼져 있던 동안 들어온 지시부터 처리합니다.
 - Codex 에 옵션을 더 주려면 `--` 뒤에 적습니다: `devtrack watch --codex -- -m <기본 모델>`.
   작업에 모델 · 추론 강도를 정해 두면 그 작업은 정한 모델로 실행합니다 ([6-1](#/guide/s6-1)).
+
+### 11-3. Muse 에게 자문 · 검증 맡기기
+
+Muse Code 가 설치되어 있으면(`muse login` 까지) 담당 AI 를 **Muse** 로 고르고 터미널에서 실행기를 켜 둡니다.
+
+```bash
+devtrack watch --muse
+```
+
+- Muse 는 안전을 위해 **작업 폴더 안에만** 쓸 수 있습니다. 작업 폴더는 **대상 저장소 경로**이고, 없으면 실행기를 켠 폴더 아래
+  `devtrack-muse/<작업>/` 입니다. 작업 폴더가 DevTrack 의 기록 · 공개 폴더와 겹치면 실행하지 않습니다. 이 보호 장치를 끄는 옵션(`--yolo` · `--disable-sandbox` 등)은 받지 않습니다.
+- DevTrack 기록은 **실행기가 대신** 남깁니다: 시작 · 요약 · 토큰 사용량, 그리고 Muse 가 작업 폴더의 `.devtrack-out/<작업>/` 에 둔 파일
+  (결과물로, `notes.md` 는 인계 메모로).
+- Muse 가 끝냈다고 답하면 작업이 완료되고, 물어볼 것이 있거나 저장소의 파일이 바뀌었거나 정한 모델로 답했는지 확인되지 않으면
+  **확인 요청**이 옵니다 (완료된 작업에 보낸 추가 메시지도). 바뀐 내용은 diff 결과물로 붙습니다.
+  커밋은 하지 않으므로 반영은 Claude · Codex 에게 맡기거나 직접 하세요. 실행 중에 다른 사람 · AI 가 고친 파일도 함께 잡힐 수 있습니다.
+- 정한 모델 · 추론 강도로 실행하고, 같은 작업의 다음 메시지는 같은 대화로 이어 갑니다. Muse 의 목록에 없는 모델이면 실행하지 않습니다.
+- 실행이 실패하거나 실행기가 꺼지면 입력은 남아 있고, 실행기를 다시 켜면 이어서 처리합니다. 실패한 실행이 남긴 파일도 그때 함께 올라옵니다.
+  다른 컴퓨터(로그인 노드)에서 시작한 실행은 끝났는지 알 수 없으면 두 번 실행하지 않도록 기다립니다. 그 컴퓨터에서 실행기를 켜거나, 끝난 것을 확인했으면
+  `devtrack watch --forget-run <작업>` 뒤에 다시 켜세요.
+- 토큰 사용량의 환산값은 Muse 의 가격 비율을 몰라 Codex 와 같은 비율을 쓴 **임시값**입니다.
+- 코드 리뷰어 · 논문 심사위원으로는 아직 고를 수 없습니다 (판정을 기록하지 못함).
 
 ## 12. 자주 묻는 질문 · 문제 해결
 

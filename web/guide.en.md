@@ -264,7 +264,7 @@ and a quick cleanup **Sonnet 5.5**. A task with a model set is handled only by t
   near the top of the task page (e.g. `Opus 5.5 · Extra high Change`). In a terminal, use `devtrack model T-0001 opus-5.5 --effort xhigh`, and `--clear` to remove it.
 - **The model list** follows the assigned AI. Claude shows the models this computer's Claude Code has fetched
   (the main list in `~/.claude/cache/model-catalog/`, without older models and without models that need a newer Claude Code than the one installed),
-  Codex shows the models this computer's Codex has fetched (`~/.codex/models_cache.json`), and **Anyone** shows both.
+  Codex shows the models this computer's Codex has fetched (`~/.codex/models_cache.json`), Muse shows the list Muse has fetched (`~/.local/share/muse/model-catalog/`), and **Anyone** shows all of them.
   Both files are created the first time Claude Code or Codex runs; without them, or when their format has changed, DevTrack's built-in list is used.
   When several Codex versions write that file in turn (several login nodes, a VS Code window opened before an update), the list the newest version fetched is used.
   When a new model comes out and Claude Code or Codex fetches a new list, a running `watch` or wait mode puts it in the web list within a minute,
@@ -279,6 +279,7 @@ and a quick cleanup **Sonnet 5.5**. A task with a model set is handled only by t
 ```bash
 devtrack watch --claude      # Claude: runs claude -p --model … --effort …
 devtrack watch --codex       # Codex: runs codex exec -m … (step 11)
+devtrack watch --muse        # Muse: runs muse exec --model … (11-3)
 ```
 
 - Later messages and approval decisions on the same task **continue the same conversation** (both Claude and Codex), so the task keeps its context to the end.
@@ -1063,7 +1064,7 @@ You can use Claude and Codex together. Set an **assigned AI** for each task, and
 
 | "Assigned AI" in New task | Who handles it |
 |---|---|
-| Claude · Codex · Gemini | Only the chosen AI. Messages, approval decisions and cancellations for that task go only to that AI |
+| Claude · Codex · Muse · Gemini | Only the chosen AI. Messages, approval decisions and cancellations for that task go only to that AI |
 | Anyone (first AI to start) | The first AI to start takes it, and from then on it is that AI's task |
 | Type a name (e.g. `Claude-long`) | Only conversations and runners started under that name (`DEVTRACK_AGENT=Claude-long`) |
 
@@ -1195,6 +1196,28 @@ devtrack watch --codex
 - Keep this terminal window open (to stop: Ctrl+C). When you start it again, it begins with the instructions that arrived while it was off.
 - To pass more options to Codex, put them after `--`: `devtrack watch --codex -- -m <default model>`.
   If a task has a model and effort set, it runs with that model ([6-1](#/guide/s6-1)).
+
+### 11-3. Ask Muse for advice and checks
+
+With Muse Code installed (and `muse login` done), choose **Muse** as the assigned AI and keep the runner on in a terminal.
+
+```bash
+devtrack watch --muse
+```
+
+- For safety, Muse can write **only inside its working folder**: the task's **repository path**, or `devtrack-muse/<task>/` under the folder
+  where you started the runner. It does not run if that folder overlaps DevTrack's records or published folder. Options that turn this protection off (`--yolo`, `--disable-sandbox`, …) are refused.
+- **The runner records for it**: the start, the summary, the token usage, and the files Muse leaves in `.devtrack-out/<task>/` in the working folder
+  (as artifacts; `notes.md` becomes the handoff note).
+- When Muse says it is finished, the task is completed. If it has a question, files in the repository changed, or the chosen model could not be confirmed, you get a
+  **confirmation request** (also for later messages on a finished task), with the changes attached as a diff. Muse does not commit, so have Claude or Codex apply the change or do it yourself. Files that someone else
+  changed during the run may be included.
+- It runs with the task's model and effort, and later messages on the same task continue the same conversation. A model that is not in Muse's list is not run.
+- If a run fails or the runner stops, the input stays, and the runner picks it up when you start it again. Files left by the failed run are added then too.
+  If a run started on another computer (login node) and it is not known whether it ended, the runner waits instead of running the input twice. Start the
+  runner on that computer, or, once you have checked that it ended, run `devtrack watch --forget-run <task>` and start the runner again.
+- The token equivalent uses Codex's ratios as a **provisional value**, because Muse's price ratios are not known.
+- Muse cannot be chosen as a code reviewer or paper referee yet (it cannot record a verdict).
 
 ## 12. FAQ · troubleshooting
 

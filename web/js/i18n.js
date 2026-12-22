@@ -919,7 +919,7 @@ const EN = {
   '터미널': 'Terminal',
   '캐시 다시 쓰기 {n}회': 'cache rewrites: {n}',
   '이 대화가 한 작업 {n}개 중 하나': 'one of {n} tasks in this conversation',
-  '환산 = 입력 1 · 캐시 쓰기 1.25–2 · 캐시 읽기 0.1 · 출력 5 (Claude, Codex · Muse 는 캐시 입력 0.1 · 출력 8) — API 가격 비율로 더한 값입니다. 캐시 다시 쓰기는 쉬었다 깨어나 캐시가 식었거나 압축한 뒤 문맥을 새로 읽은 호출입니다.': 'Equivalent = input 1 · cache write 1.25–2 · cache read 0.1 · output 5 (Claude; Codex and Muse: cached input 0.1 · output 8), summed by API price ratio. A cache rewrite is a call that re-read the context after the cache went cold during a pause, or after compaction.',
+  '환산 = 입력 1 · 캐시 쓰기 1.25–2 · 캐시 읽기 0.1 · 출력 5 (Claude, Codex · Muse 는 캐시 입력 0.1 · 출력 8, Muse 는 임시값) — API 가격 비율로 더한 값입니다. 캐시 다시 쓰기는 쉬었다 깨어나 캐시가 식었거나 압축한 뒤 문맥을 새로 읽은 호출입니다.': 'Equivalent = input 1 · cache write 1.25–2 · cache read 0.1 · output 5 (Claude; Codex · Muse: cached input 0.1 · output 8, Muse is provisional), summed by API price ratio. A cache rewrite is a call that re-read the context after the cache went cold during a pause, or after compaction.',
   '측정': 'Measured',
   '갱신': 'Refresh',
   // 새 대화 (freshRow)

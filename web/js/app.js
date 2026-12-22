@@ -375,9 +375,10 @@ function wakeHow(t) {
     (<a href="#/guide/s11">${L('사용 방법 11단계')}</a>)</li>`;
   // 모델이 지정된 작업은 실행기가 그 모델로 띄우므로 Claude 에도 실행기를 먼저 안내한다
   const pinned = !!(t.model || t.effort);
-  if (any) return html`<ul class="how">${claude}${watch('Claude', 'devtrack watch --claude')}${watch('Codex', 'devtrack watch --codex')}</ul>`;
+  if (any) return html`<ul class="how">${claude}${watch('Claude', 'devtrack watch --claude')}${watch('Codex', 'devtrack watch --codex')}${watch('Muse', 'devtrack watch --muse')}</ul>`;
   if (sameAgent(a, 'Claude')) return html`<ul class="how">${pinned ? html`${watch('', 'devtrack watch --claude')}${claude}` : html`${claude}${watch('', 'devtrack watch --claude')}`}</ul>`;
   if (sameAgent(a, 'Codex')) return html`<ul class="how">${watch('', 'devtrack watch --codex')}</ul>`;
+  if (sameAgent(a, 'Muse')) return html`<ul class="how">${watch('', 'devtrack watch --muse')}</ul>`;
   return html`<ul class="how">${watch('', `devtrack watch --agent ${a} -- ${L('<AI 실행 명령>')}`)}</ul>`;
 }
 
@@ -415,7 +416,7 @@ function waitingBox(t) {
     const spec = specLabel(t.model, t.effort);
     const ask = L('{id} 진행해줘', { id: t.id });
     const cmds = [t.model ? `/model ${t.model}` : '', t.effort ? `/effort ${t.effort}` : ''].filter(Boolean);
-    const watchCmd = sameAgent(t.agent, 'Codex') ? 'devtrack watch --codex' : 'devtrack watch --claude';
+    const watchCmd = sameAgent(t.agent, 'Codex') ? 'devtrack watch --codex' : sameAgent(t.agent, 'Muse') ? 'devtrack watch --muse' : 'devtrack watch --claude';
     return html`<div class="alert alert-amber">${icon('alert')}<div class="alert-body">
       <b>${L('{who}가 기다리고 있지만, 지정한 모델과 달라 이 작업을 받지 않습니다', { who })}</b>
       <p>${L('이 작업: {spec}', { spec })} · ${L('기다리는 AI')}: ${listenersText(other)}</p>
@@ -1777,7 +1778,7 @@ function taskOverview(t, openIssues) {
 // ---------------------------------------------------------------------- AI 토큰 사용량 (devtrack usage --save — usage.py)
 // 진행 방식 이름은 usage.py 의 MODE_LABELS · ENTRY_LABELS 와 같게
 const USAGE_MODE = { chat: '직접 대화', wait: '대기 모드', watch: 'watch 실행기', ask: '자문' };
-const USAGE_ENTRY = { 'claude-vscode': 'VS Code', vscode: 'VS Code', codex_vscode: 'VS Code', cli: '터미널', 'sdk-cli': 'claude -p', exec: 'codex exec', ask: 'devtrack ask' };
+const USAGE_ENTRY = { 'claude-vscode': 'VS Code', vscode: 'VS Code', codex_vscode: 'VS Code', cli: '터미널', 'sdk-cli': 'claude -p', exec: 'codex exec', muse: 'muse exec', ask: 'devtrack ask' };
 
 /** 토큰 수 (1234 → 1.2k, 2345678 → 2.35M) */
 function fmtTok(n) {
@@ -1801,12 +1802,12 @@ function usageCard(t) {
     <div class="card-head"><h2>${icon('bar')} ${L('AI 토큰 사용량')}</h2><span class="muted">${L('호출 {n}회', { n: (tot.calls || 0).toLocaleString() })}</span></div>
     <div class="card-body">
       <div class="usage-total"><b>${fmtTok(tot.weighted)}</b> <span class="muted">${L('입력 토큰 환산')}</span></div>
-      <div class="usage-split muted">${L('입력')} ${fmtTok(tot.input)} · ${L('캐시 쓰기')} ${fmtTok(tot.cache_write)} · ${L('캐시 읽기')} ${fmtTok(tot.cache_read)} · ${L('출력')} ${fmtTok(tot.output)} · ${L('최대 문맥')} ${fmtTok(tot.max_ctx)}</div>
+      <div class="usage-split muted">${L('입력')} ${fmtTok(tot.input)} · ${L('캐시 쓰기')} ${fmtTok(tot.cache_write)} · ${L('캐시 읽기')} ${fmtTok(tot.cache_read)} · ${L('출력')} ${fmtTok(tot.output)}${tot.max_ctx ? html` · ${L('최대 문맥')} ${fmtTok(tot.max_ctx)}` : ''}</div>
       <ul class="usage-sessions">${u.sessions.map((s) => html`<li>
         <div class="us-head"><b>${usageWay(s)}</b><span class="mono">${fmtTok(s.weighted)}</span></div>
         <div class="us-meta muted">${s.agent || 'AI'}${s.model || s.effort ? ` · ${specLabel(s.model, s.effort)}` : ''} · ${fmtAbs(s.first)} · ${L('호출 {n}회', { n: s.calls || 0 })}${s.rewrites ? ` · ${L('캐시 다시 쓰기 {n}회', { n: s.rewrites })}` : ''}${(s.tasks || 0) > 1 ? ` · ${L('이 대화가 한 작업 {n}개 중 하나', { n: s.tasks })}` : ''}</div>
       </li>`)}</ul>
-      <div class="hint">${L('환산 = 입력 1 · 캐시 쓰기 1.25–2 · 캐시 읽기 0.1 · 출력 5 (Claude, Codex · Muse 는 캐시 입력 0.1 · 출력 8) — API 가격 비율로 더한 값입니다. 캐시 다시 쓰기는 쉬었다 깨어나 캐시가 식었거나 압축한 뒤 문맥을 새로 읽은 호출입니다.')}</div>
+      <div class="hint">${L('환산 = 입력 1 · 캐시 쓰기 1.25–2 · 캐시 읽기 0.1 · 출력 5 (Claude, Codex · Muse 는 캐시 입력 0.1 · 출력 8, Muse 는 임시값) — API 가격 비율로 더한 값입니다. 캐시 다시 쓰기는 쉬었다 깨어나 캐시가 식었거나 압축한 뒤 문맥을 새로 읽은 호출입니다.')}</div>
       <div class="hint">${L('측정')} ${fmtAbs(u.measured_at)} · ${L('갱신')}: <code>devtrack usage --save</code></div>
     </div>
   </section>`;
@@ -3055,7 +3056,8 @@ function viewNewTask({ q = {} } = {}) {
     </form>`;
 }
 
-const AGENTS = [['Claude', 'Claude'], ['Codex', 'Codex'], ['Gemini', 'Gemini'], ['누구나', '누구나 (먼저 시작한 AI)']];
+const AGENTS = [['Claude', 'Claude'], ['Codex', 'Codex'], ['Muse', 'Muse'], ['Gemini', 'Gemini'], ['누구나', '누구나 (먼저 시작한 AI)']];
+const REVIEWERS = AGENTS.filter(([v]) => !isUnassigned(v) && v !== 'Muse'); // Muse 는 판정을 기록할 수 없다 (store._norm_review_plan)
 const REVIEW_TYPES = ['code', 'paper']; // 리뷰 반복을 정할 수 있는 작업 유형 (논문은 저널 심사)
 
 /** 코드 작업의 '리뷰 받기' 칸: 끝나면 다른 AI 에게 리뷰받고, 수정이 필요하면 고친 뒤 다시 리뷰 (최대 횟수까지) */
@@ -3066,7 +3068,7 @@ function reviewFields(type) {
   return html`<div class="review-fields" data-type-in="${REVIEW_TYPES.join(' ')}" data-review-fields ${on ? '' : raw('hidden')}>
     <div class="field-row">
       <label class="field"><span data-type-only="code" ${type === 'paper' ? raw('hidden') : ''}>${L('리뷰 받기 (선택)')}</span><span data-type-only="paper" ${type === 'paper' ? '' : raw('hidden')}>${L('심사 받기 (선택)')}</span><select name="review_by">
-        <option value="">${L('안 받음')}</option>${AGENTS.filter(([v]) => !isUnassigned(v)).map(([v, label]) => html`<option value="${v}" ${v === last ? raw('selected') : ''}>${L(label)}</option>`)}
+        <option value="">${L('안 받음')}</option>${REVIEWERS.map(([v, label]) => html`<option value="${v}" ${v === last ? raw('selected') : ''}>${L(label)}</option>`)}
       </select></label>
       <label class="field"><span data-type-only="code" ${type === 'paper' ? raw('hidden') : ''}>${L('리뷰 최대 횟수')}</span><span data-type-only="paper" ${type === 'paper' ? '' : raw('hidden')}>${L('심사 최대 횟수')}</span><select name="review_rounds">${[1, 2, 3, 4, 5].map((n) => html`<option value="${n}" ${n === 3 ? raw('selected') : ''}>${L('{n}번', { n })}</option>`)}</select></label>
     </div>
@@ -3153,25 +3155,26 @@ function dedicatedInfo(t) {
 }
 
 /** 전용 대화를 여는 말 · 실행기 명령 (담당 AI 에 맞게). store.dedicated_launch · dedicated_runner 와 같은 규칙 — 함께 고칠 것.
- *  codex: 대기 모드 대화가 없어 실행기로만 맡기는 AI (Codex · Gemini) */
+ *  codex: 대기 모드 대화가 없어 실행기로만 맡기는 AI (Codex · Gemini · Muse) */
 function dedicatedHow(t) {
   const a = String(t.agent ?? '').trim();
   const ask = L('{id} 전용으로 진행해줘', { id: t.id });
-  const codex = sameAgent(a, 'Codex') || sameAgent(a, 'Gemini');
+  const codex = sameAgent(a, 'Codex') || sameAgent(a, 'Gemini') || sameAgent(a, 'Muse');
   const plain = isUnassigned(a) || sameAgent(a, 'Claude');
-  const watchCmd = sameAgent(a, 'Codex') ? `devtrack watch --codex --task ${t.id}` : plain || /^claude/i.test(a) ? `devtrack watch --claude --task ${t.id}`
+  const watchCmd = sameAgent(a, 'Codex') ? `devtrack watch --codex --task ${t.id}` : sameAgent(a, 'Muse') ? `devtrack watch --muse --task ${t.id}` : plain || /^claude/i.test(a) ? `devtrack watch --claude --task ${t.id}`
     : `devtrack watch --agent ${shellQuote(a)} --task ${t.id} -- ${L('<AI 실행 명령>')}`;
   const term = `${plain ? '' : `DEVTRACK_AGENT=${shellQuote(a)} `}claude ${shellQuote(ask)}`;
   return { ask, watchCmd, term, codex, plain };
 }
 
-/** 담당 AI 에 맞는 모델 목록 묶음: Claude 는 Claude 목록, Codex 는 Codex 목록, Gemini 는 직접 입력만, 누구나 · 그 밖에는 둘 다 */
+/** 담당 AI 에 맞는 모델 목록 묶음: Claude 는 Claude 목록, Codex 는 Codex 목록, Muse 는 Muse 목록, Gemini 는 직접 입력만, 누구나 · 그 밖에는 모두 */
 function modelGroups(agent) {
   const a = String(agent ?? '').trim().toLowerCase();
   if (a === 'gemini') return [];
   if (a === 'claude') return [['Claude', MODELS.claude]];
   if (a === 'codex') return [['Codex', MODELS.codex]];
-  return [['Claude', MODELS.claude], ['Codex', MODELS.codex]];
+  if (a === 'muse') return [['Muse', MODELS.muse]];
+  return [['Claude', MODELS.claude], ['Codex', MODELS.codex], ['Muse', MODELS.muse]];
 }
 
 /** 추론 강도 선택지. keep: 이 모델이 받지 않는 지금 값도 남겨 둔다 (이미 정해 둔 값을 창을 열기만 해서 바꾸지 않게) */
@@ -3469,7 +3472,7 @@ function viewLoadError(e) {
 // 이 컴퓨터의 devtrack(watch · 대기 모드)이 우편함 저장소를 읽어 기록한다 (devtrack/mailbox.py — 본문은 붙여 넣기 메시지 그대로).
 const GH_URL_MAX = 7000; // GitHub 새 이슈 주소 길이 한도(약 8KB) 아래로 — 넘으면 본문은 클립보드로
 const ghRepo = () => (state.mode !== 'live' && state.index?.mailbox?.github) || '';
-const ghAgentLabel = (agent) => ({ claude: 'claude', codex: 'codex' })[String(agent || '').toLowerCase()];
+const ghAgentLabel = (agent) => ({ claude: 'claude', codex: 'codex', muse: 'muse' })[String(agent || '').toLowerCase()];
 function ghIssueUrl(repo, title, body, labels) {
   const q = new URLSearchParams({ title, body });
   if (labels) q.set('labels', labels);

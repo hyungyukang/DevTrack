@@ -107,6 +107,19 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   `inbox` 는 다른 모델의 작업을 `[다른 모델 지정]` 으로 빼고 `start` 는 거절(`--any-model`), `watch --claude` · `--codex` 는 그 모델로 실행
   (`.agent/watch-sessions-<AI>.json` 으로 같은 작업을 같은 대화로 이어 감 — Claude `--resume`, Codex `exec resume` + `-c` 샌드박스 설정). 웹은 `util.js` 의 `specMatches` 로 기다리는 AI 를
   거른다 — 이름 · 맞는지 규칙은 두 쪽을 함께 고칠 것
+- Muse (`watch --muse`, T-0112): `devtrack/muse.py` (명령 · `--json` 이벤트 읽기 · 결과물 폴더 · 프롬프트) + cli `_watch_run_muse`.
+  Muse 의 샌드박스는 작업 폴더(`--workspace`) 밖에 쓰지 못하므로(읽기는 됨) 실행기가 시작 · 요약 · 사용량(`Store.add_usage`) · 결과물
+  (`<작업 폴더>/.devtrack-out/<T>/`, 링크는 뺌, `notes.md` 는 인계 메모) · 완료 / 확인 요청(답 끝의 `상태:` 줄, `_muse_finish`)을 대신 적는다.
+  Muse 가 쓰는 폴더의 경로는 믿지 않는다 — `muse.copy_out` 이 링크를 거절하며 연 파일에서 읽은 것만 `.agent/muse/` 로 복사해 올린다 (경로로 다시 열지 말 것).
+  작업 폴더가 기록 · 공개 · 설정 폴더와 겹치면 실행하지 않는다 (`_muse_workspace` — 약화시키지 말 것).
+  마무리 전의 실행은 `.agent/muse/<T>.json`(`Store.runner_pending` — 실행 전 파일 상태 · 남긴 파일 · 띄운 Muse · 받은 답)에 남겨 실패 · 끊김 뒤 이어 간다.
+  Muse 의 출력은 처음부터 `.agent/muse/<T>.run/` 의 파일로 받고(파이프 아님), 다시 켠 실행기는 이전 Muse 가 아직 돌면(`muse.running` — ps 의 대화 ID)
+  기다렸다 그 답을 쓴다 (`_muse_rejoin`). 다른 컴퓨터에서 시작한 실행은 끝났는지 추정하지 않고 기다린다 — 사용자가 확인하고 `watch --forget-run <T>`. 시작 · 결과물 · 인계 메모 · 마무리는 모두 잠금 안에서 `run_stopped(t, mark)` 로 시작 뒤의 취소 · 완료 처리를
+  다시 본다 (취소하고 바로 재개해도 예전 실행은 무효). 결과물이 같은 것인지는 파일 이름이 아니라 `source_path` 로 본다.
+  대화는 같은 `--session-id` 로 이어 가고(없는 ID 면 빈 대화가 열리므로 `session_exists` 로 확인), 모르는 모델 이름에도 Muse 는 종료 코드 0 으로
+  답하므로 실행 전에 목록으로 확인(`_muse_model_ok`) · 실행 뒤 `run.usage` 의 모델과 비교한다. 실패하면 상태를 되돌려 입력이 남는다.
+  모델 목록은 `models.muse_models` (Muse 의 목록 파일, 기본 `MUSE_MODELS` ↔ util.js `MODELS.muse`), 환산 비율은 `usage.MUSE_WEIGHTS` 한 곳 (임시).
+  리뷰어는 안 됨 (`_norm_review_plan` · 웹 `REVIEWERS`)
 - 토큰 한도 자동 재개 (`watch --claude`, T-0074): `_watch_run` 이 claude -p 결과 글을 `_usage_limit` 로 보고(실패면 앞 3줄 · 2000자 이하,
   성공이면 결과 글 자체가 짧은 한도 문구일 때만 — AI 요약 속 '한도' 는 아님) `_limit_until` 이 리셋 시각(`resets 3am (TZ)` · `Dec 8, 3am` ·
   `resets in 2h` · 예전 `…|<epoch>`)을 읽어 `LIMIT_MARGIN` 뒤로, 모르면 `LIMIT_RECHECK` 마다. `_limit_wait` 는 우편함 · 사용자 중지를 보며 기다리고,
@@ -249,6 +262,11 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
   `--session-id` → 다음 입력 `--resume` 을 본다. Codex 는 가짜 codex(`DEVTRACK_CODEX=…`, `CODEX_HOME=…` 에 rollout 파일,
   `--json` 출력에 `thread.started`)로 `exec --json` → 다음 입력 `exec resume <ID>` + `-c` 샌드박스 설정, 실패 시 새 대화를 본다
   (실제 claude · codex 호출은 필요할 때만).
+  Muse 는 가짜 muse(`DEVTRACK_MUSE=…`, `XDG_DATA_HOME=…` 에 `muse/sessions/<연>/<월>/<일>/<ID>/`)가 `run.usage` · `run.terminal.completed` 이벤트를 내게 해
+  완료 · 이어 감(같은 `--session-id`) · 결과물 / 링크 파일(안 올림) · 저장소 파일 수정(diff + 확인 요청) · `상태: 확인 필요` · 상태 줄 없음 ·
+  실패 뒤 다시 켜면 처리(실패한 실행이 남긴 파일 · diff 포함) · 목록에 없는 모델 · 다른 모델이 답함(확인 요청) · 실행 중 / 끝나는 순간 취소 ·
+  취소하고 바로 재개 · 완료 뒤 질문(전용 실행기도) · 답을 읽기 직전 / 마무리 도중 끊김(다시 부르지 않음) · 실행기만 kill -9(남은 Muse 의 답을 씀) ·
+  지정 모델과 다른 모델이 섞임(확인 요청) · 작업 폴더와 기록 폴더 · 실행기 자리(`runner_paths`, 링크여도)가 겹침(거절) · 다른 컴퓨터의 실행(기다림 · `--forget-run`) · 완료 전 메시지는 안 실행 · 결과물 폴더를 밖으로 가는 링크로 바꿔치기(안 올림)를 본다. 실제 muse 는 `XDG_CONFIG_HOME` 을 바꾸면 로그인 정보를 못 찾는다.
   토큰 한도 자동 재개는 가짜 claude 가 첫 호출에 `{"is_error": true, "result": "You've hit your 5-hour limit · resets <조금 전 시각>"}` · exit 1 을 내게 하고
   `cli.LIMIT_MIN_WAIT` 등을 줄인 채 `watch --claude --once` → 기다림 · 같은 세션 `--resume` + 재개 프롬프트, 대화 기록 없는 한도(처음 입력 그대로),
   연달아 두 번, 성공 종료지만 결과 글이 한도 문구, `--no-limit-wait`(예전 실패), `LIMIT_GIVE_UP` 초과, 기다리는 중 사용자 취소,

@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -21,11 +22,12 @@ import time
 import unicodedata
 import uuid
 
-from . import DevTrackError, __version__, access, aicli, ask as _ask, gitops, lang as _lang, mailbox, models, runs, usage
-from .aicli import SESSION_ENV, find_claude, find_codex, terminate as _terminate
+from . import DevTrackError, __version__, access, aicli, ask as _ask, gitops, lang as _lang, mailbox, models, muse, runs, usage
+from .aicli import SESSION_ENV, find_claude, find_codex, find_muse, terminate as _terminate
 from .store import (
     APPROVAL_KINDS, DOC_KINDS, DOC_VERDICT_LABEL, LOG_KINDS, PRIORITIES, SEVERITIES, STATUSES, TASK_TYPES, TYPE_SKILLS, USER,
-    REVIEW_ROUNDS_DEFAULT, REVIEW_ROUNDS_MAX, Store, agent_key, is_unassigned, normalize_item_id, normalize_task_id,
+    REVIEW_ROUNDS_DEFAULT, REVIEW_ROUNDS_MAX, RUNNER_STARTS, Store, agent_key, is_unassigned, normalize_item_id,
+    normalize_task_id, RunStopped, before_done, run_stopped, same_dir, stop_mark, stop_state,
     NOTE_SOFT, NOTE_STALE, dedicated_launch, dedicated_runner, dedication, session_key,
     pid_alive,
     now as now_iso, _choice_labels,
@@ -423,6 +425,10 @@ def cmd_status(store, args):
 def cmd_model(store, args):
     """작업을 처리할 AI 모델 · 추론 강도 보기 / 정하기 / 해제."""
     if args.list:
+        try:
+            muse.list_models(find_muse())  # muse exec --list-models 가 Muse 의 목록 파일을 새로 받는다
+        except DevTrackError:
+            pass
         cat = models.catalog()
         try:
             if store.refresh_models():  # 웹의 모델 선택 목록도 지금 목록으로
@@ -435,7 +441,10 @@ def cmd_model(store, args):
                             "claude"),
                            ("Codex (codex -m) — {}".format(
                                models.codex_cache_path() if cat["codex_source"] == "cache" else "기본 목록 (Codex 의 모델 목록 파일 없음)"),
-                            "codex")):
+                            "codex"),
+                           ("Muse (muse --model) — {}".format(
+                               models.muse_catalog_path() if cat["muse_source"] == "cache" else "기본 목록 (Muse 의 모델 목록 파일 없음)"),
+                            "muse")):
             lines.append(title)
             wid = max([len(m["id"]) for m in cat[key]] or [0])
             wlabel = max([len(m["label"]) for m in cat[key]] or [0])
@@ -810,7 +819,7 @@ def _usage_line(rec):
 
 
 def _usage_extra(rec):
-    bits = ["최대 문맥 {}".format(usage.fmt_tokens(rec.get("max_ctx")))]
+    bits = ["최대 문맥 {}".format(usage.fmt_tokens(rec["max_ctx"]) if rec.get("max_ctx") else "모름")]
     if rec.get("rewrites"):
         bits.append("캐시 다시 쓰기 {}회 (환산 {})".format(rec["rewrites"], usage.fmt_tokens(rec.get("rewrite_weighted"))))
     else:
@@ -838,6 +847,7 @@ def _usage_detail(t, sessions, read):
         span = "{} → {}".format(usage.local_time(r.get("first")), usage.local_time(r.get("last")))
         print("    {}  {}  {}  {}  {}{}".format(name, r.get("agent", ""), usage.way_label(r), spec, span,
                                                "" if r.get("key") in read or r.get("mode") == "ask" else
+                                               "  (실행기가 적음)" if r.get("entry") == "muse" else
                                                "  (저장된 측정 — 이 컴퓨터에 대화 기록 없음)"))
         shared = " — 이 대화가 기록한 작업 {}개 중 하나".format(r["tasks"]) if (r.get("tasks") or 0) > 1 else ""
         print("              " + _usage_line(r) + shared)
@@ -2042,7 +2052,7 @@ def _guard_task(store, args):
             if dev:
                 raise DevTrackError(
                     "{} 은(는) 이 대화가 개발한 {} 의 리뷰입니다 — 리뷰는 개발한 대화와 다른 대화가 합니다. "
-                    "실행기(devtrack watch --claude · --codex)가 새 대화로 처리하거나, 다른 대화에서 진행하세요 "
+                    "실행기(devtrack watch --claude · --codex · --muse)가 새 대화로 처리하거나, 다른 대화에서 진행하세요 "
                     "(사용자가 이 대화에서 리뷰하라고 했으면 devtrack start {} --same-session)".format(t["id"], dev, t["id"]))
     _note_session(store, args.task)
 
@@ -2320,11 +2330,7 @@ def _stop_reason(store, tid):
         return "deleted"
     except (OSError, ValueError):
         return None
-    if t.get("status") == "cancelled":
-        return "cancelled"
-    if t.get("status") == "done" and (t.get("completed") or {}).get("agent_ack") is False:
-        return "completed"
-    return None
+    return stop_state(t)
 
 
 def _handoff_prompt(agent, tid, gaps):
@@ -2407,14 +2413,20 @@ def _pump(stream, path, echo):
     stream.close()
 
 
-def _run_ai(store, args, tid, cmd, cwd, env, stdout_path=None, tick=None, echo=None):
+def _run_ai(store, args, tid, cmd, cwd, env, stdout_path=None, tick=None, echo=None, stderr_path=None,
+            stop=None):
     """AI 를 실행하고 끝나기를 기다린다. 사용자가 그사이 작업을 취소 · 삭제 · 완료 처리하면 멈춘다 → (종료 코드, 멈춘 이유).
-    stdout_path: AI 의 표준 출력을 적을 파일. echo 를 주면 출력을 한 줄씩 echo 에도 넘긴다."""
+    stdout_path: AI 의 표준 출력을 적을 파일. echo 를 주면 출력을 한 줄씩 echo 에도 넘긴다.
+    stderr_path: 표준 오류를 적을 파일 (없으면 터미널로). stop: 멈출 이유를 알려 주는 함수 (없으면 _stop_reason)."""
     out = open(stdout_path, "wb") if stdout_path and not echo else None
+    err = open(stderr_path, "wb") if stderr_path else None
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE if echo and stdout_path else out, start_new_session=True)
+                                stdout=subprocess.PIPE if echo and stdout_path else out, stderr=err,
+                                start_new_session=True)
     finally:
+        if err:
+            err.close()
         if out:
             out.close()
     reader = None
@@ -2430,7 +2442,7 @@ def _run_ai(store, args, tid, cmd, cwd, env, stdout_path=None, tick=None, echo=N
                 pass
             if tick:
                 tick()
-            stopped = _stop_reason(store, tid)
+            stopped = stop() if stop else _stop_reason(store, tid)
             if stopped:
                 _terminate(proc)
                 return None, stopped
@@ -2628,9 +2640,556 @@ def _has_flag(extra, *names):
     return any(a in names or any(a.startswith(n + "=") for n in names) for a in extra)
 
 
+def _within(path, folder):
+    """path 가 folder 이거나 그 아래인지 — 심볼릭 링크 · 다른 이름(/ccs/home ↔ /autofs)으로 가리켜도."""
+    path = os.path.realpath(path)
+    while True:
+        if same_dir(path, folder):
+            return True
+        up = os.path.dirname(path)
+        if up == path:
+            return False
+        path = up
+
+
+def _muse_workspace(store, t, default_cwd):
+    """Muse 의 작업 폴더 — 쓸 수 있는 곳이 이 폴더뿐이므로 가장 좁게: 저장소, 없으면 이 작업만의 새 폴더.
+    DevTrack 의 기록 · 공개 · 설정 폴더와 겹치면 거절한다 — Muse 가 기록 · 승인이나 실행기의 폴더를 고칠 수 있게 된다."""
+    repo = (t.get("repo") or {}).get("path")
+    own = not (repo and os.path.isdir(repo))
+    path = os.path.join(os.path.realpath(default_cwd), "devtrack-muse", t["id"]) if own else os.path.realpath(repo)
+    task = store.task_dir(t["id"])
+    records = [store.root, store.tasks_dir, task, os.path.join(task, "artifacts"), os.path.join(store.root, ".agent")]
+    for name, folder in ([("기록 폴더", p) for p in records + store.runner_paths(t["id"])] +
+                         [("웹 공개 폴더", store.publish_dir), ("설정 폴더", os.path.dirname(config_path()))]):
+        if folder and (_within(folder, path) or _within(path, folder)):
+            raise DevTrackError("Muse 의 작업 폴더({})가 DevTrack 의 {}({})와 겹쳐 실행하지 않았습니다 — {}".format(
+                path, name, folder, "실행기를 다른 폴더에서 켜세요 (devtrack watch --muse --cwd <폴더>)" if own else
+                "작업의 저장소 경로를 겹치지 않는 폴더(예: git worktree)로 바꾸거나, 기록 폴더를 저장소 밖으로 옮기세요"))
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _muse_background(store, t, items):
+    """새 Muse 대화에 줄 지난 내용 (Muse 는 devtrack 명령을 쓰지 않으므로 프롬프트에 담는다)."""
+    logs = []
+    for e in t.get("log", []):
+        if e.get("kind") in ("user", "agent", "warning", "error") or (e.get("meta") or {}).get("runner"):
+            text = " ".join(x for x in (e.get("message"), e.get("detail")) if x)
+            logs.append("- {} {}: {}".format((e.get("ts") or "")[:16], "사용자" if e.get("author") == USER else e.get("author") or "AI",
+                                             text if len(text) <= 1500 else text[:1500] + "…"))
+    related = [(r, store.note_path(r)) for r in t.get("related") or [] if os.path.exists(store.note_path(r))]
+    new = any(it["type"] == "new_task" for it in items)
+    return {"instruction": None if new else t.get("instruction"), "note": store.read_note(t["id"]),
+            "logs": logs[-12:], "related": related}
+
+
+def _repo_state(path):
+    """저장소에서 바뀐 파일 {경로: [시각, 크기, 상태 변경 시각]} — 실행 앞뒤를 비교해 Muse 가 고친 파일을 찾는다. 저장소가 아니면 None."""
+    if not gitops.is_repo(path):
+        return None
+    top = gitops.toplevel(path)[0]
+    state = {}
+    for name, _ in gitops.changed_paths(top):
+        try:
+            st = os.lstat(os.path.join(top, name))
+            state[name] = [st.st_mtime_ns, st.st_size, st.st_ctime_ns]
+        except OSError:
+            state[name] = None
+    return state
+
+
+def _muse_gather(store, tid, pend):
+    """실행 전 상태(pend["base"])와 지금을 비교해 이번 실행이 남긴 파일을 pend 에 더한다. 실패 · 취소한 실행이 남긴 것도 모아 두었다가
+    다음에 성공한 실행이 함께 올리고 확인을 요청한다."""
+    base = pend.get("base")
+    if not base:
+        return
+    cwd = pend["cwd"]
+    files = muse.out_files(cwd, tid)
+    pend["out"] = sorted(set(pend["out"]) | {rel for rel, st in files.items() if base["files"].get(rel) != st})
+    if base.get("repo") is not None:
+        before, after = base["repo"], _repo_state(cwd) or {}
+        pend["touched"] = sorted(set(pend["touched"]) | {p for p in set(before) | set(after)
+                                                         if before.get(p, 0) != after.get(p, 0)})
+    pend["base"] = None
+    store.set_runner_pending(tid, pend)
+
+
+def _muse_collect(store, tid, agent, pend):
+    """Muse 가 결과물 폴더에 남긴 파일을 올린다 (notes.md 는 인계 메모로). → 올린 결과물 ID 들. 사용자가 멈췄으면 RunStopped.
+    실행기만 쓰는 폴더로 복사한 것(muse.copy_out)만 읽는다. 같은 파일을 다시 올려도 결과물이 늘지 않는다."""
+    cwd, rels = pend["cwd"], pend["out"]
+    rels = sorted(rels, key=lambda rel: (not rel.lower().endswith((".md", ".pdf", ".html")), rel))  # 리포트 먼저
+    done, skipped = [], []
+    tmp = os.path.join(store.runner_dir(tid), "copy")
+    os.makedirs(tmp, exist_ok=True)
+    for rel in rels:
+        path = os.path.join(tmp, "file" + os.path.splitext(rel)[1])
+        try:
+            if rel != muse.NOTE_NAME and len(done) >= muse.MAX_FILES:
+                skipped.append("{} (너무 많음)".format(rel))
+                continue
+            muse.copy_out(cwd, tid, rel, path)
+            if rel == muse.NOTE_NAME:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+                if text.strip() != (store.read_note(tid) or "").strip():
+                    store.set_note(tid, text, author=agent, run=pend)
+                continue
+            art = store.add_artifact(tid, path=path, filename=muse.artifact_name(rel), title=rel, source=rel,
+                                     run=pend, author=agent)
+            done.append(art["id"])
+        except RunStopped:
+            raise
+        except (DevTrackError, OSError) as e:
+            skipped.append("{} ({})".format(rel, e))
+    if skipped:
+        _watch_log(store, tid, "결과물로 올리지 못한 파일 {}개".format(len(skipped)), kind="warning",
+                   detail="\n".join("- " + s for s in skipped[:50]), author=agent)
+    return done
+
+
+def _muse_diff(store, tid, agent, pend):
+    """Muse 가 고친 저장소 파일의 diff 를 결과물로. 실행 묶음마다 하나 — 다시 마무리해도 늘지 않는다. → [결과물 ID]."""
+    cwd = pend["cwd"]
+    top = gitops.toplevel(cwd)[0]
+    diff = gitops.capture_diff(cwd, [os.path.join(top, p) for p in pend["touched"]])
+    if not diff.strip():
+        return []
+    path = os.path.join(store.runner_dir(tid), "changes.diff")
+    with open(path, "w", encoding="utf-8", errors="replace") as fh:
+        fh.write(diff)
+    art = store.add_artifact(tid, path=path, filename="muse_changes_{}.diff".format(pend["batch"][:8]), kind="diff",
+                             source="/diff/" + pend["batch"], run=pend, author=agent,
+                             title="{} 이(가) 고친 파일 {}개".format(agent, len(pend["touched"])))
+    return [art["id"]]
+
+
+def _muse_model_ok(exe, want):
+    """지정한 모델을 지금 이 Muse 계정으로 고를 수 있는지 — 없는 이름도 Muse 는 오류 없이 다른 모델로 답한다.
+    → (맞는지, 고를 수 있는 모델들). 목록을 받지 못하면 막지 않는다 — 실행 뒤 Muse 가 알린 모델로 확인한다."""
+    if not want:
+        return True, ()
+    ids = muse.list_models(exe)
+    return not ids or want in ids, ids
+
+
+def _muse_kill(run):
+    """꺼진 실행기가 남긴 Muse 를 멈춘다 (이 컴퓨터의 것만)."""
+    if not run or run.get("host") != socket.gethostname():
+        return
+    for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        for pid in muse.running(run["session"]) or ():
+            try:
+                os.killpg(pid, sig) if os.getpgid(pid) == pid else os.kill(pid, sig)
+            except OSError:
+                pass
+        until = time.time() + wait
+        while muse.running(run["session"]):
+            if time.time() > until:
+                break
+            time.sleep(0.2)
+        else:
+            return
+
+
+def _muse_recover(store, agent, only=None):
+    """실행기가 갑자기 꺼져(kill · 재부팅) '진행 중' 으로 남은 작업을 시작 전 상태로 되돌린다 — 다시 켠 실행기가 이어서 처리하게.
+    그사이 사용자가 멈춘 작업이면 남아 있는 Muse 도 멈춘다."""
+    running = {x.get("running") for x in store.listeners()}
+    for tid in store.runner_pendings():
+        pend = store.runner_pending(tid)
+        if (only and tid != only) or pend.get("agent") != agent or tid in running:
+            continue
+        try:
+            t = store.load(tid)
+        except DevTrackError:  # 삭제된 작업
+            _muse_kill(pend.get("run"))
+            store.set_runner_pending(tid, None)
+            continue
+        if run_stopped(t, pend.get("mark")):
+            _muse_kill(pend.get("run"))
+        elif pend.get("was") and not _muse_recorded(t, pend):
+            store.runner_restore(tid, pend["was"], agent, pend.get("mark"))
+
+
+def _muse_recorded(t, pend):
+    """이 실행 묶음의 마무리가 이미 저장되었는지 (저장한 뒤 pend 를 지우기 전에 끊긴 경우)."""
+    return bool(pend.get("batch")) and any((e.get("meta") or {}).get("batch") == pend["batch"] for e in t.get("log", []))
+
+
+class _MuseEcho(object):
+    """Muse 의 출력 파일(--json)에 새로 적힌 줄을 터미널에 보여 준다. 파이프로 받지 않으므로 실행기가 꺼져도 Muse 의 답은 파일에 남는다."""
+
+    def __init__(self, path):
+        self.path, self.pos = path, 0
+
+    def __call__(self):
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(self.pos)
+                data = fh.read()
+        except OSError:
+            return
+        data = data[:data.rfind(b"\n") + 1]
+        self.pos += len(data)
+        for raw in data.splitlines():
+            try:
+                line = muse.echo_line(raw)
+            except Exception:  # 보여 주기만 하는 부분
+                line = None
+            if line:
+                print(_indent(line))
+        sys.stdout.flush()
+
+
+def _muse_rejoin(store, args, run, stop, tick, echo):
+    """꺼진 실행기가 띄운 Muse 가 아직 돌고 있으면 끝나기를 기다린다 (같은 입력을 두 번 맡기지 않게). → 멈춘 이유 (없으면 None).
+    돌고 있는지 알 수 없으면 DevTrackError."""
+    seen = False
+    while not muse.read_events(run["events"])["terminal"]:
+        if run.get("host") != socket.gethostname():
+            raise DevTrackError(  # 출력이 조용하다고 끝난 것은 아니다 — 추정하지 않고 사용자에게 알린다
+                "지난 실행이 다른 컴퓨터({0})에서 시작되어 끝났는지 알 수 없습니다 — 같은 지시를 두 번 실행하지 않도록 기다립니다. "
+                "그 컴퓨터에서 실행기를 켜면 이어서 처리합니다. 그 컴퓨터가 꺼졌거나 Muse 가 끝난 것을 확인했으면 "
+                "devtrack watch --forget-run {1} 뒤에 실행기를 다시 켜세요".format(run.get("host"), run["task"]))
+        alive = muse.running(run["session"])
+        if alive is None:
+            raise DevTrackError("지난 실행의 Muse 가 아직 도는지 확인하지 못했습니다 (ps 실행 실패)")
+        if not alive:
+            return stop()
+        if not seen:
+            _stamp("지난 실행의 Muse 가 아직 돌고 있어 끝나기를 기다립니다 (PID {})".format(", ".join(map(str, alive))))
+            seen = True
+        why = stop()
+        if why:
+            _muse_kill(run)
+            return why
+        try:
+            time.sleep(max(1, args.interval))
+        except KeyboardInterrupt:
+            _muse_kill(run)
+            raise
+        if tick:
+            tick()
+        echo()
+    return stop()
+
+
+def _watch_forget_run(store, args):
+    """devtrack watch --forget-run T: 다른 컴퓨터에서 시작해 끝났는지 알 수 없는 Muse 실행을, 사용자가 끝난 것을 확인하고 놓아 준다."""
+    tid = normalize_task_id(args.forget_run)
+    store.load(tid)
+    pend = store.runner_pending(tid)
+    run = pend.get("run")
+    if not run:
+        raise DevTrackError("{} 에는 끝났는지 모르는 Muse 실행이 없습니다".format(tid))
+    if tid in {x.get("running") for x in store.listeners()}:
+        raise DevTrackError("{} 은(는) 지금 실행기가 처리하는 중입니다".format(tid))
+    if muse.read_events(run["events"])["terminal"]:
+        return _out(args, {"task": tid, "forgot": False}, "{} 의 지난 실행은 이미 답을 남겼습니다 — 실행기를 켜면 그 답부터 처리합니다".format(tid))
+    if run.get("host") == socket.gethostname() and muse.running(run["session"]) != []:
+        raise DevTrackError("{} 의 Muse 가 이 컴퓨터에서 아직 돌고 있습니다 — 실행기를 켜면 기다렸다 그 답을 씁니다".format(tid))
+    _muse_absorb(store, tid, pend)
+    _watch_log(store, tid, "끝났는지 모르던 Muse 실행({})을 놓아 줌 — 다음에 실행기를 켜면 새로 실행합니다".format(run.get("host")),
+               kind="warning", author=args.author)
+    return _out(args, {"task": tid, "forgot": True}, "{} 의 지난 실행을 놓아 주었습니다 — 실행기를 켜면 새로 실행합니다".format(tid))
+
+
+def _muse_absorb(store, tid, pend, rc=None):
+    """끝난 실행(pend["run"])의 출력을 읽어 pend 에 옮긴다: 끝까지 답했으면 pend["reply"] 로 — 파일을 살펴보기 전에 저장해, 여기서 끊겨도
+    Muse 를 다시 부르지 않는다. rc: 종료 코드 (모르면 None). → 읽은 출력."""
+    run = pend["run"]
+    result = muse.read_events(run["events"])
+    rec = muse.usage_record(result, run["session"], run["effort"], run["began"], time.time())
+    if not rc and result["terminal"] == "completed":
+        summary, state = muse.split_status(result["text"])
+        pend["reply"] = {"keys": run["keys"], "text": summary, "state": state, "usage": rec, "want": run["want"],
+                         "effort": run["effort"], "used": muse.used_models(result),
+                         "limits": muse.allowance_text(result["allowance"]), "session": run["session"], "fresh": run["fresh"]}
+    pend["run"] = None
+    store.set_runner_pending(tid, pend)
+    if rec and not pend.get("reply"):
+        _muse_usage(store, tid, rec)
+    return result
+
+
+def _muse_drop(store, tid, pend):
+    """받은 답을 버린다 (사용자가 멈췄거나 입력이 이미 처리됨) — 쓴 토큰만 남긴다."""
+    reply, pend["reply"] = pend.get("reply"), None
+    store.set_runner_pending(tid, pend)
+    if reply and reply.get("usage"):
+        _muse_usage(store, tid, reply["usage"])
+
+
+def _muse_session(store, agent, tid, pend, info):
+    """이 대화를 작업에 적어 다음 입력을 이어 가게 한다."""
+    store.set_runner_session(agent, tid, {"id": info["session"], "cwd": pend["cwd"], "model": info["want"],
+                                          "effort": info["effort"], "kind": "muse"})
+    _fresh_done(store, agent, tid, info["fresh"])
+
+
+def _watch_run_muse(store, args, agent, tid, items, exe, extra, default_cwd, tick=None):
+    """watch --muse 가 작업 하나의 입력을 처리한다. 지난 실행에서 받은 답을 마무리했으면 그 뒤에 온 입력을 이어서 실행한다."""
+    while True:
+        rest = []
+        rc = _muse_run(store, args, agent, tid, items, exe, extra, default_cwd, tick, rest)
+        if not rest:
+            return rc
+        items = rest
+
+
+def _muse_run(store, args, agent, tid, items, exe, extra, default_cwd, tick, rest):
+    """실행 하나. Muse 는 기록 폴더에 쓰지 못하므로 시작 · 요약 · 사용량 · 결과물 · 완료를 여기서 대신 기록한다.
+    마무리할 때까지 필요한 것은 Store.runner_pending 에 남긴다: batch(이 묶음의 ID) · mark(시작할 때의 마지막 취소 · 완료 처리 — 그 뒤에
+    또 있으면 이 실행은 무효) · base(실행 전 파일 상태) · out · touched(지금까지 남긴 파일) · was(시작 전 작업 상태) ·
+    run(띄운 Muse — 대화 ID · 출력 파일) · reply(받은 답). rest: 지난 답만 마무리했을 때 아직 처리하지 않은 입력을 여기에 담는다."""
+    t = store.load(tid)
+    items = [it for it in items if not before_done(t, it)]  # 완료로 끝낸 입력은 그 뒤의 질문과 함께 실행하지 않고 남겨 둔다
+    if stop_state(t) or not items:
+        _stamp("{} — 사용자가 멈춘 작업이라 실행하지 않습니다 (입력은 남겨 둠)".format(tid))
+        return None
+    want_model, want_effort = models.task_spec(t)
+    spec = models.spec_label(want_model, want_effort)
+    fresh = bool(t.get("fresh"))
+    mark = stop_mark(t)
+
+    def stop():
+        try:
+            return run_stopped(store.load(tid), mark)
+        except DevTrackError:
+            return "deleted"
+        except (OSError, ValueError):
+            return None
+
+    def failed(why, detail=None, rc=1):
+        _watch_log(store, tid, "{} 실행이 실패했습니다 ({}) — 이번 입력은 처리되지 않은 채 남아 있습니다".format(agent, why),
+                   kind="warning", detail=detail or None, author=agent)
+        _stamp("{} 실행 실패 ({}) — {}".format(agent, why, tid))
+        return rc
+
+    def begin():
+        """작업을 '진행 중' 으로 → 사용자가 멈춘 작업이면 True."""
+        pend["was"] = t["status"] if t["status"] in RUNNER_STARTS else None
+        store.set_runner_pending(tid, pend)
+        if not store.runner_begin(tid, agent, "{} 가 처리하는 중".format(agent), mark):
+            return False
+        _stamp("{} — 사용자가 멈춘 작업이라 실행하지 않습니다 (입력은 남겨 둠)".format(tid))
+        return True
+
+    if t.get("review_of"):
+        return failed("Muse 는 리뷰 판정을 기록할 수 없습니다 — 담당을 Claude · Codex 로 바꾸세요")
+    try:
+        cwd = _muse_workspace(store, t, default_cwd)
+    except (OSError, DevTrackError) as e:
+        return failed("작업 폴더를 쓸 수 없음", str(e))
+    pend = store.runner_pending(tid)
+    if not pend or _muse_recorded(t, pend):
+        pend = {}
+    elif pend["cwd"] != cwd and not pend.get("run") and not pend.get("reply"):  # 돌던 실행 · 받은 답은 그때의 폴더로 마저 처리한다
+        try:
+            _muse_gather(store, tid, pend)
+        except (OSError, DevTrackError):
+            pass
+        if pend["out"] or pend["touched"]:
+            _watch_log(store, tid, "작업 폴더가 바뀌어 지난 실행이 남긴 파일은 올리지 않습니다", kind="warning", author=agent,
+                       detail="예전 폴더: {}\n".format(pend["cwd"]) + "\n".join("- `{}`".format(p) for p in (
+                           pend["touched"] + [muse.OUT_DIR + "/" + tid + "/" + rel for rel in pend["out"]])[:50]))
+        pend = {}
+    if not pend:
+        pend = {"batch": uuid.uuid4().hex, "agent": agent, "cwd": cwd, "base": None, "out": [], "touched": [],
+                "reply": None, "run": None}
+    try:
+        # pend["mark"] 는 돌던 실행 · 받은 답의 것이므로 그것을 버릴 때까지 바꾸지 않는다 (끝났는지 몰라 미룬 뒤 다시 켜도 무효로 남게)
+        stale = pend.get("mark") != mark
+        if pend.get("run") and stale:  # 그사이 취소 · 완료 처리했다가 다시 온 입력 — 예전 실행은 버린다
+            _muse_kill(pend["run"])
+            _muse_rejoin(store, args, pend["run"], lambda: None, tick, lambda: None)  # 다른 컴퓨터의 것이면 끝났는지 확인
+            _muse_absorb(store, tid, pend)
+        if pend.get("run"):
+            if begin():
+                _muse_kill(pend["run"])
+                return None
+            echo = _MuseEcho(pend["run"]["events"])
+            stopped = _muse_rejoin(store, args, pend["run"], stop, tick, echo)
+            _muse_absorb(store, tid, pend)
+            if stopped:
+                _muse_drop(store, tid, pend)
+                return _watch_stopped(store, agent, tid, stopped)
+        reply = pend.get("reply")
+        if reply:
+            mine = [it for it in items if store.inbox_key(it) in reply["keys"]]
+            if not stale and len(mine) == len(reply["keys"]):
+                _stamp("{} — 지난 실행에서 받은 답의 기록부터 마칩니다".format(tid))
+                rc = _muse_finish(store, tid, agent, pend, mine)
+                if rc == 0:
+                    rest.extend(it for it in items if it not in mine)
+                return rc
+            _muse_drop(store, tid, pend)
+        if pend["cwd"] != cwd:  # 예전 폴더의 실행을 버렸음 — 새 폴더에서 새 묶음으로
+            store.set_runner_pending(tid, pend)
+            rest.extend(items)
+            return None
+        pend["mark"] = mark
+        ok, ids = _muse_model_ok(exe, want_model)
+        if not ok:
+            return failed("모델 {} 이(가) Muse 의 목록에 없습니다".format(want_model), "고를 수 있는 모델: " + ", ".join(ids))
+        folder = muse.out_dir(cwd, tid)
+        sess = store.runner_session(agent, tid)
+        resume = bool(sess and not fresh and sess.get("cwd") == cwd and muse.session_exists(sess["id"]))
+        session = sess["id"] if resume else str(uuid.uuid4())
+        text = muse.prompt(t, items, folder, english=_lang.task_lang(t) == "en",
+                           background=None if resume else _muse_background(store, t, items))
+        rundir = store.runner_dir(tid)
+        events, errors, prompt_file = (os.path.join(rundir, uuid.uuid4().hex[:8] + x) for x in (".jsonl", ".err", ".md"))
+        with open(prompt_file, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        cmd = muse.command(exe, session, cwd, prompt_file, want_model, want_effort, web=not args.no_network, extra=extra)
+        env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV and not k.startswith("DEVTRACK_")}
+        if not pend.get("base"):  # 있으면 갑자기 꺼진 실행의 것 — 그때부터 바뀐 것을 모두 본다
+            pend["base"] = {"files": muse.out_files(cwd, tid),
+                            "repo": _repo_state(cwd) if (t.get("repo") or {}).get("path") else None}
+        if begin():
+            return None
+        _stamp("{} 실행 — {} {} (폴더: {}{}{})".format(agent, tid, t["title"], cwd, " · 모델 " + spec if spec else "",
+                                                   " · 이전 대화 이어 감" if resume else " · 새 대화" if fresh else ""))
+        print(_indent("\n".join(_format_inbox(items))))
+        sys.stdout.flush()
+        pend["run"] = {"task": tid, "session": session, "host": socket.gethostname(), "events": events, "began": time.time(),
+                       "want": want_model, "effort": want_effort, "fresh": fresh,
+                       "keys": [store.inbox_key(it) for it in items]}
+        store.set_runner_pending(tid, pend)  # Muse 를 띄우기 전에 — 언제 꺼져도 출력을 찾을 수 있게
+        info, echo = pend["run"], _MuseEcho(events)
+
+        def each():
+            echo()
+            if tick:
+                tick()
+        rc, stopped = _run_ai(store, args, tid, cmd, cwd, env, stdout_path=events, tick=each, stderr_path=errors, stop=stop)
+        echo()
+        result = _muse_absorb(store, tid, pend, rc)
+        stopped = stopped or stop()  # Muse 가 끝나는 순간의 취소
+        if stopped:
+            _muse_drop(store, tid, pend)
+            return _watch_stopped(store, agent, tid, stopped)
+        if not pend["reply"]:
+            _muse_gather(store, tid, pend)
+            if result["terminal"]:  # 대화가 만들어짐 — 실패했어도 다음에 이어 간다
+                _muse_session(store, agent, tid, pend, info)
+            with open(errors, encoding="utf-8", errors="replace") as fh:
+                tail = fh.read().strip()[-2000:]
+            why = "종료 코드 {}".format(rc) if rc else "끝까지 답하지 못함: {}".format(result["terminal"] or "출력 없음")
+            limits = muse.allowance_text(result["allowance"])
+            left = pend["touched"] + [muse.OUT_DIR + "/" + tid + "/" + rel for rel in pend["out"]]
+            return failed(why, "\n\n".join(x for x in (
+                result["text"][:4000], str(result["reason"] or ""), tail, "구독 한도: " + limits if limits else "",
+                "남긴 파일 (다음에 성공한 실행이 함께 올리고 확인을 요청합니다):\n" + "\n".join("- `{}`".format(p) for p in left[:50])
+                if left else "") if x), rc or 1)
+        limits = pend["reply"]["limits"]
+        rc = _muse_finish(store, tid, agent, pend, items)
+        if rc == 0:
+            _stamp("{} 실행 끝 — {}{}".format(agent, tid, " · 구독 한도 " + limits if limits else ""))
+        return rc
+    except (OSError, DevTrackError) as e:
+        if stop() == "deleted":
+            return _watch_stopped(store, agent, tid, "deleted")
+        _watch_log(store, tid, "{} 실행을 마치지 못했습니다".format(agent), kind="error", detail=str(e), author=agent)
+        _stamp("실행 실패: {}".format(e))
+        return None
+    finally:
+        _muse_settle(store, tid, agent, pend)
+
+
+def _muse_settle(store, tid, agent, pend):
+    """실행 하나를 끝낼 때 (성공 · 실패 · 취소 · Ctrl+C): 마무리되지 않았으면 남긴 파일을 적어 두고 상태를 되돌려 입력이 다시 보이게 한다."""
+    try:
+        t = store.load(tid)
+    except DevTrackError:
+        store.set_runner_pending(tid, None)  # 삭제된 작업
+        return
+    if _muse_recorded(t, pend):
+        store.set_runner_pending(tid, None)
+        return
+    run = pend.get("run")
+    # 이 컴퓨터에서 이미 끝난 실행이면 출력을 옮긴다. 아직 돌거나 알 수 없으면 run 을 남겨 다음에 _muse_rejoin 이 본다
+    if run and run.get("host") == socket.gethostname() and muse.running(run["session"]) == []:
+        _muse_absorb(store, tid, pend)
+    if not pend.get("run"):
+        try:
+            _muse_gather(store, tid, pend)
+        except (OSError, DevTrackError):
+            pass  # base 가 남아 있으므로 다음 실행이 그때부터 비교한다
+    try:
+        store.runner_restore(tid, pend.get("was"), agent, pend.get("mark"))
+    except DevTrackError:
+        pass
+    pend["was"] = None
+    keep = pend["run"] or pend["base"] or pend["out"] or pend["touched"] or pend["reply"]
+    store.set_runner_pending(tid, pend if keep else None)
+
+
+def _muse_usage(store, tid, rec):
+    try:
+        store.add_usage(tid, rec)
+    except DevTrackError:
+        pass  # 그사이 삭제된 작업
+
+
+def _muse_finish(store, tid, agent, pend, items):
+    """받은 답(pend["reply"])을 기록하고 마무리한다. 완료라고 답했고 저장소 파일을 고치지 않았고 지정한 모델이 맞으면 작업을 끝내고,
+    아니면 사용자에게 확인을 요청한다 (이미 완료된 작업의 추가 질문도). 도중에 끊기면 다시 불러도 된다.
+    저장할 때마다(결과물 · 인계 메모 · 마무리) 작업 잠금 안에서 pend["mark"] 뒤에 취소 · 완료 처리가 있었는지 다시 본다."""
+    r = pend["reply"]
+    if os.path.isdir(pend["cwd"]):
+        _muse_gather(store, tid, pend)
+    try:
+        if not muse.out_ok(pend["cwd"], tid):
+            _watch_log(store, tid, "결과물 폴더가 없어졌거나 링크로 바뀌어 결과물을 올리지 않았습니다", kind="warning",
+                       detail=os.path.join(pend["cwd"], muse.OUT_DIR, tid), author=agent)
+        arts = _muse_collect(store, tid, agent, pend)
+        if pend["touched"] and gitops.is_repo(pend["cwd"]):
+            arts += _muse_diff(store, tid, agent, pend)
+        rec, summary, state, touched, used = r["usage"], r["text"], r["state"], pend["touched"], r["used"]
+        # 어느 모델이 마지막 답을 썼는지 알 수 없으므로, 쓰인 모델이 모두 지정한 모델일 때만 맞다고 본다
+        wrong = bool(r["want"]) and not (used and all(models.model_matches(r["want"], m) is True for m in used))
+        foot = ["모델: {}".format(models.spec_label(", ".join(used), r["effort"]) if used else "알 수 없음")]
+        if rec:
+            foot.append("사용량: " + _usage_line(rec))
+        if r["limits"]:
+            foot.append("구독 한도: " + r["limits"])
+        approval = None
+        if state != "done" or touched or wrong:
+            title = ("{} 의 질문에 답해 주세요".format(agent) if state == "ask" else
+                     "지정한 모델 {} 이(가) 답했는지 확인해 주세요".format(r["want"]) if wrong else
+                     "{} 이(가) 파일 {}개를 고쳤습니다 — 확인해 주세요".format(agent, len(touched)) if touched else
+                     "{} 의 결과를 확인해 주세요".format(agent))
+            desc = summary[:6000]
+            if wrong:
+                desc += "\n\n지정한 모델은 {} 인데 Muse 가 알린 모델은 {} 입니다. 이 답을 그대로 쓸지 정해 주세요.".format(
+                    r["want"], ", ".join(used) or "없음 (확인할 수 없음)")
+            if touched:
+                desc += ("\n\n고친 파일 (커밋하지 않음 — 반영하려면 Claude · Codex 에게 맡기거나 직접 커밋하세요):\n"
+                         + "\n".join("- `{}`".format(p) for p in touched[:50]))
+            approval = {"title": title, "description": desc, "artifacts": list(dict.fromkeys(arts))}
+        stopped = store.runner_finish(tid, agent, items, pend["batch"], pend["mark"], "{} 실행 요약".format(agent),
+                                      "{}\n\n{}".format(summary[:6000], " / ".join(foot)), approval=approval,
+                                      message=summary[:300], usage=rec)
+    except RunStopped as e:
+        stopped = e.reason
+    if stopped:  # 사용자가 멈춘 작업 — 답은 버린다 (남긴 파일은 재개하면 함께 확인)
+        _muse_drop(store, tid, pend)
+        return _watch_stopped(store, agent, tid, stopped)
+    _muse_session(store, agent, tid, pend, r)
+    store.set_runner_pending(tid, None)
+    return 0
+
+
 def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=None):
     """runner: ("codex", 경로) · ("claude", 경로) · None(-- 뒤에 적은 명령). 작업에 모델 · 강도가 지정되어 있으면
     codex · claude 는 그 모델로 실행하고, 직접 적은 명령에는 DEVTRACK_TASK_MODEL · DEVTRACK_TASK_EFFORT 로 알려 준다."""
+    if runner and runner[0] == "muse":
+        return _watch_run_muse(store, args, agent, tid, items, runner[1], extra, default_cwd, tick=tick)
     t = store.load(tid)
     repo = (t.get("repo") or {}).get("path")
     cwd = repo if repo and os.path.isdir(repo) else default_cwd
@@ -2913,13 +3472,16 @@ def cmd_watch(store, args):
         raise DevTrackError("--off 는 --fresh 와 함께 씁니다 (새 대화 예약 취소: devtrack watch --fresh T-0001 --off)")
     if args.fresh:
         return _watch_fresh(store, args)
-    if args.codex and args.claude:
-        raise DevTrackError("--codex 와 --claude 는 함께 쓸 수 없습니다 — AI 마다 devtrack watch 를 하나씩 켜세요")
-    agent = (args.agent or ("Codex" if args.codex else "Claude" if args.claude else args.author) or "").strip()
+    if args.forget_run:
+        return _watch_forget_run(store, args)
+    if sum(map(bool, (args.codex, args.claude, args.muse))) > 1:
+        raise DevTrackError("--claude · --codex · --muse 는 함께 쓸 수 없습니다 — AI 마다 devtrack watch 를 하나씩 켜세요")
+    agent = (args.agent or ("Codex" if args.codex else "Claude" if args.claude else "Muse" if args.muse else args.author)
+             or "").strip()
     only = normalize_task_id(args.task) if args.task else None
     if only:  # 이 작업 하나만 맡는 실행기 (전용) — 담당 AI 이름은 작업의 것을 쓴다
         t = store.load(only)
-        if t.get("status") == "done":
+        if t.get("status") == "done" and not (args.muse and t.get("dedicated")):  # 전용 Muse 실행기는 완료 뒤의 추가 메시지도 받는다
             raise DevTrackError("{} 은(는) 완료된 작업입니다".format(only))
         ta = t.get("agent")
         if not is_unassigned(ta):
@@ -2927,7 +3489,7 @@ def cmd_watch(store, args):
                 raise DevTrackError("{} 의 담당은 {} 입니다 — --agent 를 빼거나 담당을 바꾸세요 (devtrack assign {} <AI>)".format(
                     only, ta, only))
             agent = ta
-        d = dedication(t)
+        d = dedication(dict(t, status=""))
         if d and d.get("key"):
             raise DevTrackError("{0} 은(는) {1} 의 대화가 전용으로 맡고 있습니다 — 실행기로 옮기려면 사용자가 먼저 "
                                 "devtrack dedicate {0} --off".format(only, d.get("agent") or "AI"))
@@ -2948,8 +3510,16 @@ def cmd_watch(store, args):
         _info("Claude Code CLI: {} · 권한 모드 {}".format(
             claude, "-- 뒤에 지정한 대로" if _has_flag(extra, "--permission-mode", "--dangerously-skip-permissions")
             else "auto (바꾸려면 -- --permission-mode <모드>)"))
+    elif args.muse:
+        bad = muse.forbidden_flags(extra)
+        if bad:
+            raise DevTrackError("watch --muse 에는 {} 를 줄 수 없습니다 — 작업 폴더 · 보호 장치는 실행기가 정합니다".format(", ".join(bad)))
+        exe = find_muse()
+        runner = ("muse", exe)
+        muse.list_models(exe)  # Muse 의 모델 목록 파일을 새로 받게 함 (웹의 모델 선택)
+        _info("Muse Code CLI: {} · 작업 폴더 안에만 쓰기 · 웹 도구 {}".format(exe, "차단 (--no-network)" if args.no_network else "허용"))
     if not runner and not extra:
-        raise DevTrackError("실행할 AI 를 지정하세요: devtrack watch --claude   ·   devtrack watch --codex   또는   "
+        raise DevTrackError("실행할 AI 를 지정하세요: devtrack watch --claude   ·   --codex   ·   --muse   또는   "
                             "devtrack watch --agent 이름 -- 명령 [인자…]")
     default_cwd = os.path.abspath(os.path.expanduser(args.cwd)) if args.cwd else os.getcwd()
     if not os.path.isdir(default_cwd):
@@ -2965,7 +3535,7 @@ def cmd_watch(store, args):
                 agent, " --task " + only if only else "", other))
     except (OSError, ValueError):
         pass
-    if only and not dedication(store.load(only)):
+    if only and not dedication(dict(store.load(only), status="")):
         store.set_dedicated(only, author=args.author)  # 다른 대화 · 실행기가 이 작업을 받지 않게
     os.makedirs(os.path.dirname(pidfile), exist_ok=True)
     with open(pidfile, "w") as fh:
@@ -2976,7 +3546,7 @@ def cmd_watch(store, args):
     store.mark_inbox_seen(seen_name, [])
     _info("devtrack watch — {} 에게 온 입력(새 작업 지시 · 메시지 · 결정)을 기다렸다가 {} 로 처리합니다".format(
         "{} 의 입력만 (전용 실행기 — 다른 대화 · 실행기는 이 작업을 받지 않음)".format(only) if only else agent,
-        {"codex": "codex exec", "claude": "claude -p"}.get(runner and runner[0]) or extra[0]))
+        {"codex": "codex exec", "claude": "claude -p", "muse": "muse exec"}.get(runner and runner[0]) or extra[0]))
     if not only:
         _info("전용 대화 · 전용 실행기(watch --task)로 정한 작업은 받지 않습니다")
 
@@ -2999,6 +3569,8 @@ def cmd_watch(store, args):
     if mailbox.load_config(store.root):
         _info("GitHub 우편함: {} — 기다리는 동안과 AI 가 일하는 동안 확인합니다 (devtrack mailbox)".format(
             mailbox.load_config(store.root)["github"]))
+    if runner and runner[0] == "muse":
+        _muse_recover(store, agent, only)
     try:
         while True:
             new = _wait_for_new(store, agent, seen_name, task=only, timeout=args.timeout, interval=args.interval,
@@ -3572,7 +4144,8 @@ def cmd_mailbox(store, args):
     gh.issues_since(mailbox.iso_now())  # 읽기 권한
     try:  # 쓰기 권한 (답글 · 닫기에 필요) — 라벨을 만들어 확인한다
         for name, color, desc in (("claude", "d97757", "DevTrack: 담당 AI Claude"),
-                                  ("codex", "10a37f", "DevTrack: 담당 AI Codex")):
+                                  ("codex", "10a37f", "DevTrack: 담당 AI Codex"),
+                                  ("muse", "0866ff", "DevTrack: 담당 AI Muse")):
             gh.ensure_label(name, color, desc)
     except mailbox.GitHubError as e:
         if e.status in (401, 403):
@@ -4054,10 +4627,13 @@ def build_parser():
     sp.add_argument("--codex", action="store_true",
                     help="Codex 로 처리 (codex exec 실행, 담당 AI 이름 Codex) — 작업에 지정된 모델 · 강도로 실행하고, "
                          "같은 작업의 다음 입력은 같은 대화로 이어 감 (codex exec resume)")
-    sp.add_argument("--agent", help="담당 AI 이름 — 이 AI 에게 배정된 작업만 처리 (기본: --codex 면 Codex, 아니면 $DEVTRACK_AGENT)")
+    sp.add_argument("--muse", action="store_true",
+                    help="Muse 로 처리 (muse exec 실행, 담당 AI 이름 Muse) — 저장소(없으면 작업마다 새 폴더) 안에만 쓸 수 있고, "
+                         "시작 · 요약 · 사용량 · 결과물은 실행기가 대신 기록함. 자문 · 검증용")
+    sp.add_argument("--agent", help="담당 AI 이름 — 이 AI 에게 배정된 작업만 처리 (기본: --codex 면 Codex, --muse 면 Muse, 아니면 $DEVTRACK_AGENT)")
     sp.add_argument("--cwd", metavar="DIR", help="저장소 경로가 없는 작업을 실행할 폴더 (기본: 현재 폴더)")
     sp.add_argument("--no-network", action="store_true",
-                    help="--codex: 실행하는 명령의 인터넷 사용을 막음 (기본은 gh · git push 를 위해 허용)")
+                    help="--codex: 실행하는 명령의 인터넷 사용을 막음 (기본은 gh · git push 를 위해 허용) · --muse: 웹 도구를 끔")
     sp.add_argument("--task", metavar="T-ID",
                     help="이 작업 하나만 맡는 전용 실행기 (오래 걸리는 작업) — 작업을 전용으로 정해 다른 대화 · 실행기가 받지 않게 하고, "
                          "담당 AI 이름은 작업의 것을 씀. 기본 실행기와 함께 켤 수 있음")
@@ -4065,6 +4641,8 @@ def build_parser():
                     help="이 작업의 다음 입력은 이전 대화를 이어 가지 않고 인계 메모부터 읽는 새 대화로 (긴 작업의 토큰 절약) — "
                          "표시만 하고 끝남. 메모가 최신이 아니면 실행기가 새 대화를 열기 전에 이전 대화에서 메모부터 정리함")
     sp.add_argument("--off", action="store_true", help="--fresh 와 함께: 새 대화 예약 취소")
+    sp.add_argument("--forget-run", metavar="T-ID",
+                    help="--muse 가 다른 컴퓨터에서 시작해 끝났는지 모르는 실행을 놓아 줌 — 그 Muse 가 끝난 것을 사용자가 확인했을 때만. 표시만 하고 끝남")
     sp.add_argument("--once", action="store_true", help="들어온 입력을 한 번 처리하고 끝내기")
     sp.add_argument("--no-limit-wait", action="store_true",
                     help="--claude: 토큰 한도로 실행이 끝나도 리셋까지 기다려 같은 대화로 이어 가지 않고 실패로 남김 "

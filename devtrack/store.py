@@ -214,11 +214,70 @@ def session_key(session):
     return hashlib.sha1(str(session).encode("utf-8")).hexdigest()[:16] if session else None
 
 
-RUNNER_ONLY_AGENTS = ("codex", "gemini")  # 대기 모드 대화가 없어 전용 실행기로만 맡기는 AI
+def stop_state(t):
+    """사용자가 멈추게 한 작업인지 — 'cancelled' · 'completed'(AI 가 아직 확인하지 않은 완료 처리), 아니면 None."""
+    if t.get("status") == "cancelled":
+        return "cancelled"
+    if t.get("status") == "done" and (t.get("completed") or {}).get("agent_ack") is False:
+        return "completed"
+    return None
+
+
+def _last_stop(t):
+    """작업을 멈추게 한 마지막 기록 (취소 · 완료 처리). 없으면 None."""
+    return next((e for e in reversed(t.get("log", [])) if e.get("kind") == "status" and (
+        (e.get("meta") or {}).get("to") == "cancelled" or "by_user" in (e.get("meta") or {}))), None)
+
+
+def stop_mark(t):
+    """실행기가 시작할 때 적어 두는 표시 — 그 뒤에 취소 · 완료 처리가 있었는지 run_stopped 로 본다."""
+    return (_last_stop(t) or {}).get("id")
+
+
+def run_stopped(t, mark):
+    """mark 를 적은 실행이 멈춰야 하는지 — 취소했다가 바로 재개해 지금 상태가 '대기' 여도 예전 실행은 끝난 것. → 'cancelled' · 'completed' · None"""
+    e = _last_stop(t)
+    if stop_state(t) or e is None or e.get("id") == mark:
+        return stop_state(t)
+    return "cancelled" if e["meta"].get("to") == "cancelled" else "completed"
+
+
+def before_done(t, it):
+    """받은 편지함 항목이 마지막 완료 처리(사용자)보다 먼저 온 것인지 — 완료로 끝낸 입력이므로 그 뒤의 질문과 함께 실행하지 않는다.
+    기록의 순서로 본다 (시각은 초 단위라 같을 수 있다)."""
+    log = t.get("log", [])
+    done = next((i for i in range(len(log) - 1, -1, -1) if log[i].get("kind") == "status"
+                 and "by_user" in (log[i].get("meta") or {})), None)
+    if done is None:
+        return False
+    at = next((i for i in range(len(log) - 1, -1, -1) if (
+        log[i].get("kind") == "decision" and log[i].get("ref") == it.get("id") if it["type"] == "decision"
+        else log[i].get("id") == it.get("id"))), None)
+    return at is not None and at < done
+
+
+class RunStopped(DevTrackError):
+    """실행기가 저장하려는 순간 사용자가 멈춘 작업이었음 (reason: cancelled · completed)."""
+
+    def __init__(self, reason):
+        DevTrackError.__init__(self, "사용자가 멈춘 작업입니다 ({})".format(reason), en="The user stopped this task ({})".format(reason))
+        self.reason = reason
+
+
+def _check_run(t, run):
+    """run: {"mark"} — 실행기가 대신 저장할 때 그 실행이 아직 유효한지 (작업 잠금 안에서)."""
+    if run is not None:
+        why = run_stopped(t, run.get("mark"))
+        if why:
+            raise RunStopped(why)
+
+
+RUNNER_STARTS = ("queued", "changes_requested", "blocked")  # 실행기가 시작하면 '진행 중' 으로 바꾸는 상태
+RUNNER_ONLY_AGENTS = ("codex", "gemini", "muse")  # 대기 모드 대화가 없어 전용 실행기로만 맡기는 AI
 
 
 def dedicated_launch(agent):
-    """전용 대화를 열 명령 — Claude 대화 (직접 지은 이름이면 DEVTRACK_AGENT 로 그 이름을 줌). Codex · Gemini 는 실행기로만 (None).
+    """전용 대화를 열 명령 — Claude 대화 (직접 지은 이름이면 DEVTRACK_AGENT 로 그 이름을 줌). Codex · Gemini · Muse 는 실행기로만 (None).
     웹 app.js dedicatedHow 와 같은 규칙 — 함께 고칠 것."""
     key = agent_key(agent)
     if key in RUNNER_ONLY_AGENTS:
@@ -233,6 +292,8 @@ def dedicated_runner(agent, tid, ai_cmd="<AI 실행 명령>"):
     key = agent_key(agent)
     if key == "codex":
         return "devtrack watch --codex --task {}".format(tid)
+    if key == "muse":
+        return "devtrack watch --muse --task {}".format(tid)
     if is_unassigned(agent) or key.startswith("claude"):
         return "devtrack watch --claude --task {}".format(tid)
     return "devtrack watch --agent {} --task {} -- {}".format(shlex.quote(agent), tid, ai_cmd)
@@ -1022,6 +1083,16 @@ class Store:
                 pass
         return rel
 
+    def _set_status(self, t, status, author, detail=None):
+        old = t["status"]
+        t["status"] = status
+        if status == "done":
+            t["progress"] = 100
+            t["current_step"] = ""
+            t["completed_at"] = now()
+        self._log(t, "상태 변경: {} → {}".format(STATUSES.get(old, old), STATUSES[status]),
+                  kind="status", author=author, meta={"from": old, "to": status}, detail=detail)
+
     def update_task(self, tid, status=None, progress=None, step=None, message=None, title=None,
                     author=None, kind="info", claim=None, take=False, claim_queued_only=False):
         """claim: 이 이름의 AI 가 작업을 맡는다 (담당이 다른 AI 면 take=True 일 때만 가져옴).
@@ -1039,13 +1110,7 @@ class Store:
                     self._apply_cancel(t, message or "", author)
                     message = None
                 elif old != status:
-                    t["status"] = status
-                    if status == "done":
-                        t["progress"] = 100
-                        t["current_step"] = ""
-                        t["completed_at"] = now()
-                    self._log(t, "상태 변경: {} → {}".format(STATUSES.get(old, old), STATUSES[status]),
-                              kind="status", author=author, meta={"from": old, "to": status}, detail=message)
+                    self._set_status(t, status, author, detail=message)
                     message = None
             if progress is not None:
                 t["progress"] = max(0, min(100, int(progress)))
@@ -1301,7 +1366,7 @@ class Store:
             lines += ["## " + sec, "- ", ""]
         return "\n".join(lines)
 
-    def set_note(self, tid, text, author=None):
+    def set_note(self, tid, text, author=None, run=None):
         """인계 메모를 쓴다 (빈 글이면 지운다). 바로 전 판은 notes.prev.md 로 남긴다. → (task, 전 판을 쓴 사람)."""
         text = (text or "").replace("\r\n", "\n").strip()
         if len(text) > NOTE_MAX:
@@ -1311,6 +1376,7 @@ class Store:
                                    "locations and commands, and put long content in a report artifact and give its ID in "
                                    "the note".format(len(text), NOTE_MAX))
         with self.edit(tid) as t:
+            _check_run(t, run)
             path = self.note_path(tid)
             old = t.get("note") or {}
             if os.path.exists(path):
@@ -1777,6 +1843,30 @@ class Store:
                 of["same_session"] = True
                 self._log(r, "개발한 대화가 리뷰해도 됨 (사용자 허락)", kind="info", author=author)
             return r
+
+    @staticmethod
+    def _merge_usage(t, rec):
+        rec = _usage.strip_private(rec)
+        sessions = list((t.get("usage") or {}).get("sessions") or [])
+        old = next((x for x in sessions if x.get("key") == rec["key"]), None)
+        if old:
+            merged = _usage.add_sum(dict(old), rec)
+            merged["last"] = rec["last"]
+            sessions[sessions.index(old)] = merged
+        else:
+            sessions.append(rec)
+        t["usage"] = {"measured_at": now(), "sessions": sessions, "total": _usage.total(sessions)}
+
+    def add_usage(self, tid, rec):
+        """실행 하나의 사용량(usage 의 대화별 기록 모양)을 작업에 더한다 — 대화 기록에서 다시 잴 수 없는 AI (watch --muse).
+        같은 key(대화 + 모델 + 강도)의 기록이 있으면 합친다. save_usage 처럼 updated_at · 기록(log)은 건드리지 않는다."""
+        tid = normalize_task_id(tid)
+        with self.locked():
+            t = self.load(tid)
+            self._merge_usage(t, rec)
+            self._write_json(os.path.join(self.tasks_dir, tid, "task.json"), t)
+            self.rebuild_index()
+            self._sync_publish(tid)
 
     def save_usage(self, by_task, read_keys, only=None):
         """devtrack usage --save: 작업마다 대화별 토큰 사용량(usage.py)을 t["usage"] 에 남긴다 — 웹 작업 화면에 보인다.
@@ -2681,11 +2771,13 @@ class Store:
                           ref=bid, detail=detail or None, meta={"build": bid})
             return build
 
-    def add_artifact(self, tid, replace_same_name=False, parent=None, group=True, **kw):
+    def add_artifact(self, tid, replace_same_name=False, parent=None, group=True, run=None, source=None, **kw):
         """replace_same_name: 같은 작업 · 같은 분류에 같은 파일 이름의 결과물이 있으면 새 결과물을 만들지 않고
         그 결과물의 새 버전으로 교체한다 (이전 파일은 versions 에 남김). 내용이 같으면 그대로 둔다.
         SVG 는 실행 코드 · 외부 주소가 없어야 올린다 — 웹에서 새 탭으로 직접 열릴 수 있다 (svgcheck.unsafe_file).
         parent: 이 결과물을 그 결과물(리포트)의 연관 결과물로. 없으면 group=True 일 때 자동으로 묶는다 (_place).
+        source: 원래 경로 — 이름이 아니라 같은 source 의 결과물이 있을 때만 새 버전으로 교체한다 (watch --muse).
+        run: 실행기가 대신 올릴 때 — 그사이 사용자가 멈춘 실행이면 RunStopped (_check_run).
         돌려주는 결과물에 adopted (이 문서 아래로 데려온 결과물 ID) 가 붙을 수 있다."""
         path = kw.get("path")
         name = kw.get("filename") or (os.path.basename(path.rstrip("/")) if path else "")
@@ -2693,15 +2785,18 @@ class Store:
             bad = svgcheck.unsafe_file(os.path.expanduser(path))
             if bad:
                 raise DevTrackError("SVG 를 올리지 않습니다 — {} (devtrack svgcheck 로 확인)".format(" · ".join(bad[:3])))
+        if source:
+            kw["extra"] = dict(kw.get("extra") or {}, source_path=source)
         with self.edit(tid) as t:
+            _check_run(t, run)
             if parent:
                 parent = self._parent_ok(t, parent)["id"]  # 파일을 복사하기 전에 확인
             path = kw.get("path")
             art = None
-            if replace_same_name and path and kw.get("copy", True):
+            if (replace_same_name or source) and path and kw.get("copy", True):
                 name = kw.get("filename") or os.path.basename(path.rstrip("/"))
                 old = next((a for a in reversed(t.get("artifacts", []))
-                            if a.get("path") and a.get("filename") == name
+                            if a.get("path") and (a.get("source_path") == source if source else a.get("filename") == name)
                             and a.get("category") == kw.get("category", "result")), None)
                 if old and parent and old.get("parent") != parent and (parent == old["id"] or self._kids(t, old["id"])):
                     self._set_parent(t, dict(old), parent)  # 묶을 수 없으면 새 버전을 쓰기 전에 오류
@@ -3178,12 +3273,16 @@ class Store:
             if choices is not None:
                 approval["choices"] = self._build_choices(t, choices)
                 approval["choices_label"] = (choices_label or "").strip() or "진행할 항목 선택"
-            t.setdefault("approvals", []).append(approval)
-            if t["status"] != "awaiting_approval":
-                t["status_before_approval"] = t["status"]
-            t["status"] = "awaiting_approval"
-            self._log(t, "승인 요청: " + title, kind="approval", author=author, ref=aid, meta={"kind": kind})
-            return approval
+            return self._append_approval(t, approval, author)
+
+    def _append_approval(self, t, approval, author):
+        t.setdefault("approvals", []).append(approval)
+        if t["status"] != "awaiting_approval":
+            t["status_before_approval"] = t["status"]
+        t["status"] = "awaiting_approval"
+        self._log(t, "승인 요청: " + approval["title"], kind="approval", author=author, ref=approval["id"],
+                  meta={"kind": approval["kind"]})
+        return approval
 
     def decide(self, tid, aid, decision, comment="", by=USER, selected=None):
         status = DECISIONS.get(str(decision).lower())
@@ -3394,6 +3493,24 @@ class Store:
         items.sort(key=lambda x: x.get("ts") or "")
         return items
 
+    @staticmethod
+    def _ack_items(t, its):
+        for it in its:
+            if it["type"] in ("comment", "agent_message", "run"):
+                e = next((x for x in t.get("log", []) if x.get("id") == it["id"]), None)
+                if e is not None:
+                    e["ack"] = True
+            elif it["type"] == "cancelled":
+                if t.get("cancelled"):
+                    t["cancelled"]["agent_ack"] = True
+            elif it["type"] == "completed":
+                if t.get("completed"):
+                    t["completed"]["agent_ack"] = True
+            elif it["type"] == "decision":
+                ap = next((x for x in t.get("approvals", []) if x.get("id") == it["id"]), None)
+                if ap is not None:
+                    ap["agent_ack"] = True
+
     def ack_inbox(self, items):
         """주어진 받은 편지함 항목만 처리됨으로 표시한다 (새 작업은 시작하면 저절로 빠지므로 표시할 것 없음)."""
         by_task, deleted = {}, set()
@@ -3406,21 +3523,7 @@ class Store:
             if not os.path.exists(os.path.join(self.tasks_dir, tid, "task.json")):
                 continue  # 그사이 삭제됨
             with self.edit(tid) as t:
-                for it in its:
-                    if it["type"] in ("comment", "agent_message", "run"):
-                        e = next((x for x in t.get("log", []) if x.get("id") == it["id"]), None)
-                        if e is not None:
-                            e["ack"] = True
-                    elif it["type"] == "cancelled":
-                        if t.get("cancelled"):
-                            t["cancelled"]["agent_ack"] = True
-                    elif it["type"] == "completed":
-                        if t.get("completed"):
-                            t["completed"]["agent_ack"] = True
-                    elif it["type"] == "decision":
-                        ap = next((x for x in t.get("approvals", []) if x.get("id") == it["id"]), None)
-                        if ap is not None:
-                            ap["agent_ack"] = True
+                self._ack_items(t, its)
         if deleted:
             with self.locked():
                 rest = self.deleted_tasks()
@@ -3558,6 +3661,96 @@ class Store:
                 data.pop(tid, None)
             data = {k: v for k, v in data.items() if os.path.exists(os.path.join(self.tasks_dir, k, "task.json"))}
             self._write_json(self._runner_path(agent), {"agent": agent, "tasks": data})
+
+    # ------------------------------------------------------------------ 실행기가 기록을 대신 하는 AI (watch --muse)
+    # 실행 하나의 시작 · 마무리는 작업 잠금 안에서 상태를 다시 보고 한 번에 저장한다 — 그사이 사용자가 취소 · 완료 처리했으면 그쪽이 우선.
+    def _pending_path(self, tid):
+        return os.path.join(self.root, ".agent", "muse", normalize_task_id(tid) + ".json")
+
+    def runner_pending(self, tid):
+        """아직 마무리하지 못한 실행의 기록 (실행 전 파일 상태 · 남긴 파일 · 받은 답). 없으면 {}."""
+        try:
+            with open(self._pending_path(tid), encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def runner_paths(self, tid):
+        """실행기가 이 작업의 실행에 쓰는 자리들 — 어느 것이 링크여도 실제 위치가 Muse 의 작업 폴더 밖이어야 한다."""
+        path = self._pending_path(tid)
+        run = path[:-5] + ".run"
+        return [os.path.dirname(path), path, run, os.path.join(run, "copy")]
+
+    def runner_dir(self, tid):
+        """실행기가 이 작업의 실행 하나에 쓰는 폴더 (프롬프트 · Muse 의 출력 · 올릴 파일의 복사본). 다른 사용자가 읽지 못하게."""
+        path = self._pending_path(tid)[:-5] + ".run"
+        os.makedirs(path, exist_ok=True)
+        os.chmod(path, 0o700)
+        return path
+
+    def set_runner_pending(self, tid, data):
+        """data 가 비면 실행 폴더까지 지운다."""
+        if data:
+            self._write_json(self._pending_path(tid), data, mode=0o600)
+        else:
+            try:
+                os.unlink(self._pending_path(tid))
+            except OSError:
+                pass
+            shutil.rmtree(self._pending_path(tid)[:-5] + ".run", ignore_errors=True)
+
+    def runner_pendings(self):
+        """마무리하지 못한 실행이 있는 작업 ID 들."""
+        try:
+            names = os.listdir(os.path.join(self.root, ".agent", "muse"))
+        except OSError:
+            return []
+        return sorted(n[:-5] for n in names if re.match(r"^T-\d{4,}\.json$", n))
+
+    def runner_begin(self, tid, agent, step, mark):
+        """실행 시작 — 대기 · 수정 요청 · 막힘이면 '진행 중' 으로. → 사용자가 멈춘 작업이면 그 이유 (시작하지 않음), 아니면 None."""
+        with self.locked():
+            t = self.load(tid)
+            stopped = run_stopped(t, mark)
+            if not stopped and t["status"] in RUNNER_STARTS:
+                self._claim(t, agent)
+                self._set_status(t, "in_progress", agent)
+                t["current_step"] = step
+                self._log(t, step, kind="step", author=agent, meta={"progress": t.get("progress")})
+                self._save(t)
+            return stopped
+
+    def runner_restore(self, tid, was, agent, mark):
+        """마치지 못한 실행 — 아직 '진행 중' 이면 시작 전 상태로 되돌려 입력이 받은 편지함에 다시 보이게 (그사이 멈춘 실행이면 그대로 둠)."""
+        with self.locked():
+            t = self.load(tid)
+            if was in RUNNER_STARTS and t["status"] == "in_progress" and not run_stopped(t, mark):
+                self._set_status(t, was, agent)
+                self._save(t)
+
+    def runner_finish(self, tid, agent, items, batch, mark, title, detail, approval=None, message=None, usage=None):
+        """실행 마무리를 한 번에 저장: 사용량 · 요약 기록 · 입력 확인 + 확인 요청(approval: title · description · artifacts) 또는 완료.
+        → 그사이 사용자가 멈춘 작업이면 그 이유 (아무것도 저장하지 않음), 아니면 None. batch 는 요약 기록의 meta 에 남아, 저장한 뒤
+        끊긴 실행을 다시 마무리하지 않게 한다."""
+        with self.locked():
+            t = self.load(tid)
+            stopped = run_stopped(t, mark)
+            if stopped:
+                return stopped
+            if usage:
+                self._merge_usage(t, usage)
+            self._log(t, title, author=agent, detail=detail, meta={"runner": True, "batch": batch})
+            self._ack_items(t, items)
+            if approval:
+                ids = [f for f in approval.get("artifacts") or [] if any(a["id"] == f for a in t.get("artifacts", []))]
+                self._append_approval(t, {
+                    "id": self._next(t, "A"), "title": approval["title"], "description": approval["description"],
+                    "kind": "result", "status": "pending", "created_at": now(), "author": agent, "artifacts": ids}, agent)
+            elif t["status"] != "done" and not any(a["status"] == "pending" for a in t.get("approvals", [])):
+                self._set_status(t, "done", agent, detail=message)  # 다른 확인 요청이 남아 있으면 그 결정을 기다린다
+            self._save(t)
+            return None
 
     # ------------------------------------------------------------------ 웹 입력을 기다리는 AI (inbox --wait · watch)
     # 기다리는 프로세스가 .agent/listeners/ 에 기록을 남기고 주기적으로 갱신한다. 웹(로컬 서버)은 이것으로
@@ -3834,6 +4027,9 @@ def _norm_review_plan(plan, task_type=None):
     if not reviewer or is_unassigned(reviewer):
         raise DevTrackError("리뷰어 AI 이름을 정하세요 (예: Codex) — '누구나' 는 리뷰어가 될 수 없습니다",
                             en="Name the reviewer AI (e.g. Codex) — 'anyone' cannot be a reviewer")
+    if agent_key(reviewer) == "muse":  # 판정(review-done)을 기록할 수 없음 — watch --muse 는 요약 · 결과물만 대신 적는다
+        raise DevTrackError("Muse 는 아직 리뷰어가 될 수 없습니다 (리뷰 판정을 DevTrack 에 기록하지 못함) — Claude · Codex 를 고르세요",
+                            en="Muse cannot be a reviewer yet (it cannot record a verdict in DevTrack) — choose Claude or Codex")
     try:
         rounds = int(plan.get("rounds") or REVIEW_ROUNDS_DEFAULT)
     except (TypeError, ValueError):

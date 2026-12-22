@@ -43,7 +43,16 @@ CODEX_MODELS = (  # Codex 0.177.4 의 목록 (2026-12-14)
     ("gpt-6-luna", "GPT-6-Luna", _CODEX_NO_ULTRA),
     ("gpt-5.6-luna", "GPT-5.6-Luna", _CODEX_NO_ULTRA),
 )
-# Claude Code: low – max,  Codex: low – ultra (예전 Codex 모델은 minimal 도 받는다)
+# Muse 모델 — 평소에는 Muse 가 받아 두는 목록 파일에서 읽고 (muse_models), 읽지 못할 때만 이 목록을 쓴다
+_MUSE_ALL = ("minimal", "low", "medium", "high", "xhigh", "max")
+MUSE_MODELS = (  # Muse Code 1.5.1 의 목록 (2026-12-22, muse exec --list-models)
+    ("muse-wonder-1.0", "muse-wonder-1.0", _MUSE_ALL),
+    ("muse-ember-1.1", "muse-ember-1.1", _MUSE_ALL),
+    ("muse-ember-1.0", "muse-ember-1.0", _MUSE_ALL),
+    ("muse-spark-1.3", "muse-spark-1.3", _MUSE_ALL),
+    ("muse-spark-1.2", "muse-spark-1.2", _MUSE_ALL[:-1]),
+)
+# Claude Code: low – max,  Codex: low – ultra (예전 Codex 모델은 minimal 도 받는다),  Muse: minimal – max
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 EFFORT_LABEL = {"minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high",
                 "max": "Max", "ultra": "Ultra", "persistent": "Persistent"}
@@ -67,7 +76,7 @@ def normalize_model(name):
             return fam
         return "claude-{}-{}{}{}".format(fam, major, "-" + minor if minor else "", rest)
     key = _squash(s)
-    for mid, label, _ in codex_models()[0]:  # 'GPT-6.1 Terra' · 'GPT-6-Sol' → Codex 의 모델 ID
+    for mid, label, _ in codex_models()[0] + muse_models()[0]:  # 'GPT-6.1 Terra' · 'GPT-6-Sol' → Codex · Muse 의 모델 ID
         if key in (_squash(mid), _squash(label)):
             return mid
     if re.search(r"\s", s):
@@ -91,9 +100,9 @@ def _squash(value):
 
 
 def known_efforts():
-    """받을 수 있는 강도 이름: EFFORTS + Claude · Codex 목록에만 있는 새 이름."""
+    """받을 수 있는 강도 이름: EFFORTS + Claude · Codex · Muse 목록에만 있는 새 이름."""
     extra = []
-    for levels in [m[2] for m in claude_models()[0]] + [m[2] for m in codex_models()[0]]:
+    for levels in [m[2] for m in claude_models()[0] + codex_models()[0] + muse_models()[0]]:
         extra.extend(e for e in levels if e not in EFFORTS and e not in extra)
     return EFFORTS + tuple(extra)
 
@@ -127,7 +136,7 @@ def _is_claude_model(model):
 def allowed_efforts(agent=None, model=None):
     """이 모델 · 담당 AI 가 받는 추론 강도 (web/js/util.js 의 effortsFor 와 같은 규칙).
     목록에 있는 모델은 그 모델이 받는 값, 목록에 없는 Claude 모델 · Claude 담당은 claude --effort 의 값 + Claude 목록의 값,
-    모델을 모르는 Codex 담당은 Codex 목록의 값 + minimal, 그 밖에는 모든 값."""
+    모델을 모르는 Codex 담당은 Codex 목록의 값 + minimal, Muse 담당은 Muse 목록의 값, 그 밖에는 모든 값."""
     m = (model or "").lower()
     if m:
         if _is_claude_model(m):
@@ -135,7 +144,7 @@ def allowed_efforts(agent=None, model=None):
                 if m == mid.lower() and levels:
                     return levels
             return _claude_union()
-        for mid, _, levels in codex_models()[0]:
+        for mid, _, levels in codex_models()[0] + muse_models()[0]:
             if m == mid.lower() and levels:
                 return levels
     a = (agent or "").strip().lower()
@@ -146,6 +155,9 @@ def allowed_efforts(agent=None, model=None):
         for _, _, levels in codex_models()[0]:
             union.extend(e for e in levels if e not in union)
         return tuple(e for e in known_efforts() if e in union)
+    if a == "muse":
+        have = {e for m in muse_models()[0] for e in m[2]}
+        return tuple(e for e in known_efforts() if e in have)
     return known_efforts()
 
 
@@ -167,7 +179,7 @@ def model_label(model):
             return label
     low = (model or "").lower()
     if low and not _is_claude_model(low):
-        for mid, label, _ in codex_models()[0]:
+        for mid, label, _ in codex_models()[0] + muse_models()[0]:
             if low == mid.lower():
                 return label
     return model or ""
@@ -323,7 +335,7 @@ def claude_models():
 def catalog_sources():
     """웹의 모델 목록이 기대는 파일들의 (경로, 시각, 크기) — 바뀌면 index.json 을 맞춘다 (cli._ModelsWatch)."""
     out = []
-    for path in (claude_catalog_path(), codex_cache_path()):
+    for path in (claude_catalog_path(), codex_cache_path(), muse_catalog_path()):
         try:
             st = os.stat(path) if path else None
         except OSError:
@@ -438,16 +450,72 @@ def codex_models():
     return (models, "cache") if models else (CODEX_MODELS, "builtin")
 
 
+_muse_memo = {}
+
+
+def muse_catalog_path():
+    """Muse 가 받아 두는 모델 목록 파일 (~/.local/share/muse/model-catalog/<제공자>__<프로필>.json) 중 가장 최근 것. 없으면 None."""
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    hits = glob.glob(os.path.join(base, "muse", "model-catalog", "*__*.json"))
+    try:
+        return max(hits, key=os.path.getmtime) if hits else None
+    except OSError:
+        return None
+
+
+def _parse_muse_catalog(data):
+    """목록에 보이는(visibility: visible) 모델 ((ID, 표시 이름, (강도, …)), …), Muse 의 순서대로."""
+    found = []
+    for m in data.get("rows") or []:
+        mid = m.get("model_id") if isinstance(m, dict) else None
+        if not isinstance(mid, str) or not _safe_id(mid) or m.get("visibility") != "visible":
+            continue
+        levels = []
+        for v in m.get("reasoning_effort_variants") or []:
+            e = v.get("tier") if isinstance(v, dict) else None
+            if isinstance(e, str) and re.match(r"^[a-z]{1,16}$", e) and e != "none" and e not in levels:
+                levels.append(e)
+        label = m.get("display_label")
+        found.append((mid, label.strip() if isinstance(label, str) and label.strip() else mid, tuple(levels)))
+    return tuple(found)
+
+
+def muse_models():
+    """Muse 로 고를 수 있는 모델 ((ID, 표시 이름, (강도, …)), …) 과 출처 'cache' · 'builtin'.
+    Muse 가 실행할 때마다 새로 받는 목록 파일을 읽는다 (muse exec --list-models 와 같은 목록 + 모델별 강도, 파일이 바뀔 때만).
+    Muse 의 내부 형식이라 바뀔 수 있다 — 없거나 읽지 못하면 MUSE_MODELS."""
+    path = muse_catalog_path()
+    try:
+        st = os.stat(path) if path else None
+    except OSError:
+        st = None
+    if not st:
+        return MUSE_MODELS, "builtin"
+    key = (path, st.st_mtime, st.st_size)
+    if _muse_memo.get("key") != key:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                found = _parse_muse_catalog(json.load(fh))
+        except (OSError, ValueError, AttributeError, TypeError):
+            found = ()
+        _muse_memo.update(key=key, models=found)
+    models = _muse_memo["models"]
+    return (models, "cache") if models else (MUSE_MODELS, "builtin")
+
+
 def catalog():
     """웹의 모델 선택 목록 (index.json 의 models)."""
     claude, claude_source = claude_models()
     codex, source = codex_models()
+    muse, muse_source = muse_models()
     return {
         "claude": [{"id": mid, "label": label, "efforts": list(levels or CLAUDE_EFFORTS), "family": fam}
                    for mid, label, levels, fam in claude],
         "claude_source": claude_source,
         "codex": [{"id": mid, "label": label, "efforts": list(levels)} for mid, label, levels in codex],
         "codex_source": source,
+        "muse": [{"id": mid, "label": label, "efforts": list(levels)} for mid, label, levels in muse],
+        "muse_source": muse_source,
     }
 
 

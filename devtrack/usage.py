@@ -26,9 +26,10 @@ from . import models
 # 가격 비율 (입력 = 1). Claude: 입력 · 캐시 쓰기 5분 · 1시간 · 캐시 읽기 · 출력, Codex(OpenAI): 캐시 안 된 입력 · 캐시 입력 · 출력
 CLAUDE_WEIGHTS = (1.0, 1.25, 2.0, 0.1, 5.0)
 CODEX_WEIGHTS = (1.0, 0.1, 8.0)
-MUSE_WEIGHTS = CODEX_WEIGHTS  # 임시: 가격 비율을 확인하지 못해 Codex 와 같게
+MUSE_WEIGHTS = CODEX_WEIGHTS  # 임시: Muse 의 가격 비율을 몰라 Codex 와 같게 — 알게 되면 여기만 바꾼다
 WEIGHTS_TEXT = ("Claude 입력 1 · 캐시 쓰기 1.25(5분)/2(1시간) · 캐시 읽기 0.1 · 출력 5, "
-                "Codex 입력 1 · 캐시 입력 0.1 · 출력 8 (API 가격 비율), Muse 는 임시로 Codex 와 같게")
+                "Codex 입력 1 · 캐시 입력 0.1 · 출력 8 (API 가격 비율), "
+                "Muse 입력 {:g} · 캐시 입력 {:g} · 출력 {:g} (임시값)".format(*MUSE_WEIGHTS))
 REWRITE_MIN = 20000
 # 대화 · 작업 합계의 칸 (저장하는 기록도 같은 이름)
 SUM_FIELDS = ("calls", "weighted", "input", "cache_write", "cache_read", "output", "rewrites", "rewrite_weighted",
@@ -38,7 +39,8 @@ STOP_SUBS = ("done", "cancel")  # 이 명령 뒤로는 그 작업이 끝남 — 
 MODES = ("chat", "wait", "watch", "ask")
 MODE_LABELS = {"chat": "직접 대화", "wait": "대기 모드", "watch": "watch 실행기", "ask": "자문"}
 ENTRY_LABELS = {"claude-vscode": "VS Code", "vscode": "VS Code", "cli": "터미널", "sdk-cli": "claude -p",
-                "exec": "codex exec", "codex_vscode": "VS Code", "ask": "devtrack ask"}
+                "exec": "codex exec", "codex_vscode": "VS Code", "muse": "muse exec",
+                "ask": "devtrack ask"}
 WATCH_MARK = "devtrack watch"  # cli._watch_prompt 의 첫 줄 ("devtrack watch 가 이 세션을 실행했습니다")
 
 TID_RE = re.compile(r"\bT-\d{4,}\b")
@@ -417,7 +419,7 @@ def session_hints(root):
     for path in glob.glob(os.path.join(root, ".agent", "watch-sessions-*.json")):
         data = _read_json(path)
         for tid, s in ((data or {}).get("tasks") or {}).items() if isinstance(data, dict) else ():
-            if isinstance(s, dict) and s.get("id"):
+            if isinstance(s, dict) and s.get("id") and s.get("kind") != "muse":  # Muse 는 watch 가 실행 때 바로 적음 (Store.add_usage)
                 watch[s["id"]] = tid
                 hints.setdefault(s["id"], set()).add(tid)
     return hints, watch

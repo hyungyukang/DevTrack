@@ -673,8 +673,8 @@ def _with_defaults(act, labels, task_types, default_agent):
     low = [n.lower() for n in names]
     if not act.get("agent"):
         for n in names:
-            if n.lower() in ("claude", "codex", "누구나", "anyone"):
-                act["agent"] = {"claude": "Claude", "codex": "Codex", "anyone": "누구나"}.get(n.lower(), n)
+            if n.lower() in ("claude", "codex", "muse", "누구나", "anyone"):
+                act["agent"] = {"claude": "Claude", "codex": "Codex", "muse": "Muse", "anyone": "누구나"}.get(n.lower(), n)
                 break
         else:
             act["agent"] = default_agent

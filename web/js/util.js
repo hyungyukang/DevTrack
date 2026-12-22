@@ -294,6 +294,7 @@ const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']; // claude --ef
 const CODEX_ALL = [...CLAUDE_EFFORTS, 'ultra'];
 const CODEX_NO_ULTRA = CLAUDE_EFFORTS;
 const CODEX_PERSISTENT = [...CODEX_ALL, 'persistent'];
+const MUSE_ALL = ['minimal', ...CLAUDE_EFFORTS]; // models.MUSE_MODELS 와 함께 고칠 것
 /** 모델 선택 목록. index.json 의 models (devtrack/models.py 의 catalog() — 그 컴퓨터의 Claude Code · Codex 가 받아 둔 목록)를 받으면
  *  setModelCatalog 로 바꾼다. 아래는 index.json 에 목록이 없을 때 쓰는 기본값 */
 export const MODELS = {
@@ -302,13 +303,15 @@ export const MODELS = {
   codex: [['gpt-6.3-astra', 'GPT-6.3-Astra', CODEX_PERSISTENT], ['gpt-6.2-sol', 'GPT-6.2-Sol', CODEX_ALL], ['gpt-6.2-astra', 'GPT-6.2-Astra', CODEX_ALL],
     ['gpt-6.1-terra', 'GPT-6.1 Terra', CODEX_ALL], ['gpt-6.1-sol', 'GPT-6.1-Sol', CODEX_ALL], ['gpt-6-astra', 'GPT-6-Astra', CODEX_ALL],
     ['gpt-6-sol', 'GPT-6-Sol', CODEX_ALL], ['gpt-6-luna', 'GPT-6-Luna', CODEX_NO_ULTRA], ['gpt-5.6-luna', 'GPT-5.6-Luna', CODEX_NO_ULTRA]].map(([id, label, efforts]) => ({ id, label, efforts })),
+  muse: [['muse-wonder-1.0', MUSE_ALL], ['muse-ember-1.1', MUSE_ALL], ['muse-ember-1.0', MUSE_ALL], ['muse-spark-1.3', MUSE_ALL],
+    ['muse-spark-1.2', MUSE_ALL.slice(0, -1)]].map(([id, efforts]) => ({ id, label: id, efforts })),
 };
 export function setModelCatalog(cat) {
   const clean = (list) => (Array.isArray(list) ? list : [])
     .filter((m) => m && typeof m.id === 'string' && m.id)
     .map((m) => ({ id: m.id, label: String(m.label || m.id), efforts: (Array.isArray(m.efforts) ? m.efforts : []).filter((e) => /^[a-z]{1,16}$/.test(e)),
       family: typeof m.family === 'string' && /^[a-z]{2,20}$/.test(m.family) ? m.family : '' }));
-  for (const key of ['claude', 'codex']) {
+  for (const key of ['claude', 'codex', 'muse']) {
     const list = clean(cat?.[key]);
     if (list.length) MODELS[key] = list;
   }
@@ -320,7 +323,7 @@ const claudeFamilies = () => [...new Set([...CLAUDE_FAMILIES, ...MODELS.claude.m
 const EFFORT_NAMES = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' };
 const knownEfforts = () => {
   const all = Object.keys(EFFORT_NAMES);
-  for (const m of [...MODELS.claude, ...MODELS.codex]) for (const e of m.efforts) if (!all.includes(e)) all.push(e);
+  for (const m of [...MODELS.claude, ...MODELS.codex, ...MODELS.muse]) for (const e of m.efforts) if (!all.includes(e)) all.push(e);
   return all;
 };
 /** 목록에 없는 Claude 모델 · 모델을 정하지 않은 Claude 담당이 받는 강도 (models._claude_union 과 같은 규칙) */
@@ -332,17 +335,21 @@ export const effortLabel = (e) => EFFORT_NAMES[e] || (e ? e.charAt(0).toUpperCas
 const isClaudeModel = (m) => claudeFamilies().includes(m) || m.startsWith('claude-');
 /** 이 모델 · 담당 AI 가 받는 추론 강도 [[값, 이름]] (models.allowed_efforts 와 같은 규칙):
  *  목록에 있는 모델은 그 모델이 받는 값, 목록에 없는 Claude 모델 · Claude 담당은 claude --effort 의 값 + Claude 목록의 값,
- *  모델을 모르는 Codex 담당은 Codex 목록의 값 + minimal, 그 밖에는 모든 값 */
+ *  모델을 모르는 Codex 담당은 Codex 목록의 값 + minimal, Muse 담당은 Muse 목록의 값, 그 밖에는 모든 값 */
 export function effortsFor(agent, model) {
   const m = String(model ?? '').trim().toLowerCase();
   const a = String(agent ?? '').trim().toLowerCase();
   let list = null;
   if (m && isClaudeModel(m)) list = MODELS.claude.find((x) => x.id.toLowerCase() === m && x.efforts.length)?.efforts || claudeUnion();
-  else if (m) list = MODELS.codex.find((x) => x.id.toLowerCase() === m && x.efforts.length)?.efforts || null;
+  else if (m) list = [...MODELS.codex, ...MODELS.muse].find((x) => x.id.toLowerCase() === m && x.efforts.length)?.efforts || null;
   if (!list && a === 'claude') list = claudeUnion();
   if (!list && a === 'codex') {
     const union = new Set(['minimal', ...MODELS.codex.flatMap((x) => x.efforts)]);
     list = knownEfforts().filter((e) => union.has(e));
+  }
+  if (!list && a === 'muse') {
+    const have = new Set(MODELS.muse.flatMap((x) => x.efforts));
+    list = knownEfforts().filter((e) => have.has(e));
   }
   return (list || knownEfforts()).map((e) => [e, effortLabel(e)]);
 }
@@ -357,12 +364,12 @@ export function normalizeModel(name) {
   const m = new RegExp(`^(?:claude[\\s_-]*)?(${fams})(?:[\\s_-]*(\\d+)(?:[\\s._-]+(\\d+))?)?(.*)$`).exec(s.toLowerCase());
   if (m && (m[2] || !m[4])) return m[2] ? `claude-${m[1]}-${m[2]}${m[3] ? '-' + m[3] : ''}${m[4]}` : m[1];
   const key = squash(s);
-  const codex = MODELS.codex.find((x) => squash(x.id) === key || squash(x.label) === key);
+  const codex = [...MODELS.codex, ...MODELS.muse].find((x) => squash(x.id) === key || squash(x.label) === key);
   return codex ? codex.id : s;
 }
 export const modelLabel = (m) => {
   const low = String(m ?? '').toLowerCase();
-  const hit = MODELS.claude.find((x) => x.id === m) || (!isClaudeModel(low) && MODELS.codex.find((x) => x.id.toLowerCase() === low));
+  const hit = MODELS.claude.find((x) => x.id === m) || (!isClaudeModel(low) && [...MODELS.codex, ...MODELS.muse].find((x) => x.id.toLowerCase() === low));
   return hit ? hit.label : m || '';
 };
 /** 'Opus 5.5 · Extra high' (지정 없으면 '') */

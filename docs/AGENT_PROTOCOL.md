@@ -489,6 +489,7 @@ Claude 도 작업마다 정한 모델로 실행하려면 실행기를 씁니다.
 ```bash
 devtrack watch --codex                     # Codex 에게 온 입력이 생길 때마다 codex exec 로 처리
 devtrack watch --claude                    # Claude 에게 온 입력을 claude -p 로 처리 (작업마다 지정 모델 · 같은 작업은 같은 대화)
+devtrack watch --muse                      # Muse 에게 온 입력을 muse exec 로 처리 (자문 · 검증 — 기록은 실행기가 대신)
 devtrack watch --agent Gemini -- <AI 명령> [옵션…]    # 다른 AI: 프롬프트를 마지막 인자로 받는 명령이면 됨
 ```
 
