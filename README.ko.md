@@ -105,7 +105,7 @@ Claude · Codex 등 AI 에이전트가 수행하는 작업(코드 개발, 코드
 | `docs/AGENT_PROTOCOL.md` | 에이전트가 따를 기록 규칙 + CLAUDE.md 에 넣을 문구 |
 | `docs/AGENT_QUICK.md` | 에이전트가 먼저 읽는 짧은 규칙 (`devtrack rules`) |
 | `templates/review_report.md` · `templates/doc_review_report.md` | 코드 리뷰 · 문서 리뷰 리포트 양식 (일반 사용자도 읽기 쉬운 구성) |
-| `integrations/claude-skills/` | DevTrack 에 기록하는 Claude Code 스킬 (`/review-pr`, `/review-doc`, `/visualize-doc`, `/write-paper`, `/make-slides`, `/make-poster`) |
+| `integrations/claude-skills/` | DevTrack 에 기록하는 Claude Code 스킬 (`/review-pr`, `/review-doc`, `/visualize-doc`, `/write-paper`, `/make-slides`, `/make-poster`, 그리고 [claude-skills](https://github.com/alirezarezvani/claude-skills)(MIT)에서 고쳐 온 `/prove-fix`, `/surgical-check`, `/adversarial-review`, `/deep-read`) |
 
 ## 빠른 시작 (로컬에서 예시 화면 보기)
 
