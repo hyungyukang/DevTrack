@@ -36,11 +36,11 @@ SUM_FIELDS = ("calls", "weighted", "input", "cache_write", "cache_read", "output
               "compactions", "side_calls")
 STOP_SUBS = ("done", "cancel")  # 이 명령 뒤로는 그 작업이 끝남 — 다음 작업 명령까지의 호출은 다음 작업에
 
-MODES = ("chat", "wait", "watch", "ask")
-MODE_LABELS = {"chat": "직접 대화", "wait": "대기 모드", "watch": "watch 실행기", "ask": "자문"}
+MODES = ("chat", "wait", "watch", "ask", "card")
+MODE_LABELS = {"chat": "직접 대화", "wait": "대기 모드", "watch": "watch 실행기", "ask": "자문", "card": "카드"}
 ENTRY_LABELS = {"claude-vscode": "VS Code", "vscode": "VS Code", "cli": "터미널", "sdk-cli": "claude -p",
                 "exec": "codex exec", "codex_vscode": "VS Code", "muse": "muse exec",
-                "ask": "devtrack ask"}
+                "ask": "devtrack ask", "card": "devtrack delegate"}
 WATCH_MARK = "devtrack watch"  # cli._watch_prompt 의 첫 줄 ("devtrack watch 가 이 세션을 실행했습니다")
 
 TID_RE = re.compile(r"\bT-\d{4,}\b")
@@ -524,33 +524,43 @@ def _utc(ts):
         return ts or ""
 
 
-def ask_sessions(task, since=None):
-    """작업의 자문 기록(asks)에 적어 둔 사용량을 AI · 모델 · 강도마다 한 줄로. 자문은 대화 기록을 남기지 않아 measure 로는 재지 못한다."""
+def _recorded(mode, rows, since=None):
+    """작업에 적어 둔 사용량 (시각, AI, 모델, 강도, 호출 기록)들을 AI · 모델 · 강도마다 한 줄로."""
     found = collections.OrderedDict()
-    for q in task.get("asks") or []:
-        ts = _utc(q.get("ts"))
-        for a in q.get("answers") or []:
-            u = a.get("usage")
-            if not u or (since and ts[:len(since)] < since):
-                continue
-            key = "ask:{}:{}:{}".format(a.get("ai"), a.get("model"), a.get("effort")).lower()
-            rec = found.get(key)
-            if rec is None:
-                rec = found[key] = dict(empty_sum(), key=key, agent=a.get("ai"), entry="ask", mode="ask", max_ctx=0,
-                                        first=ts, last=ts, tasks=1, model=a.get("model"), effort=a.get("effort"))
-            for k in ("calls", "weighted", "input", "cache_write", "cache_read", "output"):
-                rec[k] += u.get(k) or 0
-            rec["max_ctx"] = max(rec["max_ctx"], u.get("ctx") or 0)
-            rec["last"] = ts
+    for ts, ai, model, effort, u in rows:
+        ts = _utc(ts)
+        if not u or (since and ts[:len(since)] < since):
+            continue
+        key = "{}:{}:{}:{}".format(mode, ai, model, effort).lower()
+        rec = found.get(key)
+        if rec is None:
+            rec = found[key] = dict(empty_sum(), key=key, agent=ai, entry=mode, mode=mode, max_ctx=0,
+                                    first=ts, last=ts, tasks=1, model=model, effort=effort)
+        for k in ("calls", "weighted", "input", "cache_write", "cache_read", "output"):
+            rec[k] += u.get(k) or 0
+        rec["max_ctx"] = max(rec["max_ctx"], u.get("ctx") or 0)
+        rec["last"] = ts
     for rec in found.values():
         rec["weighted"] = round(rec["weighted"])
     return list(found.values())
 
 
+def ask_sessions(task, since=None):
+    """작업의 자문 기록(asks)에 적어 둔 사용량. 자문은 대화 기록을 남기지 않아 measure 로는 재지 못한다."""
+    return _recorded("ask", [(q.get("ts"), a.get("ai"), a.get("model"), a.get("effort"), a.get("usage"))
+                             for q in task.get("asks") or [] for a in q.get("answers") or []], since)
+
+
+def card_sessions(task, since=None):
+    """카드 일꾼(cards 의 시도마다)의 사용량. 일꾼도 대화 기록을 남기지 않는다."""
+    return _recorded("card", [(a.get("started_at"), a.get("agent"), a.get("model"), a.get("effort"), a.get("usage"))
+                              for c in task.get("cards") or [] for a in c.get("attempts") or []], since)
+
+
 def with_asks(sessions, task, since=None):
-    """대화별 기록에서 예전 자문 줄을 빼고 지금 자문 기록으로 다시 넣는다."""
-    rest = [s for s in sessions or [] if isinstance(s, dict) and s.get("mode") != "ask"]  # 빈 줄은 merge 처럼 건너뜀
-    return sorted(rest + ask_sessions(task, since), key=lambda s: s.get("first") or "")
+    """대화별 기록에서 예전 자문 · 카드 줄을 빼고 지금 기록으로 다시 넣는다."""
+    rest = [s for s in sessions or [] if isinstance(s, dict) and s.get("mode") not in ("ask", "card")]  # 빈 줄은 merge 처럼 건너뜀
+    return sorted(rest + ask_sessions(task, since) + card_sessions(task, since), key=lambda s: s.get("first") or "")
 
 
 # ---------------------------------------------------------------- 보여 주기

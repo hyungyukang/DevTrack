@@ -161,6 +161,26 @@ def command(ai, exe, model, effort, prompt_path):
             "--no-foreign-personal-context", "--no-session-log", "--prompt-file", prompt_path], None
 
 
+def worker_command(ai, exe, model, effort, prompt_path, cwd, write):
+    """카드 일꾼의 명령 (cards.py) → (명령, 표준입력). write: none 은 읽기만, folder · worktree 는 cwd 안에 쓰고 셸도 쓴다.
+    Codex · Muse 는 자기 보호 장치가 cwd 밖 쓰기를 막는다 (Codex 는 사용자 설정의 추가 쓰기 폴더 · MCP 서버와, 샌드박스 밖 실행을 허락하는 규칙을
+    읽지 않게 한다 — /tmp 는 쓸 수 있음). Claude 는 폴더로 막는 장치가 없어 자동 모드의 판단과 지시서에 맡긴다."""
+    ro = write == "none"
+    if ai == "Claude":
+        tools = "Read,Grep,Glob" + ("" if ro else ",Edit,Write,Bash")
+        return [exe, "-p", "--output-format", "json", "--model", model, "--effort", effort, "--tools=" + tools,
+                "--allowedTools=Read,Grep,Glob", "--setting-sources=", "--strict-mcp-config", "--no-session-persistence"] \
+            + ([] if ro else ["--permission-mode", "auto"]), prompt_path
+    if ai == "Codex":
+        return [exe, "exec", "--json", "--sandbox", "read-only" if ro else "workspace-write", "--skip-git-repo-check", "--ephemeral",
+                "--ignore-user-config", "--ignore-rules", "-c", 'approval_policy="never"', "-c", "sandbox_workspace_write.writable_roots=[]",
+                "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0", "-C", cwd,
+                "-m", model, "-c", 'model_reasoning_effort="{}"'.format(effort), "-"], prompt_path
+    return [exe, "exec", "--json", "--workspace", cwd, "--model", model, "--reasoning-effort", effort, "--approval-mode", "never",
+            "--contributor-mode", "off", "--disable-request-user-input", "--disable-web-tools", "--no-foreign-personal-context",
+            "--no-session-log"] + (["--disable-shell", "--disable-write"] if ro else []) + ["--prompt-file", prompt_path], None
+
+
 def clean_env():
     """부른 AI 의 대화 ID · 작업 지정을 넘기지 않는다 (watch 가 띄운 AI 안에서 불러도 새 대화로)."""
     drop = SESSION_ENV + ("CLAUDE_EFFORT",)
@@ -330,6 +350,56 @@ def _wait(proc, end, cancel, grace=STOP_GRACE):
         raise
 
 
+def _execute(ai, cmd, stdin, cwd, env, opath, epath, end, cancel, on_start=None):
+    """명령을 띄워 끝까지 기다리고 답을 읽는다 → parse_* 의 값 + "kind" (None 이면 성공). 시작하기 전에 시간이 지났거나 취소됐으면 None.
+    on_start(proc): 띄운 바로 뒤에 부른다."""
+    try:
+        with open(stdin or os.devnull, "rb") as i, open(opath, "wb") as o, open(epath, "wb") as e:
+            if _over(end, cancel):  # 준비를 모두 마친 뒤, 실행 바로 앞에서
+                return None
+            proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=i, stdout=o, stderr=e, start_new_session=True)
+    except OSError as err:
+        return dict(_blank(), error=str(err), kind="failed")
+    if on_start:
+        try:
+            on_start(proc)
+        except BaseException:
+            terminate(proc, STOP_GRACE, leftovers=True)
+            raise
+    why = _wait(proc, end, cancel)
+    got = PARSERS[ai](_read(opath))
+    if got["done"] and got["text"]:
+        return dict(got, error=None, kind=None)  # 답을 다 받았으면 끝내는 데 오래 걸렸거나 종료 코드가 달라도 성공
+    if why:
+        return dict(got, kind=why)
+    if got["done"]:
+        return dict(got, error="empty answer", kind="failed")
+    message = got["error"] or "\n".join(_read(epath).strip().splitlines()[-5:]) or "exit {}".format(proc.returncode)
+    return dict(got, error=message[:1000], kind=error_kind(message, got["status"]))
+
+
+def work(ai, model, effort, prompt, folder, cwd, write, timeout, cancel=None, on_start=None, env=None):
+    """카드 일꾼을 한 번 실행한다 (다시 부르지 않음 — 폴더를 고치던 중일 수 있다) → call 과 같은 모양의 결과.
+    folder: 지시서 · 출력을 두는 나만 읽는 폴더, cwd: 일꾼의 작업 폴더."""
+    start = time.monotonic()
+    end = start + timeout
+    res = {"ai": ai, "model": model, "effort": effort, "ok": False, "text": "", "usage": None, "error": None, "message": None}
+    try:
+        exe = find(ai, end, cancel)
+    except DevTrackError as e:
+        return dict(res, error="missing", message=str(e), seconds=0.0)
+    ppath, opath, epath = (os.path.join(folder, n) for n in ("prompt.md", "out", "err"))
+    with open(ppath, "w", encoding="utf-8") as fh:
+        fh.write(prompt)
+    cmd, stdin = worker_command(ai, exe, model, effort, ppath, cwd, write)
+    got = _execute(ai, cmd, stdin, cwd, dict(clean_env(), **(env or {})), opath, epath, end, cancel, on_start)
+    res["seconds"] = round(time.monotonic() - start, 1)
+    if got is None:
+        return dict(res, error=_over(end, cancel) or "timeout")
+    return dict(res, ok=got["kind"] is None, text=got["text"] if got["kind"] is None else "", usage=got["usage"], error=got["kind"],
+                message=got["error"])
+
+
 def _attempt(ai, exe, model, effort, prompt, end, cancel):
     """CLI 를 한 번 실행한다 → parse_* 의 값 + "kind" (None 이면 성공). 준비를 마쳤을 때 종료 시각(end)이 지났거나 취소됐으면
     실행하지 않고 None 을 돌려준다."""
@@ -341,25 +411,7 @@ def _attempt(ai, exe, model, effort, prompt, end, cancel):
         with open(ppath, "w", encoding="utf-8") as fh:
             fh.write(prompt)
         cmd, stdin = command(ai, exe, model, effort, ppath)
-        env = clean_env()
-        try:
-            with open(stdin or os.devnull, "rb") as i, open(opath, "wb") as o, open(epath, "wb") as e:
-                if _over(end, cancel):  # 준비를 모두 마친 뒤, 실행 바로 앞에서
-                    return None
-                proc = subprocess.Popen(cmd, cwd=work, env=env, stdin=i, stdout=o, stderr=e,
-                                        start_new_session=True)
-        except OSError as err:
-            return dict(_blank(), error=str(err), kind="failed")
-        why = _wait(proc, end, cancel)
-        got = PARSERS[ai](_read(opath))
-        if got["done"] and got["text"]:
-            return dict(got, error=None, kind=None)  # 답을 다 받았으면 끝내는 데 오래 걸렸거나 종료 코드가 달라도 성공
-        if why:
-            return dict(got, kind=why)
-        if got["done"]:
-            return dict(got, error="empty answer", kind="failed")
-        message = got["error"] or "\n".join(_read(epath).strip().splitlines()[-5:]) or "exit {}".format(proc.returncode)
-        return dict(got, error=message[:1000], kind=error_kind(message, got["status"]))
+        return _execute(ai, cmd, stdin, work, clean_env(), opath, epath, end, cancel)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

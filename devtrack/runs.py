@@ -555,6 +555,9 @@ class Monitor(object):
                     self.child = subprocess.Popen(argv, cwd=self.run.get("cwd"), stdin=subprocess.DEVNULL, stdout=out,
                                                   stderr=subprocess.STDOUT, start_new_session=True, env=env)
             except OSError as e:
+                if self.run.get("card"):  # 실행 기록보다 먼저 — 맡긴 쪽(cards.launch)이 실행 기록을 보고 카드를 읽는다
+                    from . import cards
+                    cards.start_failed(self.store, self.tid, self.run, e)
                 self.store.run_update(self.tid, self.rid, fields={"status": "failed", "ended_at": _now(),
                                                                   "runner": runner},
                                       log={"message": self.W["start_fail"].format(label=self.label, err=e),
@@ -736,6 +739,9 @@ class Monitor(object):
         self.store.run_update(self.tid, self.rid, fields=fields,
                               log={"message": msg, "kind": kind, "detail": detail, "event": event},
                               resolve_issue=msg)
+        if self.run.get("card"):
+            from . import cards
+            cards.sweep(self.store, self.tid)  # 일꾼이 등록하지 못하고 죽었으면 바로 다시 시도한다
         return 0 if status == "done" else 1
 
     def _detail(self, tail, n):

@@ -279,6 +279,15 @@ def diff_trees(repo, old, new):
     return _run(toplevel(repo)[0], ["diff", "--no-color", "--no-ext-diff", old, new])[1]
 
 
+def add_worktree(repo, path, branch):
+    """repo 의 HEAD 에서 새 가지로 worktree 를 만든다 → 시작한 커밋."""
+    repo = toplevel(require_repo(repo))[0]
+    base = git(repo, "rev-parse", "--verify", "HEAD").strip()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    git(repo, "worktree", "add", "-b", branch, path, base)
+    return base
+
+
 def fingerprint(diff_text):
     return hashlib.sha256(diff_text.encode("utf-8", "replace")).hexdigest()[:16]
 

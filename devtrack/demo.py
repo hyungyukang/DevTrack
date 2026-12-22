@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import tempfile
 
-from . import DevTrackError, runs as _runs
+from . import DevTrackError, aicli as _aicli, cards as _cards, runs as _runs
 from . import store as store_mod
 
 
@@ -40,6 +40,37 @@ def _demo_run(s, clk, tid, at, info, runner_host="login03"):
                  log={"message": _runs.start_message(run, False), "kind": "run", "author": "Claude",
                       "detail": "cwd: {}".format(info.get("cwd"))})
     return run["id"]
+
+
+def _demo_cards(s, clk, tid):
+    """다른 AI 에게 맡긴 카드 — 실제 CLI 없이 기록만 (끝남 · 완료 기준 미달 · 도는 중)."""
+    def give(at, cid, wave, agent, tier, goal, done_when, write="folder"):
+        clk.at(at)
+        model, effort = _aicli.TIERS[tier][agent]
+        return s.start_card(tid, {
+            "id": cid, "wave": wave, "agent": agent, "tier": tier, "model": model, "effort": effort, "goal": goal,
+            "inputs": ["/ccs/home/user/hip-solver/src/halo.cpp"], "done_when": done_when, "write": write,
+            "budget": _cards.BUDGETS[tier], "minutes": _cards.MINUTES[tier]}, author="Claude")
+
+    def end(at, card, secs, weighted, text, error=None):
+        clk.at(at)
+        usage = {"calls": 9, "input": weighted // 2, "cache_write": 0, "cache_read": weighted, "output": weighted // 20, "ctx": 48000,
+                 "weighted": weighted}
+        s.finish_card(tid, card["id"], card["lease"]["id"], {
+            "status": "failed" if error else "done", "error": error, "text": text, "checked": not error, "usage": usage, "seconds": secs})
+        s.run_update(tid, card["attempts"][-1]["run"], fields={"status": "done", "ended_at": store_mod.now(), "duration": secs})
+
+    a = give(64, "C1", 1, "Codex", "medium", "halo 교환의 pack · unpack 루프에서 GPU 로 옮길 때 문제가 될 곳을 찾아 표로 정리", ["파일 · 줄 번호가 있다"], "none")
+    b = give(64, "C2", 1, "Muse", "small", "측정 로그 8개에서 반복당 시간을 뽑아 timing.csv 로 정리", ["GCD 1 ~ 8 의 행이 모두 있다"])
+    end(61, b, 171, 118000, "GCD 1 · 2 · 4 만 정리했습니다. GCD 8 로그에는 반복당 시간이 없습니다 (실행이 도중에 끝남).\n\n"
+        "- 기준 'GCD 1 ~ 8 의 행이 모두 있다': **미달**", "incomplete")
+    end(55, a, 540, 412000, "**결론**: 고칠 곳 2군데, 나머지 6개 루프는 그대로 옮길 수 있습니다.\n\n"
+        "| 위치 | 문제 |\n|---|---|\n| halo.cpp:88 | 호스트 포인터를 디바이스 커널에서 읽음 |\n| halo.cpp:131 | 버퍼 크기를 랭크마다 다시 할당 |\n\n"
+        "- 기준 '파일 · 줄 번호가 있다': 통과")
+    c = give(6, "C3", 2, "Claude", "small", "GCD 8 측정을 다시 읽어 timing.csv 의 빠진 행을 채우기", ["GCD 8 행이 있다"])
+    with s.edit(tid) as t:  # 데모에는 일꾼이 없다 — 만료로 거두지 않게 만료 시각을 멀리 둔다
+        _cards.find_card(t, c["id"])["lease"].update(until=4102444800, host="frontier07")
+        _runs.find_run(t, c["attempts"][-1]["run"])["status"] = "running"
 
 
 def _demo_run_check(s, clk, tid, rid, at, parts, fields):
@@ -1867,6 +1898,7 @@ def _scenario(s, clk, tmp):
     s.add_log(tid5, "발표 자료 5장 · A0 포스터(2단) — 원고 4장의 그림 · 표 · 숫자만 사용, 발표자 · 저자 정보는 [[MISSING]] 으로 둠")
 
     # ---------------------------------------------------------------- T-0006 커밋 승인을 기다리는 동안 확장성 측정 (실행 중)
+    _demo_cards(s, clk, tid6)
     r6 = _demo_run(s, clk, tid6, 7, {
         "mode": "process", "command": "./scripts/scaling.sh 1 2 4 8", "argv": ["./scripts/scaling.sh", "1", "2", "4", "8"],
         "name": "강한 확장성 측정 (GCD 1–8)", "every": 300, "stall": 900, "progress": r"case (\d+)/(\d+)",

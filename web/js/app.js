@@ -3,7 +3,7 @@ import {
   html, raw, icon, STATUS, TYPES, APPROVAL_STATUS, APPROVAL_KIND, LOG_KIND, SEVERITY, ART_KIND,
   FINDING_SEV, FINDING_STATUS, VERDICT, CONFIDENCE, DOC_KIND, CHECK_RATING, pick, badge, ago, fmtAbs, fmtRel, fmtBytes, authorName, shellQuote, copyText, LS, tsNum,
   isUnassigned, aiName, agentLabel, MODELS, setModelCatalog, REVIEW_STATE, effortsFor, effortLabel, normalizeModel, specLabel, specMatches,
-  RUN_STATE, RUN_ACTIVE,
+  RUN_STATE, RUN_ACTIVE, CARD_STATE, CARD_ERROR, CARD_ACTIVE,
 } from './util.js';
 import { artifactUrl, renderArtifactInto, renderMarkdown, enhance } from './viewers.js';
 import { L, translated, translatedStrings, getLang, setLang, applyStatic, locale } from './i18n.js';
@@ -44,6 +44,7 @@ const state = {
   pendingRender: false, // 입력 중이라 미뤄 둔 화면 갱신 — 입력이 끝나면 저절로 반영
   writes: 0, // 보내는 중인 쓰기 요청 수 (그동안은 화면을 다시 그리지 않음)
   pointerDown: false, // 마우스 · 터치를 누르고 있는 중 (그동안 다시 그리면 누르던 버튼의 클릭이 사라짐)
+  openCards: new Set(), // 결과 보고를 펼친 카드 ('작업/카드@끝난 때')
   noteText: new Map(), // 인계 메모 본문 ('작업 ID@판' → 글)
   noteEdit: null, // 고치는 중인 인계 메모 { tid, text } — 다시 그려도 쓰던 글이 남게
   freshPick: new Set(), // 메시지 칸에서 '새 대화로' 를 고른 작업 (실시간 — 다시 그려도 남게)
@@ -209,6 +210,7 @@ function hydrate(root) {
     form.addEventListener('change', touch);
   }
   $$('[data-note]', root).forEach(loadNote);
+  $$('[data-card-result]', root).forEach(loadCardResult);
   const noteTa = $('textarea[data-note-edit]', root);
   if (noteTa) noteTa.addEventListener('input', () => { if (state.noteEdit) state.noteEdit.text = noteTa.value; });
   const guide = $('.guide-body', root);
@@ -1735,10 +1737,10 @@ function taskOverview(t, openIssues) {
   const tops = topArts(t.artifacts);
   const arts = [...tops].reverse().slice(0, 6);
   // 실행 중인 명령이 있으면 실행 칸을 본문 맨 위에 (좁은 화면에서 오른쪽 칸은 맨 아래로 내려간다)
-  const runningNow = (t.runs || []).some((r) => RUN_ACTIVE.includes(r.status));
+  const runningNow = (t.runs || []).some((r) => RUN_ACTIVE.includes(r.status) && !r.card);
   return html`<div class="detail-grid">
     <div>
-      ${runningNow ? runsCard(t) : ''}
+      ${runningNow ? runsCard(t) : ''}${cardsBoard(t)}
       ${reviewLoopPanel(t)}${reviewOfPanel(t)}${visualPanel(t)}
       ${t.type === 'docreview' || t.review?.doc ? (t.review ? docReviewPanel(t) : '') : reviewPanel(t)}
       <section class="card">
@@ -1777,8 +1779,8 @@ function taskOverview(t, openIssues) {
 
 // ---------------------------------------------------------------------- AI 토큰 사용량 (devtrack usage --save — usage.py)
 // 진행 방식 이름은 usage.py 의 MODE_LABELS · ENTRY_LABELS 와 같게
-const USAGE_MODE = { chat: '직접 대화', wait: '대기 모드', watch: 'watch 실행기', ask: '자문' };
-const USAGE_ENTRY = { 'claude-vscode': 'VS Code', vscode: 'VS Code', codex_vscode: 'VS Code', cli: '터미널', 'sdk-cli': 'claude -p', exec: 'codex exec', muse: 'muse exec', ask: 'devtrack ask' };
+const USAGE_MODE = { chat: '직접 대화', wait: '대기 모드', watch: 'watch 실행기', ask: '자문', card: '카드§맡김' };
+const USAGE_ENTRY = { 'claude-vscode': 'VS Code', vscode: 'VS Code', codex_vscode: 'VS Code', cli: '터미널', 'sdk-cli': 'claude -p', exec: 'codex exec', muse: 'muse exec', ask: 'devtrack ask', card: 'devtrack delegate' };
 
 /** 토큰 수 (1234 → 1.2k, 2345678 → 2.35M) */
 function fmtTok(n) {
@@ -1824,16 +1826,81 @@ function fmtDur(sec) {
   return m % 60 ? L('{h}시간 {m}분', { h, m: m % 60 }) : L('{h}시간', { h });
 }
 
+// ---------------------------------------------------------------------- 카드 게시판 (devtrack delegate — cards.py)
+/** 다른 AI 에게 나눠 맡긴 카드 — 묶음마다 상태 · 담당 · 사용량 · 결과 (결과 보고는 누르면 펼침) */
+function cardsBoard(t) {
+  const cards = t.cards || [];
+  if (!cards.length) return '';
+  const act = cards.filter((c) => CARD_ACTIVE.includes(c.status)).length;
+  const waves = [...new Set(cards.map((c) => c.wave))].sort((a, b) => b - a);
+  return html`<section class="card cards-board">
+    <div class="card-head"><h2>${icon('grid')} ${L('카드 게시판')}</h2><span class="muted">${act ? `${L('실행 중 {n}개', { n: act })} · ` : ''}${L('전체 {n}개', { n: cards.length })}</span></div>
+    ${waves.map((w) => html`<div class="cb-wave">${L('묶음 {n}', { n: w })}</div>${cards.filter((c) => c.wave === w).map((c) => cardRow(t, c))}`)}
+  </section>`;
+}
+
+function cardRow(t, c) {
+  const tries = c.attempts || [];
+  const last = tries[tries.length - 1] || {};
+  const running = c.status === 'running';
+  const tokens = tries.filter((a) => a.usage).reduce((n, a) => n + (a.usage.weighted || 0), 0);
+  const secs = running ? (Date.now() - tsNum(last.started_at || c.created_at)) / 1000 : last.seconds;
+  const key = `${t.id}/${c.id}@${c.ended_at || ''}`;
+  const files = c.files || [];
+  const open = (c.result || files.length) && state.openCards.has(key);
+  const dir = `data/tasks/${t.id}/cards/${c.id}`;
+  const run = (t.runs || []).find((r) => r.id === last.run);
+  const stop = `devtrack cards ${t.id} ${c.id} --stop`;
+  const bits = [];
+  if (secs != null) bits.push(running ? L('{d}째', { d: fmtDur(secs) }) : fmtDur(secs));
+  if (tries.length > 1) bits.push(L('시도 {n}번', { n: tries.length }));
+  return html`<div class="cb-row">
+    <div class="cb-id"><b class="mono">${c.id}</b>${badge(CARD_STATE, c.status, { withIcon: true })}</div>
+    <div class="cb-main">
+      <div class="cb-goal" title="${c.goal}">${c.goal}</div>
+      <div class="run-meta">${c.agent}${c.model || c.effort ? ` · ${specLabel(c.model, c.effort)}` : ''}${bits.length ? ` · ${bits.join(' · ')}` : ''}${c.task ? html` · <a href="#/task/${c.task}">${c.task}</a>` : ''}</div>
+      ${c.error ? html`<div class="run-check stale">${icon('alert')} <span>${pick(CARD_ERROR, c.error).label || c.error}${c.message ? `: ${c.message}` : ''}</span></div>` : ''}
+      ${['done', 'over_budget'].includes(c.status) && c.checked == null && !c.task ? html`<div class="run-check">${icon('alert')} <span>${L('일꾼이 완료 여부를 적지 않았습니다')}</span></div>` : ''}
+    </div>
+    <div class="cb-use">${tokens ? html`<b>${fmtTok(tokens)}</b>` : html`<span class="muted">–</span>`}${c.task ? '' : html` <span class="muted">/ ${fmtTok(c.budget)}</span>`}</div>
+    <div class="cb-links">
+      ${c.result || files.length ? html`<button class="btn btn-sm" data-action="card-result" data-key="${key}" aria-expanded="${open ? 'true' : 'false'}">${icon('file-text')} ${L('결과§카드')}</button>` : ''}
+      ${c.answer ? html`<a class="btn btn-sm btn-ghost" href="${dir}/answer.md?v=${tries.length}" target="_blank" rel="noopener">${L('답 전문')}</a>` : ''}
+      ${c.task ? '' : html`<a class="btn btn-sm btn-ghost" href="${dir}/card.md?v=${tries.length}" target="_blank" rel="noopener">${L('지시서')}</a>`}
+      ${running && run && !run.stop_requested ? (state.mode === 'live'
+        ? html`<button class="btn btn-sm btn-reject" data-action="run-stop" data-task="${t.id}" data-run="${run.id}">${icon('pause')} ${L('중지')}</button>`
+        : html`<button class="btn btn-sm btn-ghost" data-action="copy" data-copy="${stop}" title="${stop}">${icon('copy')} ${L('중지 명령')}</button>`) : ''}
+    </div>
+    ${open ? html`<div class="cb-result">${c.result ? html`<div class="markdown-body compact" data-card-result="${dir}/result.md?v=${encodeURIComponent(c.ended_at || '')}">${L('불러오는 중…')}</div>` : ''}
+      ${files.length ? html`<div class="cb-files"><span class="muted">${L('결과 파일')}</span> ${files.map((f, i) => html`<a href="${dir}/files/${i + 1}.bin?v=${tries.length}" download="${f.split('/').pop()}">${f}</a>`)}</div>` : ''}</div>` : ''}
+  </div>`;
+}
+
+async function loadCardResult(el) {
+  if (el.dataset.loaded) return;
+  el.dataset.loaded = '1';
+  try {
+    const r = await fetch(el.dataset.cardResult);
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    el.innerHTML = renderMarkdown(await r.text(), { breaks: true });
+    enhance(el);
+  } catch (e) {
+    el.textContent = `${L('결과를 불러오지 못했습니다')}: ${e.message}`;
+  }
+}
+
 function runsBadge(t) {
-  const act = (t.runs || []).filter((r) => RUN_ACTIVE.includes(r.status));
-  if (!act.length) return '';
+  const cards = (t.cards || []).filter((c) => CARD_ACTIVE.includes(c.status)).length;
+  const act = (t.runs || []).filter((r) => RUN_ACTIVE.includes(r.status) && !r.card);
+  const cardBadge = cards ? html`<a class="badge tone-blue" href="#/task/${t.id}" title="${L('다른 AI 에게 맡겨 도는 카드')}">${icon('grid')}${L('카드§맡김')} ${cards}</a>` : '';
+  if (!act.length) return cardBadge;
   const stalled = act.some((r) => r.status === 'stalled');
-  return html`<a class="badge tone-${stalled ? 'amber' : 'blue'}" href="#/task/${t.id}" title="${L('devtrack run 으로 실행 중인 명령')}">${icon(stalled ? 'alert' : 'play')}${stalled ? L('멈춤 의심') : L('실행 중§실행')} ${act.length}</a>`;
+  return html`${cardBadge}<a class="badge tone-${stalled ? 'amber' : 'blue'}" href="#/task/${t.id}" title="${L('devtrack run 으로 실행 중인 명령')}">${icon(stalled ? 'alert' : 'play')}${stalled ? L('멈춤 의심') : L('실행 중§실행')} ${act.length}</a>`;
 }
 
 /** 실행 칸: 실행 중인 것 전부와 끝난 것 최근 3개 — 상태 · 명령 · 경과 · 진행률 · 마지막 확인 · 마지막 출력 · 중지 */
 function runsCard(t) {
-  const runs = [...(t.runs || [])].reverse();
+  const runs = (t.runs || []).filter((r) => !r.card).reverse(); // 카드의 실행은 카드 게시판에
   if (!runs.length) return '';
   const act = runs.filter((r) => RUN_ACTIVE.includes(r.status));
   const ended = runs.filter((r) => !RUN_ACTIVE.includes(r.status));
@@ -3975,6 +4042,7 @@ async function onAction(el, ev) {
     case 'fresh-off': return actFresh(el, false);
     case 'note-save': return actNote(el, 'save');
     case 'run-stop': return actRunStop(el);
+    case 'card-result': { const { key } = el.dataset; if (!state.openCards.delete(key)) state.openCards.add(key); return render({ auto: true }); }
     case 'task-complete': return openCompleteTask(el.dataset.task);
     case 'task-complete-go': return actCompleteTask(el);
     case 'task-cancel': return openCancelTask(el.dataset.task);

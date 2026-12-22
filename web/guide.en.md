@@ -485,6 +485,18 @@ devtrack runs                                  # every active run (runs T-0012 R
 - When you look from another computer or on the static site, a run whose **last check** is much older than its interval is marked "checks have stopped" (the computer that ran it went down or the runner ended).
 - The last few output lines appear on the web, so take care with commands that print secrets.
 
+### 7-2. Splitting work across other AIs (card board, `devtrack delegate`)
+
+For a large task, the AI in charge can split the work into pieces (cards) and hand them to Claude, Codex or Muse. Say so in the instruction, for example "you may split this up and give parts to other AIs".
+
+- The **Card board** box in the task's **Overview** lists the cards by wave: state, the AI and model, time taken, and tokens used against the budget.
+  **Result** opens the worker's report and the files it made (as downloads). **Card sheet** shows the text that AI was given.
+- When every card in a wave has finished, or one fails, the AI in charge wakes up on a `[실행 알림]` (run alert), checks the results and carries on.
+- At most 3 cards run at once, and a task can have 12. If a worker dies, its card is run again once automatically.
+- **Over budget** means the card used more tokens than planned. Its result is still there.
+- **To stop a card**: the **Stop** button on the local server (live) page, or `devtrack cards T-0012 C3 --stop`. Cancelling the task stops its cards too.
+- Card sheets and results appear on this site like other records. The card sheet and input files are sent to the company that runs that AI.
+
 ## 8. Approve · request changes · reject
 
 When Claude reaches a point that needs your check, it shows up in the **Approvals** menu and on the bell icon.
@@ -1330,6 +1342,7 @@ Commands you use yourself:
 | `devtrack svgcheck fig.svg --png` | Check an SVG diagram (executable code, text that overflows or overlaps, text off the canvas) and render a PNG preview (9. Document review, item 5) |
 | `devtrack usage` | AI token usage per task — measured from this computer's Claude Code and Codex conversation records and compared by way of working (direct chat · wait mode · watch). `usage T-0012` per conversation, `--type paper` like with like, `--save` keeps it on the task page (12. FAQ) |
 | `devtrack ask` · `council` | The AI asks another AI (Claude, Codex or Muse) a short question mid-task, or asks several at once and compares their answers. Questions and answers appear in the activity log, and the tokens used in the **AI token usage** card as `devtrack ask · Consult`. Answers to questions sent with files are not shown on the web, because they may repeat the files. The question is sent to that AI's provider |
+| `devtrack delegate` · `cards` | The AI splits work into cards for other AIs · see their state and results — `cards T-0012 --wave 1` reports · `cards T-0012 C3 --stop` stop one (7-2) |
 | `devtrack runs` | See commands running under `devtrack run` — `runs T-0012 R-1` summary · `--log 80` last output · `--stop` stop it (7-1) |
 | `devtrack watch --claude` | Handle instructions sent to Claude on the web, with each task's model (6-1) |
 | `devtrack watch --fresh T-0012` | Start the task's next input in a new conversation that reads the handoff note instead of the old conversation (saves tokens on long tasks; if the note is out of date the old conversation updates it first; `--off` cancels; 6-1) |

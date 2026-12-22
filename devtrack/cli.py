@@ -22,7 +22,7 @@ import time
 import unicodedata
 import uuid
 
-from . import DevTrackError, __version__, access, aicli, ask as _ask, gitops, lang as _lang, mailbox, models, muse, runs, usage
+from . import DevTrackError, __version__, access, aicli, ask as _ask, cards, gitops, lang as _lang, mailbox, models, muse, runs, usage
 from .aicli import SESSION_ENV, find_claude, find_codex, find_muse, terminate as _terminate
 from .store import (
     APPROVAL_KINDS, DOC_KINDS, DOC_VERDICT_LABEL, LOG_KINDS, PRIORITIES, SEVERITIES, STATUSES, TASK_TYPES, TYPE_SKILLS, USER,
@@ -662,6 +662,153 @@ def cmd_council(store, args):
     return _ask_exit(answers)
 
 
+def cmd_delegate(store, args):
+    """카드 하나를 다른 AI 의 헤드리스 CLI 에 맡긴다 (cards.py). 백그라운드로 돌고, 묶음이 끝나면 [실행 알림] 이 온다."""
+    if args.worker:  # 실행기(devtrack run)의 자식 — 사람 · AI 가 직접 부르지 않는다
+        return cards.work(store, args.task, args.worker, args.lease)
+    changes = {}
+    if args.minutes is not None:
+        if not 0 < args.minutes <= 1440:
+            raise DevTrackError("--minutes 는 1440 이하의 양수로 적으세요 (분)", en="--minutes must be positive and at most 1440")
+        changes["minutes"] = args.minutes
+    if args.budget:
+        changes["budget"] = cards.parse_budget(args.budget)
+    if args.wave is not None and args.wave < 1:
+        raise DevTrackError("--wave 는 1 이상의 번호입니다", en="--wave must be 1 or more")
+    goal = (_text(args.goal, args.goal_file) or "").strip()
+    cards.sweep(store, normalize_task_id(args.task))
+    t = store.load(args.task)
+    base = (t.get("repo") or {}).get("path")
+    if goal:
+        changes["goal"] = goal
+    if args.inputs is not None:
+        changes["inputs"] = cards.check_inputs(args.inputs, base)
+    if args.done_when is not None:
+        changes["done_when"] = [d.strip() for d in args.done_when if d.strip()]
+    if args.write:
+        changes["write"] = args.write
+    if (args.write or "") == "worktree" and not gitops.is_repo(base):
+        raise DevTrackError("--write worktree 는 작업에 git 저장소가 있어야 합니다 ({} 의 저장소: {})".format(t["id"], base or "없음"),
+                            en="--write worktree needs a git repository on the task ({}: {})".format(t["id"], base or "none"))
+    if args.retry:
+        if args.card or args.wave or args.as_task:
+            raise DevTrackError("--retry 는 --card · --wave · --as-task 와 함께 쓸 수 없습니다",
+                                en="--retry cannot be combined with --card, --wave or --as-task")
+        old = cards.find_card(t, args.retry)
+        ai = aicli.ai_name(args.to or old["agent"])
+        if args.to or args.tier or args.model or args.effort:
+            keep = ai == old["agent"] and not args.tier  # 같은 AI 면 적지 않은 쪽은 그대로
+            tier = args.tier or (None if args.model or args.effort else old.get("tier"))
+            model, effort = aicli.pick(ai, tier, args.model or (old["model"] if keep and not tier else None),
+                                       args.effort or (old["effort"] if keep and not tier else None), default="medium")
+            changes.update(agent=ai, tier=tier, model=model, effort=effort)
+        card = store.retry_card(t["id"], old["id"], changes, author=args.author)
+    else:
+        if not args.to or not goal:
+            raise DevTrackError("--to <AI> 와 --goal \"…\" 이 필요합니다", en="--to <AI> and --goal \"…\" are required")
+        ai = aicli.ai_name(args.to)
+        model, effort = aicli.pick(ai, args.tier, args.model, args.effort, default="medium")
+        tier = args.tier or (None if args.model or args.effort else "medium")
+        if args.as_task and (args.write or args.minutes is not None):
+            raise DevTrackError("--as-task 는 그 AI 의 실행기가 처리하므로 --write · --minutes 를 쓰지 않습니다",
+                                en="--as-task runs in that AI's own runner, so --write and --minutes do not apply")
+        spec = dict({"id": args.card, "wave": args.wave, "agent": ai, "tier": tier, "model": model, "effort": effort, "inputs": [], "done_when": [],
+                     "budget": cards.BUDGETS[tier or "medium"], "minutes": cards.MINUTES[tier or "medium"], "write": "none"}, **changes)
+        if args.as_task:
+            return _delegate_task(store, args, t, spec)
+        card = store.start_card(t["id"], spec, author=args.author)
+    card = cards.launch(store, t["id"], card)
+    if args.json:
+        _out(args, card)
+    else:
+        print(card["id"])
+        if card["status"] == "running":
+            _info("{} {} 시작 (묶음 {}) → {} · {:g}분 · 예산 {} — 묶음이 끝나거나 문제가 생기면 [실행 알림] 이 옵니다. "
+                  "더 맡길 카드가 없으면 여기서 턴을 마치세요 (보기: devtrack cards {})".format(
+                      t["id"], card["id"], card["wave"], cards.who(card), card["minutes"], usage.fmt_tokens(card["budget"]), t["id"]))
+            if card["write"] == "worktree" and gitops.changed_paths(base):
+                _info("주의: 저장소에 커밋하지 않은 변경이 있습니다 — 카드의 worktree 는 마지막 커밋에서 시작하므로 그 변경이 없습니다")
+        elif card["status"] == "failed":
+            _info("오류: {} 을(를) 시작하지 못했습니다 — {}".format(card["id"], cards.why_text(card, cards.texts("ko"))))
+    return 1 if card["status"] == "failed" else 0
+
+
+def _delegate_task(store, args, t, spec):
+    """--as-task: 여러 번 주고받을 큰 덩어리를 별도 작업으로 — 그 AI 의 실행기 · 대화가 처리하고, 끝나면 카드도 끝난다."""
+    title = cards.flat(spec["goal"].splitlines()[0], 80)
+    sub = store.create_task(title, type=args.type or t["type"], agent=spec["agent"],
+                            repo=(t.get("repo") or {}).get("path"), status="queued", related=[t["id"]], lang=_lang.task_lang(t),
+                            model=spec["model"], effort=spec["effort"], created_by=args.author,
+                            card={"task": t["id"], "spec": spec})
+    card = cards.find_card(store.load(t["id"]), sub["card_of"]["card"])
+    _out(args, card, card["id"])
+    if not args.json:
+        _info("{} {} → 작업 {} ({}) 로 맡김 — {} 의 실행기(devtrack watch)나 대화가 처리하고, 끝나면 [실행 알림] 이 옵니다".format(
+            t["id"], card["id"], sub["id"], cards.who(card), card["agent"]))
+    return 0
+
+
+def _card_lines(store, t, c, report=False):
+    T = cards.texts("ko")
+    out = ["{} [{}] {}{} — {}".format(c["id"], T["states"][c["status"]], cards.who(c), cards.bits(c, T), cards.flat(c["goal"], 100))]
+    if c.get("task"):
+        out.append("    작업 {} (devtrack show {} --brief)".format(c["task"], c["task"]))
+    place = (c.get("attempts") or [{}])[-1].get("worktree")
+    if place and report:
+        out.append("    worktree: {} (가지 {}) — 다 쓰면 git worktree remove".format(place["path"], place["branch"]))
+    if report:
+        if c.get("files"):
+            out.append("    결과 파일 {}개 ({}/): {}{}".format(len(c["files"]), cards.files_dir(store, t["id"], c["id"]), ", ".join(c["files"][:8]),
+                                                       " …" if len(c["files"]) > 8 else ""))
+        elif c["write"] != "none" and c["status"] in ("done", "over_budget") and not c.get("task"):
+            out.append("    만든 파일 없음 — 답에 만들었다고 적었어도 남은 것이 없습니다")
+        if c.get("skipped"):
+            out.append("    옮기지 않은 파일 {}개 (링크 · 너무 큼 · 너무 많음)".format(c["skipped"]))
+        if c.get("result"):
+            with open(os.path.join(store.task_dir(t["id"]), c["result"]), encoding="utf-8") as fh:
+                out.append(_indent(fh.read().rstrip(), 4))
+    return out
+
+
+def cmd_cards(store, args):
+    """카드 게시판: 묶음마다 상태, --wave · 카드 ID 를 주면 결과 보고까지."""
+    tid = normalize_task_id(args.task)
+    if not os.environ.get(cards.WORKER_ENV):
+        cards.sweep(store, tid)
+    t = store.load(tid)
+    have = t.get("cards") or []
+    if args.card:
+        c = cards.find_card(t, args.card)
+        if args.stop:
+            if c.get("task"):
+                raise DevTrackError("작업으로 맡긴 카드입니다 — 그 작업을 취소하세요: devtrack cancel {}".format(c["task"]),
+                                    en="This card is a separate task — cancel that task: devtrack cancel {}".format(c["task"]))
+            if c["status"] != "running":
+                raise DevTrackError("{} 은(는) 도는 중이 아닙니다 ({})".format(c["id"], cards.STATES[c["status"]]),
+                                    en="Card {} is not running ({})".format(c["id"], c["status"]))
+            store.request_run_stop(tid, c["attempts"][-1]["run"], author=args.author)
+            print("{} {} 중지를 요청했습니다 (몇 초 안에 멈춤)".format(tid, c["id"]))
+            return 0
+        have = [c]
+    elif args.stop:
+        raise DevTrackError("--stop 은 카드를 정해서: devtrack cards {} C3 --stop".format(tid))
+    elif args.wave:
+        have = [c for c in have if c["wave"] == args.wave]
+    if args.json:
+        _out(args, have)
+        return 0
+    if not have:
+        print("{} 에 카드가 없습니다".format(tid))
+        return 0
+    for w in sorted({c["wave"] for c in have}):
+        mates = [c for c in have if c["wave"] == w]
+        print("묶음 {} — {}".format(w, cards.counts_text(mates, cards.texts("ko"))))
+        for c in mates:
+            for line in _card_lines(store, t, c, report=bool(args.card or args.wave)):
+                print("  " + line.replace("\n", "\n  "))
+    return 0
+
+
 def _num(x):
     return int(x) if float(x) == int(x) else x
 
@@ -842,11 +989,11 @@ def _usage_detail(t, sessions, read):
     print("        " + _usage_extra(tot))
     print("  대화별")
     for r in sessions:
-        name = "ask" if r.get("mode") == "ask" else (r.get("session") or r.get("key") or "")[:8]
+        name = r["mode"] if r.get("mode") in ("ask", "card") else (r.get("session") or r.get("key") or "")[:8]
         spec = " ".join(x for x in (r.get("model"), r.get("effort")) if x)
         span = "{} → {}".format(usage.local_time(r.get("first")), usage.local_time(r.get("last")))
         print("    {}  {}  {}  {}  {}{}".format(name, r.get("agent", ""), usage.way_label(r), spec, span,
-                                               "" if r.get("key") in read or r.get("mode") == "ask" else
+                                               "" if r.get("key") in read or r.get("mode") in ("ask", "card") else
                                                "  (실행기가 적음)" if r.get("entry") == "muse" else
                                                "  (저장된 측정 — 이 컴퓨터에 대화 기록 없음)"))
         shared = " — 이 대화가 기록한 작업 {}개 중 하나".format(r["tasks"]) if (r.get("tasks") or 0) > 1 else ""
@@ -1510,7 +1657,10 @@ def _format_inbox(items):
             lines = it["message"].splitlines() or [""]
             out.append("[실행 알림] {} {}".format(it["task_id"], lines[0]))
             rid = it.get("run") or "<실행>"
-            if it.get("event") == "stalled":
+            if it.get("wave"):  # 카드 묶음 (devtrack delegate)
+                out.append(_indent("→ 결과 보고: devtrack cards {t} --wave {w} · 다시 돌리기: devtrack delegate {t} --retry <카드> "
+                                   "[--tier …]".format(t=it["task_id"], w=it["wave"])))
+            elif it.get("event") == "stalled":
                 out.append(_indent("→ 실행은 계속되고 있습니다. 로그에서 막힌 곳을 찾으세요: devtrack runs {t} {r} --log 80 · "
                                    "멈추기: devtrack runs {t} {r} --stop · 계속 기다리기: devtrack runs {t} {r} --wait"
                                    .format(t=it["task_id"], r=rid)))
@@ -1799,17 +1949,35 @@ class _ModelsWatch(object):
             pass
 
 
+class _CardsWatch(object):
+    """도는 카드의 실행권이 만료됐는지 본다 (cards.sweep — index.json 에 도는 카드가 있는 작업만 읽음)."""
+
+    def __init__(self, store):
+        self.store, self.next = store, 0
+
+    def maybe(self):
+        if time.time() < self.next:
+            return
+        self.next = time.time() + cards.beat_seconds()
+        try:
+            cards.sweep(self.store)
+        except Exception:  # noqa — 대기는 계속되어야 한다
+            pass
+
+
 def _with_mailbox(store, tick, out):
     """기다리는 동안 GitHub 우편함도 확인한다 (설정이 없으면 하는 일 없음, 오류가 나도 대기는 계속).
     Claude Code · Codex 의 모델 목록이 바뀌면 웹의 모델 선택 목록도 맞춘다."""
     box = mailbox.Poller(store, user=USER, out=out)
     model_list = _ModelsWatch(store)
+    card_watch = _CardsWatch(store)
 
     def run():
         if tick:
             tick()
         box.maybe()
         model_list.maybe()
+        card_watch.maybe()
     return run
 
 
@@ -1877,7 +2045,7 @@ def cmd_inbox(store, args):
 # ---------------------------------------------------------------------------- 새 입력 알림 줄 (토큰 절약)
 # 단계마다 devtrack inbox 를 따로 부르면 그때마다 AI 가 대화 전체를 다시 읽는다 (T-0085 측정: 작업 대화 비용의 12–18%).
 # 대신 작업 중에 쓰는 명령의 끝에, 이 대화가 아직 보지 않은 입력이 있을 때만 한 줄을 붙인다 → 그 줄이 보이면 inbox.
-NOTICE_CMDS = ("new", "show", "note", "list", "send", "withdraw", "paper", "doc", "rules", "runs")
+NOTICE_CMDS = ("new", "show", "note", "list", "send", "withdraw", "paper", "doc", "rules", "runs", "cards")
 INBOX_TYPE_WORDS = (("new_task", "새 작업"), ("comment", "메시지"), ("agent_message", "AI 메시지"), ("run", "실행 알림"),
                     ("decision", "결정"),
                     ("cancelled", "취소"), ("completed", "완료 처리"), ("deleted", "삭제"))
@@ -1933,6 +2101,7 @@ RULE_TOPICS = [
     ("review-loop", "AI 끼리 리뷰 반복", "코드 리뷰 반복 · 논문 심사 반복 · AI 메시지"),
     ("decisions", "사용자 결정이 도착하는 방법", "결정 받기 · 작업 도중 취소 · 삭제 (hook)"),
     ("ask", "다른 AI 에게 짧게 묻기", "devtrack ask · council — 자문 · 구조화 토론을 언제 · 어떻게"),
+    ("cards", "카드로 나눠 맡기기", "devtrack delegate · cards — 일을 카드로 나눠 다른 AI 에게 맡기기"),
     ("runs", "오래 걸리는 실행", "devtrack run — 백그라운드 실행 · 중간 확인 · 멈춤 의심 · Slurm"),
     ("claude-md", "에 넣을 내용", "CLAUDE.md · AGENTS.md 에 넣을 문구"),
 ]
@@ -1990,7 +2159,9 @@ def cmd_rules(store, args):
 # 작업에 기록하는 명령 — 실행한 AI 세션을 그 작업에 적어 두고, 사용자가 취소 · 삭제한 작업이면 거절한다
 TASK_WORK_CMDS = ("start", "step", "status", "link", "log", "plan", "check", "issue", "resolve", "artifact", "group",
                   "review", "latex", "request", "apply", "done", "review-request", "review-done", "run", "dedicate",
-                  "ask", "council")
+                  "ask", "council", "delegate")
+# 카드의 일꾼(cards.WORKER_ENV)이 쓸 수 있는 명령 — 기록 · 위임은 감독만 한다
+WORKER_CMDS = ("show", "list", "cards", "runs", "text", "doc", "svgcheck", "pptx", "pdf")
 # 훅이 막지 않는 명령: devtrack 과 출력을 다듬는 정도만 (확인 기록 · 상태 보기는 할 수 있게)
 HOOK_SAFE_CMDS = ("devtrack", "echo", "printf", "true", "cd", "head", "tail", "grep", "cat")
 _SHELL_SEPARATORS = (";", "&&", "||", "|", "|&", "&", ";;")
@@ -3868,6 +4039,10 @@ def cmd_show(store, args):
         print("  실행 중: " + " · ".join("{} {} {}째".format(runs.label(r), runs.RUN_STATES.get(r["status"]),
                                                           runs.fmt_dur(runs.run_age(r))) for r in act)
               + " (devtrack runs {})".format(t["id"]))
+    if t.get("card_of"):
+        print("  카드: {} 에서 나눈 {} — 끝나면 그 작업의 AI 에게 알려집니다".format(t["card_of"]["task"], t["card_of"]["card"]))
+    if t.get("cards"):  # 다른 AI 에게 맡긴 카드 (devtrack delegate)
+        print("  카드: {}개 — {} (devtrack cards {})".format(len(t["cards"]), cards.counts_text(t["cards"], cards.texts("ko")), t["id"]))
     asks = t.get("asks") or []
     if asks:  # 다른 AI 에게 물은 것 (devtrack ask · council)
         tot = usage.total(usage.ask_sessions(t))
@@ -4404,6 +4579,38 @@ def build_parser():
     sp.add_argument("--points", metavar="N,N", help="2회전: 다시 물을 번호 (1회전 요약의 번호)")
     sp.add_argument("--of", metavar="Q-ID", help="2회전: 반박할 1회전 토론 (기본: 마지막 것)")
 
+    sp = add("delegate", cmd_delegate, "카드 하나를 다른 AI(Claude · Codex · Muse)의 헤드리스 CLI 에 맡기기 — 백그라운드, 묶음이 끝나면 [실행 알림]",
+             epilog="예: devtrack delegate T-0012 --card C3 --wave 2 --to Codex --tier medium --goal \"halo 교환 줄이기\" "
+                    "--inputs src/Halo.cpp --done-when \"ctest -R halo 통과\" --budget 1.5M --minutes 40 --write worktree   ·   "
+                    "devtrack delegate T-0012 --retry C3 --tier large   (언제 · 어떻게: devtrack rules cards)")
+    sp.add_argument("task")
+    sp.add_argument("--card", metavar="C", help="카드 ID (기본: 다음 번호)")
+    sp.add_argument("--wave", type=int, metavar="N", help="묶음 번호 — 같은 묶음의 카드가 모두 끝나면 한 번 알림 (기본: 마지막 묶음)")
+    sp.add_argument("--to", metavar="AI", help="맡길 AI: " + " · ".join(aicli.AIS))
+    sp.add_argument("--tier", choices=list(aicli.TIERS), help="모델 등급 (기본 medium) — --model · --effort 와 함께 쓰지 않음")
+    sp.add_argument("--model", metavar="M", help="모델을 직접 지정")
+    sp.add_argument("--effort", metavar="E", help="추론 강도를 직접 지정")
+    sp.add_argument("--goal", help="목표 — 일꾼은 이 대화를 모르므로 그것만 읽고 일할 수 있게")
+    sp.add_argument("--goal-file", metavar="FILE", help="목표를 파일에서 읽기 (- 는 stdin)")
+    sp.add_argument("--inputs", nargs="*", metavar="PATH", help="읽을 파일 · 폴더 (파일은 :줄-줄 을 붙일 수 있음)")
+    sp.add_argument("--done-when", nargs="*", metavar="기준", help="완료 기준 (여러 개)")
+    sp.add_argument("--budget", metavar="N", help="예산 (환산 토큰, 예: 1.5M · 300k, 기본: 등급에 따라) — 넘으면 끝난 뒤 '예산 초과' 로 알림")
+    sp.add_argument("--minutes", type=float, metavar="MIN", help="시간 제한 (기본: small {small} · medium {medium} · large {large})".format(
+        **cards.MINUTES))
+    sp.add_argument("--write", choices=cards.WRITES, help="쓰기 범위: none 읽기만 (기본) · folder 카드 폴더 · worktree 저장소의 새 git worktree")
+    sp.add_argument("--retry", metavar="C", help="끝난 카드를 다시 돌리기 (함께 적은 값만 바꿈)")
+    sp.add_argument("--as-task", action="store_true", help="여러 번 주고받을 큰 덩어리: 카드 대신 별도 작업으로 맡김 (그 AI 의 실행기가 처리)")
+    sp.add_argument("-t", "--type", choices=list(TASK_TYPES), help="--as-task 로 만들 작업의 유형 (기본: 이 작업과 같게)")
+    sp.add_argument("--worker", metavar="C", help=argparse.SUPPRESS)
+    sp.add_argument("--lease", metavar="ID", help=argparse.SUPPRESS)
+
+    sp = add("cards", cmd_cards, "카드 게시판 — 상태 · 사용량, --wave 나 카드 ID 를 주면 결과 보고",
+             epilog="예: devtrack cards T-0012   ·   devtrack cards T-0012 --wave 2   ·   devtrack cards T-0012 C3 --stop")
+    sp.add_argument("task")
+    sp.add_argument("card", nargs="?", help="카드 ID (예: C3)")
+    sp.add_argument("--wave", type=int, metavar="N", help="이 묶음의 카드와 결과 보고")
+    sp.add_argument("--stop", action="store_true", help="도는 카드 멈추기")
+
     sp = add("runs", cmd_runs, "실행(devtrack run) 목록 · 상태 · 마지막 출력 · 기다리기 · 중지",
              epilog="예: devtrack runs   ·   devtrack runs T-0012   ·   devtrack runs T-0012 R-1 --log 80   ·   "
                     "devtrack runs T-0012 R-1 --wait   ·   devtrack runs T-0012 R-1 --stop")
@@ -4753,7 +4960,11 @@ def main(argv=None):
     publish_dir = publish_location(args.data)[0] if args.cmd not in ("publish", "demo") else None
     store = Store(args.data, publish_dir=publish_dir)
     try:
-        runner = getattr(args, "runner", None)  # 떼어 낸 실행기 (devtrack run) — AI 의 명령이 아니다
+        if os.environ.get(cards.WORKER_ENV) and (args.cmd not in WORKER_CMDS or getattr(args, "stop", False)):
+            raise DevTrackError("카드({})를 맡은 AI 는 DevTrack 에 기록하거나 카드를 만들 수 없습니다 — 답으로만 보고하세요".format(
+                os.environ[cards.WORKER_ENV]), en="An AI working on a card ({}) cannot record in DevTrack or create cards — report in "
+                                                  "your answer".format(os.environ[cards.WORKER_ENV]))
+        runner = getattr(args, "runner", None) or getattr(args, "worker", None)  # 떼어 낸 실행기 (devtrack run) — AI 의 명령이 아니다
         if args.cmd in TASK_WORK_CMDS and not runner:
             _guard_task(store, args)
         rc = args.func(store, args)

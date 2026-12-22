@@ -237,6 +237,15 @@ def _plain(st):
 
 def out_files(workspace, tid):
     """결과물 폴더의 파일 {상대 경로: [수정 시각, 크기, 상태 변경 시각]}. 링크 · 숨김 파일은 뺀다."""
+    return _list_files(lambda: _open_out(workspace, tid))
+
+
+def folder_files(folder):
+    """폴더 하나의 파일들 (out_files 와 같은 규칙 — 카드의 작업 폴더)."""
+    return _list_files(lambda: os.open(folder, _DIR_FLAGS))
+
+
+def _list_files(opener):
     found = {}
 
     def walk(fd, prefix, depth):
@@ -257,7 +266,7 @@ def out_files(workspace, tid):
             except (OSError, UnicodeEncodeError):
                 continue
     try:
-        fd = _open_out(workspace, tid)
+        fd = opener()
     except OSError:
         return found
     try:
@@ -269,11 +278,20 @@ def out_files(workspace, tid):
 
 def copy_out(workspace, tid, rel, dest):
     """결과물 폴더의 파일 하나를 dest 로 복사한다. 경로에 링크가 있거나, 보통 파일이 아니거나, 너무 크면 DevTrackError."""
+    return _copy_file(lambda: _open_out(workspace, tid), rel, dest)
+
+
+def copy_from(folder, rel, dest):
+    """폴더 하나의 파일을 dest 로 복사한다 (copy_out 과 같은 규칙)."""
+    return _copy_file(lambda: os.open(folder, _DIR_FLAGS), rel, dest)
+
+
+def _copy_file(opener, rel, dest):
     parts = rel.split("/")
     if not all(parts) or ".." in parts or "." in parts:
         raise DevTrackError("잘못된 경로")
     try:
-        fd = _open_out(workspace, tid)
+        fd = opener()
         try:
             for name in parts[:-1]:
                 sub = os.open(name, _DIR_FLAGS, dir_fd=fd)

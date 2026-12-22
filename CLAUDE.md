@@ -93,6 +93,19 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   멈출 때는 `terminate` 가 대표가 아니라 프로세스 묶음 전체가 끝났는지 본다. 제한 시간은 CLI 찾기부터 종료 시각(`end`) 하나로 센다
   사용량은 대화 기록이 없으므로 `asks` 에서 `usage.ask_sessions` 로 만들어 `usage.with_asks` 가 대화별 기록에 끼운다 (진행 방식 `ask`).
   CLI 옵션이 바뀌면 `command` · `parse_*` 만 고친다. 요약은 `SUMMARY_LINES`(40줄)를 넘지 않게
+- 카드 위임: `devtrack/cards.py` (`devtrack delegate` · `cards`) + `Store.start_card` · `retry_card` · `claim_card` · `finish_card` · `expire_card`. 작업의 `cards`
+  (상태 queued · running · done · failed · over_budget · stopped, 시도 `attempts` ↔ 실행 R-n 의 `card`), 공개되는 `tasks/<T>/cards/<C>/`(card.md · result.md ·
+  answer.md · files/<번호>.bin). 일꾼이 만든 파일은 원래 이름 · 확장자로 공개하지 말 것 — HTML · SVG 가 DevTrack 과 같은 출처에서 열린다 (R1). 원래 이름은
+  `card.files` 의 순서 = 번호, 원본은 비공개 `.agent/cards/<T>/<C>/files`(`cards.files_dir`). 흐름: `start_card`(실행권) → `cards.launch` → `runs.spawn` 의 `Monitor` → 자식 `delegate <T> --worker <C> --lease <ID>`(`cards.work`) →
+  `aicli.work`(쓰기 범위별 명령 `worker_command`) → `finish_card`. **등록 · 연결 · 갱신은 지금 실행권을 가졌고 기한이 남은 시도만**(`_valid` · `cards.renew` — 갱신은 `next` 로 먼저 저장하고 앞선 기한 안이었을 때만 `until` 로 확정, 읽는 쪽은 `until` 만) — 이 검사를 건너뛰는 길을 만들지 말 것.
+  카드 번호는 잠금 안에서만 정한다 (`_add_card`, `--as-task` 는 `create_task(card=)` 가 작업과 카드를 한 잠금에서).
+  저장 순서: `--as-task` 는 카드 → 작업(`_save_card_task`, 실패하면 되돌림), `--retry` 는 새 시도의 기록 → 앞선 결과 파일 지우기(`_fresh_card_dir`, 끊겼으면 `attach_card` 가 다시) — 순서를 바꾸지 말 것.
+  실행권 갱신은 잠금 없이 `.agent/cards/<T>/<C>.<실행권>.json` 에(30초), 120초 끊기거나 같은 컴퓨터의 프로세스가 없으면 `cards.sweep` 이 거둬 한 번 다시 돌린다
+  (부르는 곳: 기다리는 프로세스의 `_CardsWatch`, 다른 일꾼의 갱신, delegate · cards 명령, Monitor 의 끝). 시도마다 따로인 비공개 폴더
+  `.agent/cards/<T>/<C>/<n>/work` 에서 일하고 등록될 때만 보통 파일을 옮긴다. 알림은 `_close_card` 한곳 — 묶음 도중 첫 실패 1번 + 묶음 끝 1번, 카드 실행의
+  보통 실행 알림은 `run_update` 가 끈다. 도는 카드가 있는 묶음에 카드를 더하면 알림 상태를 그대로 둔다(`_open_wave`). 중지 · 작업 취소는 Monitor 와
+  일꾼(`STOP_CHECK`)이 함께 보고 `finish_card` 가 잠금 안에서 다시 본다(`cards.stop_wanted`). 일꾼 환경의 `DEVTRACK_CARD` 가 있으면 cli 가 기록 명령을 거절한다. `--as-task` 작업은 `card_of`, 끝나면 `edit()` 가 카드를 닫음.
+  Claude 의 쓰기 범위는 지시뿐이다(이 서버에 bwrap 이 없음 — Codex · Muse 는 자기 샌드박스). 웹 `cardsBoard` · `CARD_STATE` · `CARD_ERROR` (상태 · 까닭을 더하면 함께)
 - 작업별 AI 모델: `devtrack/models.py` — 작업의 `model` · `effort`, 이름 정리(`normalize_model`), 맞는지(`spec_matches`),
   고를 수 있는 목록(`catalog()` → `index.json` 의 `models`: Claude Code 의 `~/.claude/cache/model-catalog/*-cc.json` + Codex 의 `~/.codex/models_cache.json`, 웹은 `setModelCatalog`)과
   (Claude: `claude_models` 가 `_parse_claude_catalog` 로 `section: main` 만, `min_claude_code_version` 이 설치한 판(`claude_cli_version` — claude 링크의
@@ -318,6 +331,10 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
   `council` 의 동시 호출 · 40줄 이내 · 한쪽 실패 · `--round 2`(고른 번호만, 두 번째는 거절), 질문이 명령줄에 없는지, 발췌가 `asks/` 에 없는지,
   발췌를 옮긴 답 · 오류가 공개 기록(`asks/` · task.json · index.json · 공개 폴더)에 없는지, 대표만 먼저 끝나고 자식이 남는 경우, 동시 반박(하나만 부름), 저장 실패 뒤 같은 번호의 다른 토론,
   `usage --save` 뒤에도 자문 사용량이 남는지, 영어 작업 문구를 본다. 실제 CLI 는 `--tier small` 로 한 번씩만
+- 카드 위임(`cards.py`) 변경 후: 가짜 CLI 와 `DEVTRACK_CARD_BEAT` · `DEVTRACK_CARD_LEASE` · `DEVTRACK_RUN_POLL` 을 줄인 값으로 성공 · 실패 · 미완 · 예산 초과 · 시간 초과 ·
+  일꾼 `kill -9`(한 번 다시, 두 번째는 실패) · 만료 뒤 늦은 등록(버림 — 아직 거두기 전에도) · 실행기만 `kill -9` 뒤 중지 · 일꾼 시작 실패 · 도는 묶음에 카드 추가(첫 실패 알림 유지) · HTML 결과 파일(`.bin` · 내려받기) · `--as-task` · `--retry` 중 저장 오류 · 갱신을 쓴 직후 멈춘 일꾼 · 여러 프로세스의 동시 `sweep`(재시도 하나) · 동시 4번째 / 13번째 카드 거절 · 일꾼의 `delegate` 거절 ·
+  묶음 알림 횟수 · `--retry` · `--stop` · 작업 취소 · 삭제 · `worktree`(원본 그대로) · `--as-task` 완료 / 취소 · 영어 작업을 본다. 실제 CLI 는 `--tier small` 로 하나씩,
+  `watch --claude --once` 가 띄운 감독 대화가 `[실행 알림]` 으로 깨어나는지. 웹은 데모 T-0006 의 **카드 게시판** (결과 펼치기 · 390px · 다크 · 영어 · 정적)
 - 실행 감시(`runs.py`) 변경 후: 임시 데이터에서 `DEVTRACK_RUN_POLL=0.2` 로 줄이고 `--every 0.05 --stall 0.1` 같은 짧은 값으로
   성공(`--progress`) · 실패 · 출력 없이 쉬는 명령(멈춤 의심 → 다시 움직임 → 문제 닫힘, `runs --wait` exit 4 → 0) · `--no-wait` + `inbox --wait` 깨어남 ·
   `runs --stop` · 사용자 취소(명령 종료, 알림 없음) · 실행기 `kill -9` 뒤 `runs`(감시 끊김) · `--pid` · `--fg --watch` · 영어 작업 문구,

@@ -11,6 +11,7 @@
 """
 
 import contextlib
+import copy
 import datetime as _dt
 import errno
 import glob
@@ -909,6 +910,8 @@ class Store:
             task = self.load(tid)
             yield task
             self._save(task)
+        if task.get("card_of") and task["status"] in ("done", "cancelled"):  # 다른 작업이 카드로 맡긴 작업 — 그쪽에 알린다
+            self.settle_card_task(task["card_of"]["task"], task["card_of"]["card"])
 
     @staticmethod
     def _next(task, prefix):
@@ -950,8 +953,10 @@ class Store:
     # ------------------------------------------------------------------ 작업
     def create_task(self, title, instruction="", type="code", agent="Claude", repo=None, branch=None,
                     repo_url=None, tags=None, priority="normal", status="in_progress", created_by=None,
-                    plan=None, related=None, model=None, effort=None, review=None, lang=None, dedicated=False):
-        """review: 끝나면 다른 AI 에게 리뷰받기 {"reviewer", "rounds", "model", "effort"} (review_request 가 쓴다).
+                    plan=None, related=None, model=None, effort=None, review=None, lang=None, dedicated=False, card=None):
+        """card: 다른 작업의 카드로 맡기는 작업 {"task": 맡기는 작업, "spec": start_card 의 spec} (devtrack delegate --as-task). 카드 번호 배정 ·
+        카드 추가 · 이 작업 만들기를 한 잠금에서 하고 지시는 카드에서 만든다. 작업의 card_of 가 카드를 가리키고, 끝나면 그 카드도 끝난다.
+        review: 끝나면 다른 AI 에게 리뷰받기 {"reviewer", "rounds", "model", "effort"} (review_request 가 쓴다).
         lang: 작업 언어 ko · en — 없으면 제목 · 지시의 언어 (AI 의 기록 · 결과물과 자동 기록 문구가 따른다).
         dedicated: 전용 대화로 진행 (맡을 대화는 그 대화가 devtrack start --dedicated 로 정함)."""
         agent = check_agent_name(agent or "Claude")
@@ -984,6 +989,13 @@ class Store:
             used += [int(d["id"][2:]) for d in self.deleted_tasks() if re.match(r"^T-\d+$", d.get("id", ""))]
             tid = "T-{:04d}".format(max(used, default=0) + 1)
             related = self._check_related(related, tid)
+            card_of = None
+            if card:
+                from . import cards as _cards
+                parent = self.load(card["task"])
+                self._card_room(parent, running_ok=False)
+                spec = dict(card["spec"], id=self._new_card_id(parent, card["spec"].get("id")), task=tid)
+                card_of, instruction = {"task": parent["id"], "card": spec["id"]}, _cards.task_text(parent, spec)
             ts = now()
             task = {
                 "id": tid,
@@ -1015,11 +1027,13 @@ class Store:
                 task["review_loop"] = dict(review_plan, state="planned", history=[])
             if dedicated:
                 task["dedicated"] = {"wanted": True, "at": ts, "by": created_by or task["agent"]}
+            if card_of:
+                task["card_of"] = card_of
             os.makedirs(os.path.join(self.tasks_dir, tid), exist_ok=True)
             if created_by == USER:
                 self._log(task, "사용자가 새 작업을 지시했습니다", kind="user", author=USER)
                 task["log"][-1]["ack"] = True  # 지시 자체는 queued 상태로 전달됨
-            elif status == "queued" and created_by and agent_key(created_by) != agent_key(task["agent"]):
+            elif status == "queued" and created_by and (card_of or agent_key(created_by) != agent_key(task["agent"])):
                 # 다른 AI 가 맡긴 작업 (예: 리뷰 요청) — 맡은 AI 의 받은 편지함에 새 작업으로 간다
                 self._log(task, "{} 이(가) {} 에게 맡긴 작업입니다".format(created_by, task["agent"]), kind="info",
                           author=created_by)
@@ -1032,8 +1046,29 @@ class Store:
                           author=created_by or task["agent"])
             if dedicated:
                 self._log(task, "전용 대화로 진행하기로 함", kind="info", author=created_by or task["agent"])
-            self._save(task)
+            if card:
+                self._save_card_task(parent, task, spec, created_by)
+            else:
+                self._save(task)
         return task
+
+    def _save_card_task(self, parent, task, spec, author):
+        """카드를 먼저, 그 카드로 맡기는 작업을 나중에 저장한다 — 카드 없는 작업이 상대 AI 에게 가지 않게. 실패하면 둘 다 되돌리고,
+        되돌리지도 못했으면(끊김 등) 작업 없는 카드만 남아 settle_card_task 가 실패로 닫는다."""
+        before = copy.deepcopy(parent)
+        self._add_card(parent, spec, author)
+        try:
+            self._save(parent)
+            self._save(task)
+        except BaseException:
+            try:
+                path = os.path.join(self.tasks_dir, task["id"], "task.json")  # 방금 만들던 작업
+                if os.path.exists(path):
+                    os.unlink(path)
+                self._save(before)
+            except OSError:
+                pass
+            raise
 
     def _check_related(self, ids, self_id=None):
         out = []
@@ -1106,6 +1141,12 @@ class Store:
                 if status not in STATUSES:
                     raise DevTrackError("알 수 없는 상태: {} ({})".format(status, ", ".join(STATUSES)))
                 old = t["status"]
+                busy = [c["id"] for c in t.get("cards") or [] if c["status"] in ("queued", "running")]
+                if status == "done" and busy:
+                    raise DevTrackError("아직 끝나지 않은 카드가 있습니다: {} — 끝나기를 기다리거나 devtrack cards {} <카드> --stop 으로 멈춘 뒤 "
+                                        "완료하세요".format(", ".join(busy), t["id"]),
+                                        en="Some cards have not finished: {} — wait, or stop them with devtrack cards {} <card> --stop "
+                                           "first".format(", ".join(busy), t["id"]))
                 if old != status and status == "cancelled":
                     self._apply_cancel(t, message or "", author)
                     message = None
@@ -1327,6 +1368,7 @@ class Store:
             # 실행 출력(devtrack run) — 아직 돌던 실행기는 작업이 없어진 것을 보고 명령을 멈춘 뒤 끝난다
             shutil.rmtree(os.path.join(self.root, ".agent", "runs", tid), ignore_errors=True)
             shutil.rmtree(os.path.join(self.root, ".agent", "asks", tid), ignore_errors=True)
+            shutil.rmtree(os.path.join(self.root, ".agent", "cards", tid), ignore_errors=True)
             items = [d for d in self.deleted_tasks() if d.get("id") != tid]
             items.append({"id": tid, "title": t["title"], "type": t["type"], "agent": t.get("agent"),
                           "status": t["status"], "at": now(), "by": author, "ack": author != USER})
@@ -1337,6 +1379,8 @@ class Store:
             for oid in touched:
                 self._sync_publish(oid)
             self._sync_publish()
+        if t.get("card_of"):
+            self.settle_card_task(t["card_of"]["task"], t["card_of"]["card"])
         return {"id": tid, "title": t["title"], "artifacts": len(t.get("artifacts", [])), "unlinked": touched}
 
     def add_log(self, tid, message, kind="info", detail=None, author=None, meta=None):
@@ -2227,6 +2271,8 @@ class Store:
         from .runs import RUNNER, find_run
         with self.edit(tid) as t:
             run = find_run(t, rid)
+            if run.get("card"):  # 카드의 일꾼: 시작 · 끝은 카드의 기록으로 남고 감독에게는 묶음마다 알린다 (cards.py)
+                log = issue = None
             run.update(fields or {})
             if bump:
                 run[bump] = int(run.get(bump) or 0) + 1
@@ -2259,7 +2305,11 @@ class Store:
         from .runs import ACTIVE, find_run, label
         with self.edit(tid) as t:
             run = find_run(t, rid)
-            if run.get("status") not in ACTIVE:
+            # 카드의 실행은 카드의 지금 시도가 도는 중인지로 본다: 실행기만 죽어 '감시 끊김' 이어도 일꾼은 돌며 이 요청을 보고 (cards.work),
+            # 결과를 등록했으면 실행 기록이 아직 '실행 중' 이어도 끝난 것이다
+            on_card = any(c["id"] == run.get("card") and c["status"] == "running" and c["attempts"] and c["attempts"][-1]["run"] == run["id"]
+                          for c in t.get("cards") or [])
+            if not (on_card if run.get("card") else run.get("status") in ACTIVE):
                 raise DevTrackError("{} 은(는) 이미 끝난 실행입니다".format(run["id"]), en="Run {} has already ended".format(run["id"]))
             run["stop_requested"] = {"by": author or t.get("agent"), "at": now()}
             en = _lang.task_lang(t) == "en"
@@ -2429,6 +2479,394 @@ class Store:
                 m = e.get("meta") or {}
                 if m.get("run_event") and e.get("ack") is False and (rid is None or m.get("run") == rid):
                     e["ack"] = True
+
+    # ------------------------------------------------------------------ 카드 위임 (devtrack delegate · cards — cards.py)
+    def _card_room(self, t, cards_ok=True, running_ok=True):
+        """이 작업에서 카드를 더 시작할 수 있는지 — 안 되면 오류."""
+        from . import cards as _cards
+        if t["status"] in ("cancelled", "done"):
+            raise DevTrackError("{} 은(는) {} 작업입니다 — 카드를 맡길 수 없습니다".format(t["id"], STATUSES[t["status"]]),
+                                en="{} is {} — cards cannot be delegated".format(t["id"], t["status"]))
+        if t.get("card_of"):
+            raise DevTrackError("{} 은(는) {} 에서 나눈 카드 {} 입니다 — 카드에서 다시 카드를 나눌 수 없습니다".format(
+                t["id"], t["card_of"]["task"], t["card_of"]["card"]),
+                en="{} is card {} of {} — a card cannot delegate cards".format(t["id"], t["card_of"]["card"], t["card_of"]["task"]))
+        have = t.get("cards") or []
+        if cards_ok and len(have) >= _cards.MAX_CARDS:
+            raise DevTrackError("작업당 카드는 {}개까지입니다 — 더 나눠야 하면 계획을 사용자에게 승인받으세요 (devtrack request {} \"…\")".format(
+                _cards.MAX_CARDS, t["id"]), en="A task can have at most {} cards — ask the user to approve the plan (devtrack request {} "
+                                               "\"…\")".format(_cards.MAX_CARDS, t["id"]))
+        active = [c["id"] for c in have if c["status"] in _cards.ACTIVE and not c.get("task")]
+        if running_ok and len(active) >= _cards.MAX_RUNNING:
+            raise DevTrackError("동시에 도는 카드는 {}개까지입니다 ({}) — 끝나면 [실행 알림] 이 옵니다. 그 뒤에 맡기세요".format(
+                _cards.MAX_RUNNING, ", ".join(active)), en="At most {} cards run at the same time ({}) — delegate more after the run "
+                                                           "notice".format(_cards.MAX_RUNNING, ", ".join(active)))
+
+    @staticmethod
+    def _new_card_id(t, card_id=None):
+        from . import cards as _cards
+        ids = {c["id"] for c in t.get("cards") or []}
+        if not card_id:
+            return "C{}".format(max([int(i[1:]) for i in ids] or [0]) + 1)
+        cid = _cards.normalize_card_id(card_id)
+        if cid in ids:
+            raise DevTrackError("{} 은(는) 이미 있는 카드입니다 — 다시 돌리려면 devtrack delegate {} --retry {}".format(cid, t["id"], cid),
+                                en="Card {} already exists — to run it again: devtrack delegate {} --retry {}".format(cid, t["id"], cid))
+        return cid
+
+    def start_card(self, tid, spec, author=None):
+        """카드를 만들고 실행권을 준다 → 카드 (띄우는 것은 cards.launch). spec: id (없으면 다음 번호를 여기서, 잠금 안에서 정한다) · wave · agent ·
+        tier · model · effort · goal · inputs · done_when · budget · minutes · write. 별도 작업으로 맡기는 카드는 create_task(card=)."""
+        with self.edit(tid) as t:
+            self._card_room(t)
+            return copy.deepcopy(self._add_card(t, spec, author))
+
+    def _add_card(self, t, spec, author=None):
+        """잠금 안에서 카드를 더한다 → 카드. spec 에 task 가 있으면 실행권 없이 그 작업이 끝나기를 기다린다."""
+        from . import cards as _cards
+        have = t.setdefault("cards", [])
+        card = dict(spec, id=self._new_card_id(t, spec.get("id")), wave=spec.get("wave") or max([c["wave"] for c in have] or [1]),
+                    status="queued", attempts=[], lost=0, lease=None, created_at=now(), author=author or t.get("agent"))
+        have.append(card)
+        self._open_wave(t, card)
+        if card.get("task"):
+            card["status"] = "running"
+            self._log(t, _cards.texts(t)["task_started"].format(id=card["id"], wave=card["wave"], task=card["task"],
+                                                               who=_cards.who(card), goal=_cards.flat(card["goal"])),
+                      kind="run", author=author, ref=card["task"], meta={"card": card["id"]})
+        else:
+            self._write_card_file(t, card, "card.md", _cards.card_text(t, card))
+            self._give_lease(t, card, author)
+        return card
+
+    def retry_card(self, tid, cid, changes, author=None):
+        """끝난 카드를 다시 돌린다 (모델 · 예산 등을 바꿔서). 앞선 시도의 결과는 카드에서 뗀다 — 새 시도가 중지되거나
+        끊겨도 다른 목표의 결과가 지금 카드의 것으로 보이지 않게. 파일은 새 시도의 기록을 저장한 뒤에만 지운다 (저장에 실패하면 앞선 결과가
+        그대로 남게). 그 사이에 끊겼으면 일꾼이 붙을 때(attach_card) 정리한다."""
+        from . import cards as _cards
+        with self.locked():
+            t = self.load(tid)
+            card = _cards.find_card(t, cid)
+            if card.get("task"):
+                raise DevTrackError("{} 은(는) 작업 {} 로 맡긴 카드입니다 — 그 작업에서 이어 가세요".format(card["id"], card["task"]),
+                                    en="Card {} was handed over as task {} — continue there".format(card["id"], card["task"]))
+            if card["status"] in _cards.ACTIVE:
+                raise DevTrackError("{} 은(는) 아직 도는 중입니다".format(card["id"]), en="Card {} is still running".format(card["id"]))
+            self._card_room(t, cards_ok=False)
+            if len(card["attempts"]) >= _cards.MAX_ATTEMPTS:
+                raise DevTrackError("{} 은(는) 이미 {}번 돌렸습니다 — 카드를 고쳐 새로 나누거나 사용자에게 물으세요".format(
+                    card["id"], len(card["attempts"])), en="Card {} already ran {} times — rewrite it as a new card or ask the user".format(
+                        card["id"], len(card["attempts"])))
+            card.update(changes, lost=0, status="queued", error=None, message=None, ended_at=None)
+            self._open_wave(t, card)
+            self._drop_result(card)
+            self._give_lease(t, card, author)
+            self._save(t)
+            try:
+                self._fresh_card_dir(t, card)
+                self._sync_publish(t["id"])
+            except OSError as e:
+                sys.stderr.write("[devtrack] {} {} 의 앞선 결과를 정리하지 못함 (일꾼이 시작할 때 다시): {}\n".format(t["id"], card["id"], e))
+            return copy.deepcopy(card)
+
+    def claim_card(self, tid, cid):
+        """대기로 돌아간 카드의 실행권을 받는다 → 카드, 자리가 없거나 다른 쪽이 먼저 받았으면 None."""
+        from . import cards as _cards
+        with self._card_edit(tid) as (t, save):
+            card = _cards.find_card(t, cid)
+            running = sum(1 for c in t["cards"] if c["status"] == "running" and not c.get("task"))
+            if card["status"] != "queued" or running >= _cards.MAX_RUNNING or t["status"] in ("cancelled", "done"):
+                return None
+            self._give_lease(t, card)
+            save()
+            return copy.deepcopy(card)
+
+    @contextlib.contextmanager
+    def _card_edit(self, tid):
+        """잠그고 읽되, save() 를 부른 때만 저장한다 — 실행권을 잃은 시도 · 할 일이 없는 확인은 기록을 건드리지 않게."""
+        want = []
+        with self.locked():
+            t = self.load(tid)
+            yield t, lambda: want.append(True)
+            if want:
+                self._save(t)
+
+    def _give_lease(self, t, card, author=None):
+        """카드의 다음 시도 — 새 실행권과 실행 기록(R-n). 앞선 시도의 실행권은 이 순간부터 쓸모없다."""
+        from . import cards as _cards, runs as _runs
+        lid, rid, n = os.urandom(8).hex(), self._next(t, "R"), len(card["attempts"]) + 1
+        host = socket.gethostname()
+        t.setdefault("runs", []).append({
+            "id": rid, "card": card["id"], "mode": "process", "status": "starting", "started_at": now(), "stalls": 0, "checks": 0,
+            "argv": [sys.executable, _runs.BIN, "delegate", t["id"], "--worker", card["id"], "--lease", lid],
+            "command": "devtrack delegate {} --worker {}".format(t["id"], card["id"]), "name": "{} {}".format(card["id"], card["agent"]),
+            "every": 86400.0, "stall": card["minutes"] * 60.0 + 900, "progress": None, "cwd": self.root, "host": host, "watch": [],
+            "author": author or t.get("agent")})
+        card["attempts"].append({"n": n, "run": rid, "status": "running", "started_at": now(), "agent": card["agent"],
+                                 "model": card["model"], "effort": card["effort"]})
+        card.update(status="running", lease={"id": lid, "host": host, "pid": None, "started": None,
+                                             "until": time.time() + _cards.lease_seconds()})
+        self._log(t, _cards.texts(t)["started"].format(id=card["id"], wave=card["wave"], n=n, who=_cards.who(card),
+                                                       goal=_cards.flat(card["goal"])),
+                  kind="run", author=author or _runs.RUNNER, ref=rid, meta={"run": rid, "card": card["id"]})
+
+    @staticmethod
+    def _held(t, cid, lid):
+        """lid 가 지금 실행권이면 그 카드, 아니면 None (기한은 보지 않는다 — _valid)."""
+        from . import cards as _cards
+        card = _cards.find_card(t, cid)
+        return card if card["status"] == "running" and lid and (card.get("lease") or {}).get("id") == lid else None
+
+    def _valid(self, t, cid, lid):
+        """lid 가 지금 실행권이고 기한도 남았으면 그 카드. 기한이 지났으면 아직 거두지 않았어도 None — 거두는 쪽(expire_card)과 같은 기준."""
+        from . import cards as _cards
+        card = self._held(t, cid, lid)
+        with _cards.RENEWING:
+            return card if card and _cards.lease_alive(self, t["id"], card) else None
+
+    def attach_card(self, tid, cid, lid):
+        """일꾼 프로세스가 실행권에 자기 자리를 적는다 → 카드, 실행권을 잃었으면 None."""
+        from . import cards as _cards
+        with self._card_edit(tid) as (t, save):
+            card = self._valid(t, cid, lid)
+            if not card or card["lease"].get("pid"):
+                return None
+            card["lease"].update(host=socket.gethostname(), pid=os.getpid(), started=_pid_started(os.getpid()),
+                                 until=time.time() + _cards.lease_seconds())
+            self._fresh_card_dir(t, card)
+            save()
+            return copy.deepcopy(card)
+
+    def card_worktree(self, tid, cid, lid, info):
+        with self._card_edit(tid) as (t, save):
+            card = self._held(t, cid, lid)
+            if card:
+                card["attempts"][-1]["worktree"] = info
+                save()
+
+    def finish_card(self, tid, cid, lid, out, stage=None):
+        """시도의 결과를 등록한다 → 카드. 지금 실행권을 가진 시도가 아니거나 기한이 지났으면 아무것도 바꾸지 않고 None (만료 뒤 늦게 온 결과 등).
+        중지 요청이 있었거나 작업이 끝났으면 결과가 다 됐어도 '중지됨' 으로 닫는다.
+        out: status (done · failed · interrupted) · error · message · text · checked · usage · seconds · files · skipped.
+        stage: 결과 파일을 모아 둔 폴더 (cards._collect: files/ · public/) — 등록될 때만 옮긴다."""
+        from . import cards as _cards
+        try:
+            with self._card_edit(tid) as (t, save):
+                card = self._valid(t, cid, lid)
+                if not card:
+                    return None
+                a = card["attempts"][-1]
+                a.update(ended_at=now(), seconds=out.get("seconds"), usage=out.get("usage"))
+                if out["status"] == "interrupted" or _cards.stop_wanted(t, card):
+                    self._card_lost(t, card)
+                else:
+                    status = out["status"]
+                    if status == "done" and (out.get("usage") or {}).get("weighted", 0) > card["budget"]:
+                        status = "over_budget"
+                    self._publish_card(t, card, out, stage)
+                    self._close_card(t, card, status, out.get("error"), out.get("message"))
+                sessions = _usage.with_asks((t.get("usage") or {}).get("sessions"), t)
+                if sessions:
+                    t["usage"] = {"measured_at": now(), "sessions": sessions, "total": _usage.total(sessions)}
+                save()
+                return copy.deepcopy(card)
+        except DevTrackError:  # 그사이 작업이 지워짐
+            if os.path.exists(os.path.join(self.task_dir(tid), "task.json")):
+                raise
+            return None
+
+    def expire_card(self, tid, cid, lid):
+        """만료된 실행권을 거둔다 → 거뒀으면 True. 잠근 뒤 다시 보아 그사이 갱신됐거나 다른 쪽이 거뒀으면 그대로 둔다."""
+        from . import cards as _cards
+        with self._card_edit(tid) as (t, save):
+            card = self._held(t, cid, lid)
+            if not card or _cards.lease_alive(self, t["id"], card):
+                return False
+            card["attempts"][-1]["ended_at"] = now()
+            self._card_lost(t, card)
+            save()
+            return True
+
+    def _card_lost(self, t, card):
+        """끝내지 못한 시도: 사용자가 멈췄거나 작업이 끝났으면 중지, 아니면 대기로 (LOST_RETRIES 번), 그래도 끊기면 실패."""
+        from . import cards as _cards, runs as _runs
+        a, le = card["attempts"][-1], card.get("lease") or {}
+        run = _runs.find_run(t, a["run"])
+        a["status"] = "lost"
+        if run["status"] in _runs.ACTIVE:
+            run.update(status="lost", ended_at=now())
+        if _cards.stop_wanted(t, card):
+            return self._close_card(t, card, "stopped", "stopped")
+        card["lost"] = card.get("lost", 0) + 1
+        if card["lost"] > _cards.LOST_RETRIES or len(card["attempts"]) >= _cards.MAX_ATTEMPTS:
+            return self._close_card(t, card, "failed", "lease")
+        card.update(status="queued", lease=None)
+        self._log(t, _cards.texts(t)["lost"].format(id=card["id"], who=_cards.who(card), host=le.get("host") or "?"),
+                  kind="warning", author=_runs.RUNNER, ref=a["run"], meta={"run": a["run"], "card": card["id"]})
+
+    def close_queued_card(self, tid, cid):
+        """끝난 작업에 남은 대기 카드를 닫는다."""
+        from . import cards as _cards
+        with self._card_edit(tid) as (t, save):
+            card = _cards.find_card(t, cid)
+            if card["status"] != "queued" or t["status"] not in ("cancelled", "done"):
+                return False
+            self._close_card(t, card, "stopped", "stopped")
+            save()
+            return True
+
+    def _card_task(self, t, card):
+        """작업으로 맡긴 카드의 (작업, 상태). 없거나, 만들다 실패해 같은 번호를 다른 작업이 쓰고 있으면 (None, "deleted")."""
+        try:
+            sub = self.load(card["task"])
+        except DevTrackError:
+            return None, "deleted"
+        return (sub, sub["status"]) if sub.get("card_of") == {"task": t["id"], "card": card["id"]} else (None, "deleted")
+
+    def settle_card_task(self, tid, cid):
+        """작업으로 맡긴 카드(--as-task): 그 작업이 끝났으면 카드도 닫는다 → 닫았으면 True."""
+        from . import cards as _cards
+        try:
+            t = self.load(tid)
+            card = _cards.find_card(t, cid)
+        except DevTrackError:
+            return False
+        if card["status"] not in _cards.ACTIVE or not card.get("task"):
+            return False
+        if self._card_task(t, card)[1] not in ("done", "cancelled", "deleted") and t["status"] not in ("done", "cancelled"):
+            return False  # 할 일이 없으면 잠그지 않는다 (아래에서 잠그고 다시 본다)
+        with self._card_edit(tid) as (t, save):
+            card = _cards.find_card(t, cid)
+            if card["status"] not in _cards.ACTIVE:
+                return False
+            sub, state = self._card_task(t, card)
+            if state == "done":
+                last = next((e for e in reversed(sub["log"]) if e.get("kind") == "status" and (e.get("meta") or {}).get("to") == "done"), {})
+                text = last.get("detail") or (sub.get("completed") or {}).get("note") or last.get("message") or ""
+                self._publish_card(t, card, {"text": text}, None)
+                self._close_card(t, card, "done")
+            elif state in ("cancelled", "deleted"):
+                word = {"cancelled": ("취소됨", "cancelled"), "deleted": ("삭제됨", "deleted")}[state]
+                self._close_card(t, card, "failed", "task", word[_lang.task_lang(t) == "en"])
+            elif t["status"] in ("cancelled", "done"):
+                self._close_card(t, card, "stopped", "stopped")
+            else:
+                return False
+            save()
+            return True
+
+    def _close_card(self, t, card, status, error=None, message=None):
+        """카드를 닫고 기록한다. 묶음이 모두 끝났거나 도중에 처음 문제가 생겼으면 감독에게 [실행 알림] (끝난 작업이면 알리지 않음)."""
+        from . import cards as _cards
+        from .runs import RUNNER
+        T = _cards.texts(t)
+        card.update(status=status, error=error, message=(message or "")[:500] or None, ended_at=now(), lease=None)
+        if card["attempts"] and card["attempts"][-1]["status"] != "lost":
+            card["attempts"][-1].update(status=status, error=error)
+        bad = status != "done"
+        self._log(t, T["closed"].format(id=card["id"], state=T["states"][status], who=_cards.who(card), bits=_cards.bits(card, T)),
+                  kind="warning" if bad else "success", author=RUNNER, ref=card.get("task") or card["attempts"][-1]["run"],
+                  meta={"card": card["id"]})
+        if t["status"] in ("cancelled", "done"):
+            return
+        mates = [c for c in t["cards"] if c["wave"] == card["wave"]]
+        left = [c for c in mates if c["status"] in _cards.ACTIVE]
+        wave = t.setdefault("card_waves", {}).setdefault(str(card["wave"]), {})
+        if not left:
+            event = "wave"
+            text = T["wave"].format(wave=card["wave"], total=len(mates), counts=_cards.counts_text(mates, T))
+        elif bad and not wave.get("alerted"):
+            event = "card"
+            why = _cards.why_text(card, T)
+            text = T["card"].format(wave=card["wave"], id=card["id"], state=T["states"][status], why=" ({})".format(why) if why else "",
+                                    left=len(left))
+        else:
+            return
+        wave["alerted"] = True
+        self._ack_wave(t, card["wave"])
+        worst = any(c["status"] != "done" for c in mates)
+        e = self._log(t, text, kind="warning" if worst else "success", author=RUNNER,
+                      meta={"run_event": event, "wave": card["wave"], "card": card["id"] if event == "card" else None})
+        e["ack"] = False
+
+    @staticmethod
+    def _ack_wave(t, wave):
+        """아직 안 읽은 같은 묶음의 알림은 거둔다 — 끝난 묶음이 다시 열렸거나 새 알림이 대신한다."""
+        for e in t.get("log", []):
+            m = e.get("meta") or {}
+            if m.get("run_event") and m.get("wave") == wave and e.get("ack") is False:
+                e["ack"] = True
+
+    def _open_wave(self, t, card):
+        """카드가 묶음에 더해짐(새 카드 · 다시 돌림). 다른 카드가 아직 도는 묶음이면 첫 문제를 알렸는지와 안 읽은 알림을 그대로 두고,
+        이미 끝난 묶음이면 처음부터 다시 센다 (예전 '묶음 끝남' 알림은 거둠)."""
+        from . import cards as _cards
+        if any(c["wave"] == card["wave"] and c["status"] in _cards.ACTIVE for c in t["cards"] if c is not card):
+            return
+        self._ack_wave(t, card["wave"])
+        t.setdefault("card_waves", {})[str(card["wave"])] = {}
+
+    def _card_dir(self, t, card):
+        return os.path.join(self.task_dir(t["id"]), "cards", card["id"])
+
+    def _write_card_file(self, t, card, name, text):
+        d = self._card_dir(t, card)
+        os.makedirs(d, exist_ok=True)
+        for p in (os.path.dirname(d), d):
+            _chmod(p, 0o755)
+        path = os.path.join(d, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        _chmod(path, 0o644)
+
+    @staticmethod
+    def _drop_result(card):
+        card.update(result=None, answer=None, files=[], skipped=0, checked=None)
+
+    def _fresh_card_dir(self, t, card):
+        """카드 폴더를 지금 시도에 맞춘다: 앞선 결과 파일을 지우고 지시서를 기록대로 쓴다. 새 시도의 기록이 저장된 뒤에만 부른다."""
+        from . import cards as _cards
+        self._clear_files(t, card)
+        self._write_card_file(t, card, "card.md", _cards.card_text(t, card))
+
+    def _clear_files(self, t, card):
+        """카드의 결과 보고 · 결과 파일을 지운다 (공개 폴더의 것도)."""
+        from . import cards as _cards
+        d = self._card_dir(t, card)
+        for old in (os.path.join(d, "files"), _cards.files_dir(self, t["id"], card["id"])):
+            shutil.rmtree(old, ignore_errors=True)
+        for name in ("result.md", "answer.md"):
+            if os.path.exists(os.path.join(d, name)):
+                os.unlink(os.path.join(d, name))
+        if self.publish_dir and not self.publish_is_root():  # mirror_tree 는 없어진 파일을 지우지 않는다
+            shutil.rmtree(os.path.join(self.publish_dir, "data", "tasks", t["id"], "cards", card["id"]), ignore_errors=True)
+
+    def _publish_card(self, t, card, out, stage):
+        """결과 보고 · 결과 파일을 카드 폴더에 놓는다."""
+        from . import cards as _cards
+        self._clear_files(t, card)
+        self._drop_result(card)
+        d, T = self._card_dir(t, card), _cards.texts(t)
+        dest, mine = os.path.join(d, "files"), _cards.files_dir(self, t["id"], card["id"])
+        files = out.get("files") or []
+        card.update(files=files, skipped=len(out.get("skipped") or []), checked=out.get("checked"))
+        if (out.get("text") or "").strip():
+            # .md 의 형식을 모르는 웹 서버에서 브라우저가 첫 글자를 보고 HTML 로 열지 않게
+            head = "# {}\n\n".format(card["id"]) if out["text"].lstrip().startswith("<") else ""
+            text, cut = _cards.report(out["text"], T, head)
+            self._write_card_file(t, card, "result.md", text)
+            card["result"] = "cards/{}/result.md".format(card["id"])
+            if cut:
+                self._write_card_file(t, card, "answer.md", head + out["text"].rstrip() + "\n")
+                card["answer"] = "cards/{}/answer.md".format(card["id"])
+        if files:
+            os.makedirs(d, exist_ok=True)
+            os.makedirs(os.path.dirname(mine), mode=0o700, exist_ok=True)
+            os.rename(os.path.join(stage, "files"), mine)
+            os.rename(os.path.join(stage, "public"), dest)  # <번호>.bin — card["files"] 의 순서
+            _chmod(dest, 0o755)
+            for name in os.listdir(dest):
+                _chmod(os.path.join(dest, name), 0o644)
 
     # ------------------------------------------------------------------ 결과물
     def _add_artifact(self, t, path=None, url=None, text=None, filename=None, title=None, kind=None,
@@ -3477,7 +3915,7 @@ class Store:
                 elif (e.get("meta") or {}).get("run_event") and e.get("ack") is False:
                     m = e["meta"]
                     items.append(dict(base, type="run", id=e["id"], message=e["message"], run=m.get("run"),
-                                      event=m["run_event"], ts=e["ts"]))
+                                      event=m["run_event"], wave=m.get("wave"), card=m.get("card"), ts=e["ts"]))
             for ap in t.get("approvals", []):
                 if ap["status"] != "pending" and ap.get("agent_ack") is False:
                     items.append(dict(base, type="decision", id=ap["id"], approval_title=ap["title"],
@@ -3860,6 +4298,8 @@ class Store:
                 "max_severity": max((SEVERITIES.index(i["severity"]) for i in open_issues), default=-1),
                 "pending_approvals": len(pending), "artifact_count": len(t.get("artifacts", [])),
                 "runs_active": sum(1 for r in t.get("runs") or [] if r.get("status") in ("starting", "running", "stalled")),
+                "cards": len(t.get("cards") or []),
+                "cards_active": sum(1 for c in t.get("cards") or [] if c.get("status") in ("queued", "running")),
                 "runs_stalled": sum(1 for r in t.get("runs") or [] if r.get("status") == "stalled"),
                 "last_log": log[-1] if log else None,
                 "last_activity": _last_activity(log),

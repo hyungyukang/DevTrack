@@ -115,6 +115,8 @@ def make_handler(store, web_root, verbose=False):
             else:  # 웹 화면 파일: 매번 변경 여부를 확인 (업데이트 후 예전 화면이 남지 않게, 바뀌지 않았으면 304)
                 self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if re.search(r"/cards/[^/]+/files/", urllib.parse.unquote(self.path)):  # 카드의 일꾼이 만든 파일 — 언제나 내려받기
+                self.send_header("Content-Disposition", "attachment")
             super().end_headers()
 
         def log_message(self, fmt, *args):
