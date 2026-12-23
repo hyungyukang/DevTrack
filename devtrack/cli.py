@@ -1992,6 +1992,8 @@ SKILL_HINTS = (
 )
 
 
+DUAL_RE = re.compile(r"교차\s*리뷰|두\s*AI.{0,20}리뷰|(Claude|Codex)\s*(와|과|랑|하고|,|·|and|&)\s*(Claude|Codex).{0,25}(리뷰|review)|/review-pr[^\n]*\bdual\b|\bdual[- ]review|"
+                     r"\bcross[- ]review", re.I)  # "PR 두 개 둘 다 리뷰" 같은 말은 아님
 _ASK_RE = re.compile(r"만들|작성|준비|써\s*주|써줘|해\s*주|해줘|부탁|그려|정리해|고쳐|\bmake\b|\bcreate\b|\bprepare\b|"
                      r"\bbuild\b|\bdraft\b|\bwrite\b|\brevise\b|please", re.I)
 
@@ -2011,6 +2013,8 @@ def _skill_hints(it):
         out.append(_indent("→ 유형 {}: /{} {} 스킬로 진행{}. 스킬이 설치되지 않았으면 {} 를 읽고 따름".format(
             TASK_TYPES.get(kind, kind), own, it["task_id"], " (후속 요청 — 같은 파일 이름으로 새 버전)" if it.get("type") == "comment"
             else "", os.path.join(SKILLS_DIR, own, "SKILL.md"))))
+    if kind == "review" and DUAL_RE.search(text):
+        out.append(_indent("→ 교차 리뷰 요청: 두 AI 가 따로 리뷰하고 서로 확인 — devtrack rules dual-review 를 읽고 그대로 (리포트 형식은 /review-pr)"))
     if ("visualize-doc" not in used and kind in VISUAL_TYPES and VISUAL_RE.search(text)
             and (kind != "visualization" or _DOC_FILE_RE.search(text))):
         used.add("visualize-doc")
@@ -2375,6 +2379,7 @@ RULE_TOPICS = [
     ("note", "인계 메모", "인계 메모 쓰는 법 · 다른 작업 메모 읽기"),
     ("types", "작업 유형별 요령", "분석 · 시뮬레이션 · 논문 등 유형별 요령"),
     ("code-review", "코드 리뷰", "PR 리뷰 리포트 · 검토 항목 · 코멘트 게시"),
+    ("dual-review", "교차 리뷰", "두 AI 가 같은 PR 을 따로 리뷰하고 서로의 지적을 확인"),
     ("brainstorm", "브레인스토밍", "아이디어 노트 · 고르게 하기"),
     ("doc-review", "문서 리뷰", "문서(PDF · Word · LaTeX) 리뷰"),
     ("visual", "문서 시각화", "요약 + 도식"),

@@ -1,7 +1,7 @@
 ---
 name: review-pr
 description: Review someone else's GitHub PR from its URL - overview, summary of code changes, and numbered findings (R1, R2…) that need fixing, written so non-specialists can follow it; then draft or post review comments only for the items the user approves. Records progress, the report and the user's choices in DevTrack when the devtrack CLI is available.
-argument-hint: "<GitHub PR URL> [no-email] [no-devtrack]"
+argument-hint: "<GitHub PR URL> [dual] [no-email] [no-devtrack]"
 allowed-tools: Bash(python3 ${CLAUDE_SKILL_DIR}/../pr-review-report/scripts/send_report.py *), Bash(devtrack *)
 ---
 
@@ -20,7 +20,8 @@ Language (**Task language** = the language the user wrote the task instruction i
 
 Arguments: $ARGUMENTS
 - **Required: a GitHub PR URL** `https://github.com/<owner>/<repo>/pull/<number>` (trailing `/files`, `/commits`, `#...` are fine). Parse owner, repo and number.
-- **If no PR URL is given** (no arguments, only a number, or not a GitHub pull request URL), do nothing else: run no commands, read no files, make no API calls. Reply only with: `사용법 / Usage: /review-pr <GitHub PR URL> [no-email] [no-devtrack]` and stop.
+- **If no PR URL is given** (no arguments, only a number, or not a GitHub pull request URL), do nothing else: run no commands, read no files, make no API calls. Reply only with: `사용법 / Usage: /review-pr <GitHub PR URL> [dual] [no-email] [no-devtrack]` and stop.
+- `dual` (optional; also when the user asks for "교차 리뷰", "둘 다 리뷰" or a review by both AIs): Claude and Codex review the PR separately, then check each other's findings. Needs DevTrack mode: run `devtrack rules dual-review` and follow it for Phases 1-3; everything else in this file still applies. Without DevTrack, say so and do a normal review.
 - `no-email` (optional, HPC/SSH only): skip emailing the report for this run.
 - `no-devtrack` (optional): do not record anything in DevTrack for this run.
 

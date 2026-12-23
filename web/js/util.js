@@ -205,6 +205,12 @@ export const FINDING_STATUS = translated({
   dismissed: { label: '제외', tone: 'gray' },
   na: { label: '해당 없음', tone: 'gray' },
 });
+// 교차 리뷰: 상대 AI 의 판정 (store.CROSS_VERDICTS 와 같게)
+export const CROSS_VERDICT = translated({
+  valid: { label: '타당', tone: 'green' },
+  partial: { label: '일부만', tone: 'amber' },
+  wrong: { label: '틀림', tone: 'red' },
+});
 export const VERDICT = translated({
   approve: { label: '승인해도 됨', tone: 'green', icon: 'check-circle' },
   comment: { label: '의견만 전달', tone: 'blue', icon: 'message' },

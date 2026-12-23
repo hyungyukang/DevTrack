@@ -617,6 +617,11 @@ Use the buttons at the top right of the task detail page.
 3. Check the **items to write PR comments for** and click **Proceed with selected**. Nothing is posted to the PR yet.
 4. Claude posts draft comments for the chosen items; they are posted to the PR only after you check them and click **Approve**.
 
+**Cross-review by two AIs**: add `dual` to the command (`/review-pr <URL> dual`) or ask for a "cross-review" in the instruction. Claude and Codex each review the PR without seeing the other's result, then check in the code whether the other's findings hold.
+- Each item shows who found it (**Both** · **Only Claude** · **Only Codex**) and the other AI's verdict (**Valid** · **Partly** · **Wrong**) with its evidence. If the two rated the severity differently, both ratings are shown.
+- If they still disagree, the item is marked **Disputed**. It is not checked in advance, so look at the evidence and decide. Findings confirmed to be wrong are not deleted; they are folded below the list.
+- It uses more tokens than a single review, so it suits large or important PRs.
+
 ### Paper writing
 
 1. Give the instruction with type **Paper writing**. If you list the chapters and sections in the instruction, they appear as a plan checklist.

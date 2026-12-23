@@ -48,6 +48,7 @@ devtrack done $TID -m "요약"
 |---|---|
 | 리뷰받기로 한 작업(inbox 의 `끝나면 … 리뷰` · `심사`), `[AI 메시지]` 로 리뷰 요청 · 판정이 옴 | `review-loop` |
 | PR 리뷰 · 코드 리뷰 리포트를 쓸 때 | `code-review` |
+| 두 AI 의 교차 리뷰(`/review-pr <URL> dual` · inbox 의 `교차 리뷰 요청`) | `dual-review` |
 | 문서(PDF · Word · LaTeX) 리뷰 | `doc-review` |
 | 논문 · 발표 자료 · 포스터 · 원고 폴더 · 그림 | `paper` |
 | 요약 · 도식 시각화 | `visual` |

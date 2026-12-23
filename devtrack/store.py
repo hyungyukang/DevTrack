@@ -369,6 +369,58 @@ _DOC_KEYS = ("title", "kind", "purpose", "audience", "authors", "pages", "words"
              "synopsis")
 
 
+# 교차 리뷰 — 두 AI 가 따로 리뷰한 뒤 상대의 지적을 확인한 것 (항목의 found · checks · split, 리뷰의 reviewers)
+CROSS_VERDICTS = ("valid", "partial", "wrong")
+_CROSS_ALIAS = {"타당": "valid", "맞음": "valid", "correct": "valid", "일부만": "partial", "partly": "partial", "틀림": "wrong", "invalid": "wrong", "incorrect": "wrong"}
+
+
+def _who(x):
+    """AI 이름 — 'claude' 와 'Claude' 가 다른 AI 로 세어지지 않게."""
+    name = str(x["by"]).strip()
+    return {"claude": "Claude", "codex": "Codex", "muse": "Muse"}.get(name.lower(), name)
+
+
+def _dicts(v, what):
+    v = [v] if isinstance(v, dict) else v or []
+    if not isinstance(v, list) or not all(isinstance(x, dict) and str(x.get("by") or "").strip() for x in v):
+        raise DevTrackError("{} 는 {{\"by\": \"Claude\", …}} 의 목록이어야 합니다".format(what))
+    return v
+
+
+def _norm_cross(raw, fid):
+    """항목의 교차 리뷰 칸 — 적은 것만. found: 찾은 AI 와 그때의 번호 · 심각도, checks: 상대의 판정과 근거, split: 반박 뒤에도 갈림."""
+    out = {}
+    if "found" in raw:
+        out["found"] = []
+        for x in _dicts(raw["found"], "{} 의 found".format(fid)):
+            sev = str(x.get("severity") or "").strip().lower()
+            out["found"].append({k: v for k, v in (("by", _who(x)), ("id", str(x.get("id") or "").strip()),
+                                                   ("severity", sev if sev in FINDING_SEVERITIES else _SEV_ALIAS.get(sev))) if v})
+    if "checks" in raw:
+        out["checks"] = []
+        for x in _dicts(raw["checks"], "{} 의 checks".format(fid)):
+            v = str(x.get("verdict") or "").strip().lower()
+            v = v if v in CROSS_VERDICTS else _CROSS_ALIAS.get(v)
+            note = str(x.get("note") or "").strip()
+            if not v or not note:
+                raise DevTrackError("{} 의 checks 에는 verdict ({}) 와 근거 note 가 있어야 합니다".format(fid, " · ".join(CROSS_VERDICTS)))
+            out["checks"].append({"by": _who(x), "verdict": v, "note": note})
+    if "split" in raw:
+        if not isinstance(raw["split"], bool):
+            raise DevTrackError("{} 의 split 은 true 또는 false 여야 합니다".format(fid))
+        out["split"] = raw["split"]
+    return out
+
+
+def _check_cross(f):
+    """합친 뒤의 항목 확인 — 혼자 찾은 지적을 스스로 확인한 것은 교차가 아니고, 틀렸다고 판정된 것이 '수정 필요' 로 남으면 PR 코멘트로 나간다."""
+    found, checks = {x["by"] for x in f.get("found") or []}, f.get("checks") or []
+    if len(found) == 1 and any(c["by"] in found for c in checks):
+        raise DevTrackError("{}: {} 만 찾은 지적은 다른 AI 가 확인해야 합니다 (checks 의 by)".format(f["id"], " · ".join(found)))
+    if any(c["verdict"] == "wrong" for c in checks) and f.get("status") in ("open", "commented") and not f.get("split"):
+        raise DevTrackError("{}: 틀림으로 판정된 지적입니다 — 받아들였으면 status 를 dismissed 로, 반박 뒤에도 갈렸으면 split 을 true 로 적으세요".format(f["id"]))
+
+
 def _norm_finding_id(value, fallback):
     s = str(value if value is not None else fallback).strip()
     m = re.match(r"^[A-Za-z]{0,3}\s*-?\s*(\d+)$", s)
@@ -419,6 +471,8 @@ def normalize_finding(raw, n, base=None):
     merged = {"id": f["id"]}
     merged.update(base or {"severity": "minor", "title": "(제목 없음)", "status": "open"})
     merged.update({k: v for k, v in f.items() if v not in (None, "")})
+    merged.update(_norm_cross(raw, f["id"]))
+    _check_cross(merged)
     return merged
 
 def _doc_location(page, section):
@@ -3778,6 +3832,8 @@ class Store:
             for key in ("summary", "verdict_reason"):
                 if data.get(key):
                     rv[key] = str(data[key]).strip()
+            if "reviewers" in data:  # 교차 리뷰를 한 AI 들 (통째로 교체)
+                rv["reviewers"] = [dict({k: x[k] for k in ("model", "count", "card") if x.get(k) not in (None, "")}, by=_who(x)) for x in _dicts(data["reviewers"], "reviewers")]
             if "checks" in data:  # 점검 영역은 통째로 교체
                 rv["checks"] = _norm_checks(data["checks"] or [])
             if "strengths" in data:
@@ -3848,7 +3904,9 @@ class Store:
             for k in ("severity", "plain", "file", "line"):
                 if c.get(k) not in (None, ""):
                     item[k] = c[k]
-            item["default"] = bool(c.get("default", c.get("severity") in ("blocker", "major")))
+            if c.get("split"):
+                item["split"] = True
+            item["default"] = bool(c.get("default", c.get("severity") in ("blocker", "major") and not c.get("split")))  # 의견이 갈린 것은 사용자가 정함
             out.append(item)
         return out
 

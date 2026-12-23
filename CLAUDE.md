@@ -277,6 +277,8 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   새 작업 지시 폼의 유형 아래 안내 · 지시 틀(`TYPE_TEMPLATE`), 정적 모드 지시문의 마지막 안내 문단(우편함 `strip_trailer` 가 뗌).
   유형 이름은 우편함이 이름으로도 찾으므로 겹치지 않게 (데이터 가시화 `visualization` = 시각화, 문서 시각화 `visual`)
 - 코드 리뷰: `Store.set_review`(검토 항목 R1… 은 같은 ID 끼리 합침) · 승인 요청의 `choices`/`selected`(웹 체크박스 선택). `integrations/claude-skills/` 는 이를 쓰는 `/review-pr` · `/review-doc` 스킬 (사용자가 `~/.claude/skills` 로 복사해 설치)
+- 교차 리뷰 (T-0130): 절차는 AGENT_PROTOCOL 의 '교차 리뷰' 절 하나(`devtrack rules dual-review`) — 스킬 `review-pr` 의 `dual` 과 inbox 안내(`cli.DUAL_RE`, 코드 리뷰 유형만)는 그곳을 가리키기만 한다. 리뷰 · 확인은 보통 카드(`delegate`), 반박은 `ask` 이고
+  새로 있는 것은 기록뿐: 항목의 `found` · `checks` · `split`, 리뷰의 `reviewers` (`store._norm_cross`). `_check_cross` 가 스스로 확인한 것 · 틀림인데 열린 것을 거절하고, `split` 은 코멘트 선택에서 미리 체크하지 않는다. 판정 이름 `CROSS_VERDICTS` ↔ util.js `CROSS_VERDICT`. 웹 `crossLine` · `crossSummary` (데모 T-0004).
 - 외부 스킬: `integrations/claude-skills/` 의 `prove-fix` · `surgical-check` · `adversarial-review` · `deep-read` 는 claude-skills(MIT)를 DevTrack 에 맞게 다시 쓴 것 —
   출처 · 원저작자 · 라이선스 원문은 `NOTICE.md` (지울 수 없음). 고칠 때도 지킬 것: 직접 커밋 · 푸시 · `git stash`/`reset` 금지(커밋은 `request --commit`),
   diff · 리뷰는 바뀐 소스만, 리포트는 저장소 밖(`mktemp -d`)에 써서 결과물로(리포트는 PDF 도), 결과는 한국어. 스킬 안의 devtrack 명령을 바꾸면 임시 데이터로 돌려 볼 것

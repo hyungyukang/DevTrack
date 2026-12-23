@@ -1,7 +1,7 @@
 // DevTrack 웹 앱 — 정적 호스팅(읽기 전용)과 로컬 서버(쓰기 가능) 모두에서 동작
 import {
   html, raw, icon, STATUS, TYPES, APPROVAL_STATUS, APPROVAL_KIND, LOG_KIND, SEVERITY, ART_KIND,
-  FINDING_SEV, FINDING_STATUS, VERDICT, CONFIDENCE, DOC_KIND, CHECK_RATING, pick, badge, ago, fmtAbs, fmtRel, fmtBytes, authorName, shellQuote, copyText, LS, tsNum,
+  FINDING_SEV, FINDING_STATUS, CROSS_VERDICT, VERDICT, CONFIDENCE, DOC_KIND, CHECK_RATING, pick, badge, ago, fmtAbs, fmtRel, fmtBytes, authorName, shellQuote, copyText, LS, tsNum,
   isUnassigned, aiName, agentLabel, MODELS, setModelCatalog, REVIEW_STATE, effortsFor, effortLabel, normalizeModel, specLabel, specMatches,
   RUN_STATE, RUN_ACTIVE, CARD_STATE, CARD_ERROR, CARD_VERDICT, CARD_ACTIVE,
 } from './util.js';
@@ -1098,14 +1098,50 @@ function findingHref(pr = {}, f) {
   return `https://github.com/${m[1]}/blob/${encodeURIComponent(pr.head_sha)}/${String(f.file).split('/').map(encodeURIComponent).join('/')}${anchor}`;
 }
 
+/** 교차 리뷰: 누가 찾았나 (둘 다 · 한쪽만), 심각도가 달랐으면 각각, 상대의 판정과 근거 */
+const foundBy = (f) => [...new Set((f.found || []).map((x) => x.by))];
+
+function crossBadges(f) {
+  const by = foundBy(f);
+  if (!by.length) return '';
+  return html`<span class="badge tone-${by.length > 1 ? 'violet' : 'gray'}">${by.length > 1 ? L('둘 다 찾음') : L('{who} 만', { who: by[0] })}</span>${f.split ? html`<span class="badge tone-red">${icon('alert')} ${L('의견 갈림')}</span>` : ''}`;
+}
+
+function crossLine(f) {
+  const sevs = (f.found || []).filter((x) => x.severity);
+  const differ = new Set(sevs.map((x) => x.severity)).size > 1;
+  if (!differ && !(f.checks || []).length) return '';
+  return html`<div class="f-cross">
+    ${differ ? html`<div>${L('처음 매긴 중요도')}: ${sevs.map((x) => `${x.by} ${pick(FINDING_SEV, x.severity, 'minor').label}`).join(' · ')}</div>` : ''}
+    ${(f.checks || []).map((c) => { const m = pick(CROSS_VERDICT, c.verdict, 'partial'); return html`<div><span class="badge tone-${m.tone}">${L('{who} 확인', { who: c.by })}: ${m.label}</span> ${c.note}</div>`; })}
+  </div>`;
+}
+
+const crossedOut = (f) => f.status === 'dismissed' && !f.split && (f.checks || []).some((c) => c.verdict === 'wrong');
+
+function crossSummary(rv) {
+  const all = (rv.findings || []).filter((f) => foundBy(f).length);
+  if (!all.length) return '';
+  const names = [...new Set([...(rv.reviewers || []).map((r) => r.by), ...all.flatMap(foundBy)])];
+  const kept = all.filter((f) => !crossedOut(f));
+  const only = names.map((who) => [who, kept.filter((f) => foundBy(f).length === 1 && foundBy(f)[0] === who).length]);
+  const split = kept.filter((f) => f.split).length;
+  return html`<div class="sev-row"><span class="lbl">${L('교차 리뷰')}</span>
+    ${(rv.reviewers || []).map((r) => html`<span class="badge" title="${r.model || ''}">${r.count != null ? L('{who} 지적 {n}개', { who: r.by, n: r.count }) : r.by}</span>`)}
+    <span class="muted">→</span><span class="badge tone-violet">${L('둘 다 찾음')} ${kept.filter((f) => foundBy(f).length > 1).length}</span>
+    ${only.map(([who, n]) => html`<span class="badge tone-gray">${L('{who} 만', { who })} ${n}</span>`)}
+    ${split ? html`<span class="badge tone-red">${L('의견 갈림')} ${split}</span>` : ''}</div>`;
+}
+
 function findingItem(pr, f) {
   const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '';
   const href = loc ? findingHref(pr, f) : null;
   return html`<li class="finding s-${f.status}">
     <span class="fid">${f.id}</span>
     <div class="f-body">
-      <div class="f-head">${sevBadge(f.severity)}<span class="f-title">${f.title}</span>${f.status !== 'open' ? badge(FINDING_STATUS, f.status) : ''}</div>
+      <div class="f-head">${sevBadge(f.severity)}<span class="f-title">${f.title}</span>${crossBadges(f)}${f.status !== 'open' ? badge(FINDING_STATUS, f.status) : ''}</div>
       ${f.plain ? html`<div class="f-plain">${f.plain}</div>` : ''}
+      ${crossLine(f)}
       <div class="f-meta">${loc ? (href ? html`<a class="mono" href="${href}" target="_blank" rel="noopener">${loc}</a>` : html`<span class="mono">${loc}</span>`) : ''}${f.category ? html`<span>${f.category}</span>` : ''}${f.confidence ? html`<span>${L('확신도')} ${CONFIDENCE[f.confidence] || f.confidence}</span>` : ''}${safeHttp(f.comment_url) ? html`<a href="${f.comment_url}" target="_blank" rel="noopener">${icon('message')} ${L('게시된 코멘트')}</a>` : ''}</div>
     </div>
   </li>`;
@@ -1136,6 +1172,8 @@ function reviewPanel(t) {
   const pr = rv.pr || {};
   const all = rv.findings || [];
   const open = all.filter((f) => f.status === 'open');
+  const out = all.filter(crossedOut);
+  const shown = all.filter((f) => !crossedOut(f));
   const by = {};
   open.forEach((f) => { by[f.severity] = (by[f.severity] || 0) + 1; });
   const v = rv.verdict ? pick(VERDICT, rv.verdict) : null;
@@ -1152,7 +1190,9 @@ function reviewPanel(t) {
         ${rv.summary ? html`<div class="markdown-body compact">${raw(renderMarkdown(rv.summary))}</div>` : ''}
       </div>` : ''}
       <div class="sev-row"><span class="lbl">${L('남은 항목 {n}개', { n: open.length })}</span>${sevChips(by, { empty: html`<span class="badge tone-green">${icon('check')} ${L('모두 처리됨')}</span>` })}${settled ? html`<span class="muted">· ${L('처리됨')} ${settled}</span>` : ''}</div>
-      ${all.length ? html`<ul class="finding-list">${all.map((f) => findingItem(pr, f))}</ul>` : ''}
+      ${crossSummary(rv)}
+      ${shown.length ? html`<ul class="finding-list">${shown.map((f) => findingItem(pr, f))}</ul>` : ''}
+      ${out.length ? html`<details class="f-out"><summary>${L('상대 AI 가 확인해 빠진 지적 {n}개', { n: out.length })}</summary><ul class="finding-list">${out.map((f) => findingItem(pr, f))}</ul></details>` : ''}
     </div>
   </section>`;
 }
@@ -1167,7 +1207,7 @@ function choiceBox(t, ap) {
     ${ap.choices.map((c) => html`<label class="choice">
       <input type="checkbox" value="${c.id}" ${c.default ? raw('checked') : ''}>
       <span class="fid">${c.id}</span>
-      <span class="c-body"><span class="c-head">${c.severity ? sevBadge(c.severity) : ''}<span class="c-label">${c.label}</span></span>${c.plain ? html`<span class="c-plain" title="${c.plain}">${c.plain}</span>` : ''}</span>
+      <span class="c-body"><span class="c-head">${c.severity ? sevBadge(c.severity) : ''}<span class="c-label">${c.label}</span>${c.split ? html`<span class="badge tone-red">${L('의견 갈림')}</span>` : ''}</span>${c.plain ? html`<span class="c-plain" title="${c.plain}">${c.plain}</span>` : ''}</span>
     </label>`)}
   </fieldset>`;
 }
