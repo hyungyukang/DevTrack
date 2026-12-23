@@ -162,7 +162,7 @@ export const CARD_STATE = translated({
   stopped: { label: '중지됨', tone: 'gray', icon: 'pause' },
 });
 export const CARD_ERROR = translated({
-  missing: { label: 'CLI 를 찾지 못함' }, timeout: { label: '시간 초과' }, limit: { label: '토큰 한도' }, transient: { label: '일시적 오류' },
+  missing: { label: 'CLI 를 찾지 못함' }, timeout: { label: '시간 초과' }, budget_cap: { label: '예산 상한에 걸려 멈춤' }, limit: { label: '토큰 한도' }, transient: { label: '일시적 오류' },
   failed: { label: '실행 실패' }, lease: { label: '실행권이 거듭 만료됨' }, incomplete: { label: '완료 기준을 못 맞춤' },
   spawn: { label: '실행을 시작하지 못함' }, worktree: { label: 'worktree 를 만들지 못함' }, stopped: { label: '중지 요청' },
   task: { label: '맡긴 작업이 취소 · 삭제됨' }, files: { label: '결과 파일을 옮기지 못함' },

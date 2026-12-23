@@ -31,14 +31,6 @@ RETRY_MIN_LEFT = 10  # 초: 남은 시간이 이보다 짧으면 다시 부르�
 STOP_GRACE = 5      # 초: 제한 시간을 넘긴 CLI 에 SIGTERM 뒤 SIGKILL 까지
 SESSION_ENV = ("DEVTRACK_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")  # 지금 명령을 실행한 AI 의 대화
 
-# 등급 → (모델, 강도). 임시 표 — Codex · Muse 칸은 이름으로 추정한 것이고, 선택표 파일로 옮길 예정이다 (T-0115)
-TIERS = {
-    "small": {"Claude": ("claude-haiku-5-5", "low"), "Codex": ("gpt-6-luna", "low"), "Muse": ("muse-spark-1.3", "low")},
-    "medium": {"Claude": ("claude-sonnet-5-6", "medium"), "Codex": ("gpt-6.2-sol", "medium"),
-               "Muse": ("muse-ember-1.1", "medium")},
-    "large": {"Claude": ("claude-opus-5-6", "high"), "Codex": ("gpt-6.3-astra", "high"),
-              "Muse": ("muse-wonder-1.0", "high")},
-}
 MUSE_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")  # muse exec --reasoning-effort (1.5.1)
 
 
@@ -127,14 +119,18 @@ def ai_name(value):
                         en="The AI must be one of {}: {}".format(", ".join(AIS), value))
 
 
-def pick(ai, tier=None, model=None, effort=None, default="small"):
-    """(모델, 강도): 등급의 표 값, 또는 직접 적은 모델 · 강도 (안 적은 쪽은 기본 등급의 값)."""
+def pick(table, ai, tier=None, model=None, effort=None, default="small"):
+    """(모델, 강도): 선택표(routing.load)의 등급 값, 또는 직접 적은 모델 · 강도 (안 적은 쪽은 기본 등급의 값)."""
     if tier and (model or effort):
         raise DevTrackError("--tier 는 --model · --effort 와 함께 쓸 수 없습니다",
                             en="--tier cannot be combined with --model or --effort")
-    base_model, base_effort = TIERS[tier or default][ai]
-    model = models.normalize_model(model) or base_model
-    effort = models.normalize_effort(effort) or base_effort
+    cell = table["tiers"][tier or default][ai]
+    return check_spec(ai, models.normalize_model(model) or cell["model"], models.normalize_effort(effort) or cell["effort"])
+
+
+def check_spec(ai, model, effort):
+    """그 AI 가 받을 수 있는 (모델, 강도) 로 다듬는다. 안 되면 오류."""
+    model, effort = models.normalize_model(model), models.normalize_effort(effort)
     if ai == "Muse":
         if effort not in MUSE_EFFORTS:
             raise DevTrackError("Muse 의 추론 강도는 {} 중 하나여야 합니다: {}".format(", ".join(MUSE_EFFORTS), effort),
@@ -161,16 +157,16 @@ def command(ai, exe, model, effort, prompt_path):
             "--no-foreign-personal-context", "--no-session-log", "--prompt-file", prompt_path], None
 
 
-def worker_command(ai, exe, model, effort, prompt_path, cwd, write):
+def worker_command(ai, exe, model, effort, prompt_path, cwd, write, caps=()):
     """카드 일꾼의 명령 (cards.py) → (명령, 표준입력). write: none 은 읽기만, folder · worktree 는 cwd 안에 쓰고 셸도 쓴다.
     Codex · Muse 는 자기 보호 장치가 cwd 밖 쓰기를 막는다 (Codex 는 사용자 설정의 추가 쓰기 폴더 · MCP 서버와, 샌드박스 밖 실행을 허락하는 규칙을
-    읽지 않게 한다 — /tmp 는 쓸 수 있음). Claude 는 폴더로 막는 장치가 없어 자동 모드의 판단과 지시서에 맡긴다."""
+    읽지 않게 한다 — /tmp 는 쓸 수 있음). caps: 예산을 넘으면 막는 옵션 (routing.caps). Claude 는 폴더로 막는 장치가 없어 자동 모드의 판단과 지시서에 맡긴다."""
     ro = write == "none"
     if ai == "Claude":
         tools = "Read,Grep,Glob" + ("" if ro else ",Edit,Write,Bash")
         return [exe, "-p", "--output-format", "json", "--model", model, "--effort", effort, "--tools=" + tools,
                 "--allowedTools=Read,Grep,Glob", "--setting-sources=", "--strict-mcp-config", "--no-session-persistence"] \
-            + ([] if ro else ["--permission-mode", "auto"]), prompt_path
+            + ([] if ro else ["--permission-mode", "auto"]) + list(caps), prompt_path
     if ai == "Codex":
         return [exe, "exec", "--json", "--sandbox", "read-only" if ro else "workspace-write", "--skip-git-repo-check", "--ephemeral",
                 "--ignore-user-config", "--ignore-rules", "-c", 'approval_policy="never"', "-c", "sandbox_workspace_write.writable_roots=[]",
@@ -178,7 +174,7 @@ def worker_command(ai, exe, model, effort, prompt_path, cwd, write):
                 "-m", model, "-c", 'model_reasoning_effort="{}"'.format(effort), "-"], prompt_path
     return [exe, "exec", "--json", "--workspace", cwd, "--model", model, "--reasoning-effort", effort, "--approval-mode", "never",
             "--contributor-mode", "off", "--disable-request-user-input", "--disable-web-tools", "--no-foreign-personal-context",
-            "--no-session-log"] + (["--disable-shell", "--disable-write"] if ro else []) + ["--prompt-file", prompt_path], None
+            "--no-session-log"] + (["--disable-shell", "--disable-write"] if ro else []) + list(caps) + ["--prompt-file", prompt_path], None
 
 
 def clean_env():
@@ -220,10 +216,21 @@ def parse_claude(raw):
     u = _dict(data.get("usage"))
     if any(u.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")):
         out["usage"] = usage.claude_call(u)
+    else:  # 예산에 걸려 멈추면(error_max_budget_usd) usage 가 0 이고 모델별 합계에만 남는다
+        rows = [m for m in _dict(data.get("modelUsage")).values() if isinstance(m, dict)]
+        n = {k: sum(m.get(k) or 0 for m in rows) for k in ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens",
+                                                           "cacheCreationEphemeral1hInputTokens")}
+        if any(n.values()):
+            out["usage"] = usage.claude_call({
+                "input_tokens": n["inputTokens"], "output_tokens": n["outputTokens"], "cache_read_input_tokens": n["cacheReadInputTokens"],
+                "cache_creation_input_tokens": n["cacheCreationInputTokens"], "cache_creation": {
+                    "ephemeral_1h_input_tokens": n["cacheCreationEphemeral1hInputTokens"],
+                    "ephemeral_5m_input_tokens": n["cacheCreationInputTokens"] - n["cacheCreationEphemeral1hInputTokens"]}})
     status = data.get("api_error_status")
     out["status"] = status if isinstance(status, int) else None
     if data.get("is_error"):
-        out["error"] = text or str(data.get("terminal_reason") or data.get("subtype") or "error")
+        sub = str(data.get("subtype") or "")
+        out["error"] = sub if sub == "error_max_budget_usd" else text or str(data.get("terminal_reason") or sub or "error")
     else:
         out.update(text=text, done=True)
     return out
@@ -271,7 +278,7 @@ def parse_muse(raw):
 PARSERS = {"Claude": parse_claude, "Codex": parse_codex, "Muse": parse_muse}
 
 # 실패의 종류 — transient 만 다시 부른다. 구독 한도(limit)는 몇 시간 뒤에 풀리므로 다시 불러도 소용없다
-ERROR_KINDS = ("missing", "timeout", "limit", "transient", "failed")
+ERROR_KINDS = ("missing", "timeout", "budget_cap", "limit", "transient", "failed")
 _LIMIT_RE = re.compile(r"you've hit your|usage limit|\b(?:5-hour|weekly|session|opus|sonnet) limit\b|quota|"
                        r"insufficient (?:credit|balance)|out of credits", re.I)
 # 넓은 말(temporary · try again)은 뒤에 오는 말까지 본다: "try again with a different model" 은 다시 불러도 소용없다
@@ -283,7 +290,12 @@ _TRANSIENT_RE = re.compile(r"overloaded|rate.?limit|too many requests|timed?.?ou
                            r"\b(?:http|status|error)\W{0,3}(?:code\W{0,3})?(?:408|429|5\d\d)\b", re.I)
 
 
+_BUDGET_RE = re.compile(r"error_max_budget_usd|maximum budget|did not reach a terminal state within \d+ step", re.I)
+
+
 def error_kind(message, status=None):
+    if _BUDGET_RE.search(message or ""):  # routing.caps 로 준 상한에 걸림
+        return "budget_cap"
     if _LIMIT_RE.search(message or ""):
         return "limit"
     if status:
@@ -378,7 +390,7 @@ def _execute(ai, cmd, stdin, cwd, env, opath, epath, end, cancel, on_start=None)
     return dict(got, error=message[:1000], kind=error_kind(message, got["status"]))
 
 
-def work(ai, model, effort, prompt, folder, cwd, write, timeout, cancel=None, on_start=None, env=None):
+def work(ai, model, effort, prompt, folder, cwd, write, timeout, cancel=None, on_start=None, env=None, caps=()):
     """카드 일꾼을 한 번 실행한다 (다시 부르지 않음 — 폴더를 고치던 중일 수 있다) → call 과 같은 모양의 결과.
     folder: 지시서 · 출력을 두는 나만 읽는 폴더, cwd: 일꾼의 작업 폴더."""
     start = time.monotonic()
@@ -391,7 +403,7 @@ def work(ai, model, effort, prompt, folder, cwd, write, timeout, cancel=None, on
     ppath, opath, epath = (os.path.join(folder, n) for n in ("prompt.md", "out", "err"))
     with open(ppath, "w", encoding="utf-8") as fh:
         fh.write(prompt)
-    cmd, stdin = worker_command(ai, exe, model, effort, ppath, cwd, write)
+    cmd, stdin = worker_command(ai, exe, model, effort, ppath, cwd, write, caps)
     got = _execute(ai, cmd, stdin, cwd, dict(clean_env(), **(env or {})), opath, epath, end, cancel, on_start)
     res["seconds"] = round(time.monotonic() - start, 1)
     if got is None:

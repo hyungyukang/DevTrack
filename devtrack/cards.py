@@ -40,8 +40,6 @@ STOP_CHECK = 5       # 일꾼이 중지 요청 · 작업 취소를 보는 간격
 LOST_RETRIES = 1     # 실행권이 만료된 카드를 저절로 다시 시도하는 횟수
 RESULT_LINES = 20
 LINE_CHARS = 600
-BUDGETS = {"small": 300000, "medium": 1500000, "large": 5000000}  # 환산 토큰 (넘으면 알리기만 한다 — 도중에 끊지 않음)
-MINUTES = {"small": 15, "medium": 40, "large": 60}
 RENEWING = threading.Lock()  # 갱신이 확정될지 정해질 때까지 같은 프로세스의 등록(Store._valid)이 기한을 읽지 않고 기다리게
 WORKER_ENV = "DEVTRACK_CARD"  # 일꾼의 환경에 넣는 표시 — 이 값이 있으면 devtrack 의 기록 명령을 거절한다 (카드가 카드를 만들지 못하게)
 
@@ -70,7 +68,7 @@ TEXT = {
         "wave": "묶음 {wave} 끝남: 카드 {total}개 — {counts}",
         "card": "묶음 {wave} 의 카드 {id} {state}{why} — 남은 카드 {left}개는 계속 돕니다",
         "states": STATES,
-        "missing": "CLI 를 찾지 못함", "timeout": "시간 초과", "limit": "토큰 한도", "transient": "일시적 오류", "failed": "실행 실패",
+        "missing": "CLI 를 찾지 못함", "timeout": "시간 초과", "budget_cap": "예산 상한에 걸려 멈춤", "limit": "토큰 한도", "transient": "일시적 오류", "failed": "실행 실패",
         "lease": "실행권이 거듭 만료됨", "incomplete": "완료 기준을 못 맞춤", "spawn": "실행을 시작하지 못함", "worktree": "worktree 를 만들지 못함",
         "stopped": "중지 요청", "empty": "빈 답", "task": "작업이 {status}", "files": "결과 파일을 옮기지 못함",
         "tokens": "환산 {n}", "budget": "예산 {n}", "no_usage": "사용량 모름", "unchecked": "상태 줄 없음 — 완료 기준을 직접 확인",
@@ -98,7 +96,7 @@ TEXT = {
         "card": "Card {id} of wave {wave} {state}{why} — {left} card(s) still running",
         "states": {"queued": "queued", "running": "running", "done": "done", "failed": "failed", "over_budget": "over budget",
                    "stopped": "stopped"},
-        "missing": "CLI not found", "timeout": "timed out", "limit": "token limit", "transient": "temporary error", "failed": "run failed",
+        "missing": "CLI not found", "timeout": "timed out", "budget_cap": "stopped at the budget cap", "limit": "token limit", "transient": "temporary error", "failed": "run failed",
         "lease": "the lease expired again", "incomplete": "acceptance criteria not met", "spawn": "could not start",
         "worktree": "could not create the worktree", "stopped": "stop requested", "empty": "empty answer", "task": "the task is {status}",
         "files": "could not collect the result files",
@@ -547,7 +545,7 @@ def _work(store, task, card, cancel, state, lid):
     with open(os.path.join(store.task_dir(tid), "cards", cid, "card.md"), encoding="utf-8") as fh:
         prompt = fh.read()
     got = aicli.work(card["agent"], card["model"], card["effort"], prompt, base_dir, cwd, card["write"], card["minutes"] * 60,
-                     cancel=cancel, on_start=started, env={WORKER_ENV: "{}/{}".format(tid, cid)})
+                     cancel=cancel, on_start=started, env={WORKER_ENV: "{}/{}".format(tid, cid)}, caps=card.get("caps") or ())
     out = {"usage": got["usage"], "seconds": got["seconds"], "message": got["message"], "error": got["error"]}
     if got["error"] == "cancelled":
         return dict(out, status="interrupted", message=None), None

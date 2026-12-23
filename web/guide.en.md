@@ -515,6 +515,9 @@ For a large task, the AI in charge can split the work into pieces (cards) and ha
 - When every card in a wave has finished, or one fails, the AI in charge wakes up on a `[실행 알림]` (run alert), checks the results and carries on.
 - At most 3 cards run at once, and a task can have 12. If a worker dies, its card is run again once automatically.
 - **Over budget** means the card used more tokens than planned. Its result is still there.
+- **Which model runs**: the AI only picks a tier (small, medium, large); the routing table decides the model and effort. See it with `devtrack tiers`. To change it, put just the cells you want to change in `routing.json` in the data folder; it takes effect at once.
+- **Budget**: each card has a budget by tier (weighted tokens). Set one for the whole task with `devtrack budget T-0012 10M` and the board shows what is left. By default it is only recorded; with `--enforce`, cards that
+  would go over are refused. Only cards and consultations count — the delegating AI's own conversation is in `devtrack usage T-0012`.
 - **To stop a card**: the **Stop** button on the local server (live) page, or `devtrack cards T-0012 C3 --stop`. Cancelling the task stops its cards too.
 - Card sheets and results appear on this site like other records. The card sheet and input files are sent to the company that runs that AI.
 
@@ -1377,6 +1380,7 @@ Commands you use yourself:
 | `devtrack usage` | AI token usage per task — measured from this computer's Claude Code and Codex conversation records and compared by way of working (direct chat · wait mode · watch). `usage T-0012` per conversation, `--type paper` like with like, `--save` keeps it on the task page (12. FAQ) |
 | `devtrack ask` · `council` | The AI asks another AI (Claude, Codex or Muse) a short question mid-task, or asks several at once and compares their answers. Questions and answers appear in the activity log, and the tokens used in the **AI token usage** card as `devtrack ask · Consult`. Answers to questions sent with files are not shown on the web, because they may repeat the files. The question is sent to that AI's provider |
 | `devtrack delegate` · `cards` | The AI splits work into cards for other AIs · see their state and results — `cards T-0012 --wave 1` reports · `cards T-0012 C3 --stop` stop one (7-2). To hand over the splitting too, use supervisor mode (`new --orchestrate`, 7-3) |
+| `devtrack tiers` · `budget` | Show the model and effort for each tier · show or set a task budget (`budget T-0012 10M`, block when exceeded: `--enforce`) (7-2) |
 | `devtrack runs` | See commands running under `devtrack run` — `runs T-0012 R-1` summary · `--log 80` last output · `--stop` stop it (7-1) |
 | `devtrack watch --claude` | Handle instructions sent to Claude on the web, with each task's model (6-1) |
 | `devtrack watch --fresh T-0012` | Start the task's next input in a new conversation that reads the handoff note instead of the old conversation (saves tokens on long tasks; if the note is out of date the old conversation updates it first; `--off` cancels; 6-1) |

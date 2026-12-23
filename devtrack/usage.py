@@ -524,13 +524,17 @@ def _utc(ts):
         return ts or ""
 
 
+def since_ok(ts, since):
+    return not since or _utc(ts)[:len(since)] >= since
+
+
 def _recorded(mode, rows, since=None):
     """작업에 적어 둔 사용량 (시각, AI, 모델, 강도, 호출 기록)들을 AI · 모델 · 강도마다 한 줄로."""
     found = collections.OrderedDict()
     for ts, ai, model, effort, u in rows:
-        ts = _utc(ts)
-        if not u or (since and ts[:len(since)] < since):
+        if not u or not since_ok(ts, since):
             continue
+        ts = _utc(ts)
         key = "{}:{}:{}:{}".format(mode, ai, model, effort).lower()
         rec = found.get(key)
         if rec is None:

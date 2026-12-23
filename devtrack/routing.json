@@ -1,0 +1,26 @@
+{
+  "tiers": {
+    "small": {
+      "Claude": {"model": "claude-haiku-5-5", "effort": "low"},
+      "Codex": {"model": "gpt-6-luna", "effort": "low"},
+      "Muse": {"model": "muse-spark-1.3", "effort": "low"}
+    },
+    "medium": {
+      "Claude": {"model": "claude-sonnet-5-6", "effort": "medium"},
+      "Codex": {"model": "gpt-6.2-sol", "effort": "medium"},
+      "Muse": {"model": "muse-ember-1.1", "effort": "medium"}
+    },
+    "large": {
+      "Claude": {"model": "claude-opus-5-6", "effort": "high"},
+      "Codex": {"model": "gpt-6.3-astra", "effort": "high"},
+      "Muse": {"model": "muse-wonder-1.0", "effort": "high"}
+    }
+  },
+  "budgets": {"small": 300000, "medium": 1500000, "large": 5000000},
+  "ask_tokens": 50000,
+  "minutes": {"small": 15, "medium": 40, "large": 60},
+  "order": ["Codex", "Claude", "Muse"],
+  "enforce": false,
+  "claude_input_usd": {"claude-haiku-5-5": 0.5, "claude-sonnet-5-6": 2, "claude-opus-5-6": 4, "claude-fable-5-2": 8},
+  "muse_step_tokens": 15000
+}

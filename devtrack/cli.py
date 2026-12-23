@@ -22,7 +22,7 @@ import time
 import unicodedata
 import uuid
 
-from . import DevTrackError, __version__, access, aicli, ask as _ask, cards, gitops, lang as _lang, mailbox, models, muse, runs, usage
+from . import DevTrackError, __version__, access, aicli, ask as _ask, cards, gitops, lang as _lang, mailbox, models, muse, routing, runs, usage
 from .aicli import SESSION_ENV, find_claude, find_codex, find_muse, terminate as _terminate
 from .store import (
     APPROVAL_KINDS, DOC_KINDS, DOC_VERDICT_LABEL, LOG_KINDS, PRIORITIES, SEVERITIES, STATUSES, TASK_TYPES, TYPE_SKILLS, USER,
@@ -586,15 +586,16 @@ def _ask_exit(answers):
 def cmd_ask(store, args):
     """다른 AI 에게 짧은 자문: 읽기 전용 · 새 대화로 한 번 부르고 답만 출력한다 (질문 · 답 · 사용량은 작업에 남음)."""
     ai = aicli.ai_name(args.to)
-    model, effort = aicli.pick(ai, args.tier, args.model, args.effort)
+    model, effort = aicli.pick(routing.load(store.root), ai, args.tier, args.model, args.effort)
     t, lang, question, files = _ask_question(store, args)
     if not question:
         raise DevTrackError("질문을 -q \"…\" 또는 --prompt-file 로 적으세요", en="Give the question with -q or --prompt-file")
     prompt = _ask.ask_prompt(_ask.body(question, files, lang), args.max_words, lang)
-    answers = aicli.call_many([{"ai": ai, "prompt": prompt, "model": model, "effort": effort}], timeout=args.timeout)
     info = {"kind": "ask", "tier": args.tier or (None if args.model or args.effort else "small"),
             "files": [name for name, _ in files]}
-    rec = _ask_save(store, args, t["id"], info, question, answers)
+    with store.hold_budget(t["id"], 1, args.timeout + 120):
+        answers = aicli.call_many([{"ai": ai, "prompt": prompt, "model": model, "effort": effort}], timeout=args.timeout)
+        rec = _ask_save(store, args, t["id"], info, question, answers)
     a = answers[0]
     if args.json:
         _out(args, dict(rec or info, answers=answers))
@@ -622,7 +623,7 @@ def cmd_council(store, args):
         prompt = _ask.ask_prompt(content, args.max_words, lang, council=True)
         specs = []
         for ai in ais:
-            model, effort = aicli.pick(ai, args.tier, default="medium")
+            model, effort = aicli.pick(routing.load(store.root), ai, args.tier, default="medium")
             specs.append({"ai": ai, "prompt": prompt, "model": model, "effort": effort})
         info = {"kind": "council", "round": 1, "tier": args.tier or "medium", "files": [name for name, _ in files]}
     else:
@@ -647,13 +648,14 @@ def cmd_council(store, args):
                                 en="No answer in {} has these numbers: {}".format(first["id"], _ask.points_text(unknown)))
         specs = []
         for a in good:
-            model, effort = aicli.pick(a["ai"], args.tier) if args.tier else (a["model"], a["effort"])
+            model, effort = aicli.pick(routing.load(store.root), a["ai"], args.tier) if args.tier else (a["model"], a["effort"])
             specs.append({"ai": a["ai"], "model": model, "effort": effort,
                           "prompt": _ask.rebut_prompt(content, points, a["ai"], items, args.max_words, lang)})
         info = {"kind": "council", "round": 2, "of": first["id"], "points": points, "tier": args.tier or first.get("tier"),
                 "files": first.get("files") or []}
     # 예약은 기록한 뒤에 풀린다 — 성공한 반박은 기록이, 실패 · 중단한 반박은 아무것도 다음 요청을 막지 않는다
-    with store.rebut_lease(tid, info["of"]) if args.round == 2 else contextlib.nullcontext() as token:
+    with store.rebut_lease(tid, info["of"]) if args.round == 2 else contextlib.nullcontext() as token, \
+            store.hold_budget(tid, len(specs), args.timeout + 120):
         answers = aicli.call_many(specs, timeout=args.timeout)
         rec = _ask_save(store, args, tid, info, question, answers, body=content if args.round == 1 else None, token=token)
     if args.json:
@@ -689,6 +691,12 @@ def cmd_delegate(store, args):
     defer = runs.sandboxed()  # Codex 실행기의 샌드박스 안 — 여기서 띄우면 이 실행이 끝날 때 함께 죽는다
     t = store.load(args.task)
     base = (t.get("repo") or {}).get("path")
+    table = routing.load(store.root)
+    block, why = routing.enforced(table, t), None
+    avoid = [aicli.ai_name(x) for x in args.avoid or []]
+    if avoid and (args.to or "").lower() != "auto":
+        raise DevTrackError("--avoid 는 --to auto 와 함께 씁니다", en="--avoid goes with --to auto")
+    own = [k for k in ("budget", "minutes") if k in changes]  # 직접 정한 값 — 등급이 바뀌어도 그대로
     if goal:
         changes["goal"] = goal
     if args.inputs is not None:
@@ -705,25 +713,48 @@ def cmd_delegate(store, args):
             raise DevTrackError("--retry 는 --card · --wave · --as-task 와 함께 쓸 수 없습니다",
                                 en="--retry cannot be combined with --card, --wave or --as-task")
         old = cards.find_card(t, args.retry)
+        avoid = sorted(set(avoid) | set(old.get("avoid") or []))  # 처음 뺀 AI(만든 AI)는 다시 돌려도 계속 뺀다
+        if args.up:
+            if args.to or args.tier or args.model or args.effort:
+                raise DevTrackError("--up 은 AI · 등급을 표의 올림 규칙이 정합니다 — --to · --tier · --model · --effort 와 함께 쓸 수 없습니다",
+                                    en="--up lets the escalation rule pick the AI and tier — do not combine it with --to, --tier, --model or --effort")
+            args.to, args.tier, step, why = routing.raise_card(table, store.all_tasks(), t, old)
+            changes["raises"] = (old.get("raises") or []) + [step]
+        elif (args.to or "").lower() == "auto":
+            args.to, why = routing.choose(table, store.all_tasks(), t, args.tier or old.get("tier") or "medium", avoid)
+        if avoid:
+            changes["avoid"] = avoid
+        if "own" in old:  # 없으면 예전 카드 — 직접 정한 값인지 알 수 없으므로 그대로 둔다
+            own = changes["own"] = sorted(set(own) | set(old["own"]))
+            if args.tier:
+                changes.update({k: table[part][args.tier] for k, part in (("budget", "budgets"), ("minutes", "minutes")) if k not in own})
         ai = aicli.ai_name(args.to or old["agent"])
         if args.to or args.tier or args.model or args.effort:
             keep = ai == old["agent"] and not args.tier  # 같은 AI 면 적지 않은 쪽은 그대로
             tier = args.tier or (None if args.model or args.effort else old.get("tier"))
-            model, effort = aicli.pick(ai, tier, args.model or (old["model"] if keep and not tier else None),
+            model, effort = aicli.pick(table, ai, tier, args.model or (old["model"] if keep and not tier else None),
                                        args.effort or (old["effort"] if keep and not tier else None), default="medium")
             changes.update(agent=ai, tier=tier, model=model, effort=effort)
+        changes["caps"] = routing.caps(table, ai, changes.get("model", old["model"]), changes.get("budget", old["budget"])) if block else []
         card = store.retry_card(t["id"], old["id"], changes, author=args.author, defer=defer)
     else:
+        if args.up:
+            raise DevTrackError("--up 은 --retry 와 함께 씁니다", en="--up goes with --retry")
         if not args.to or not goal:
             raise DevTrackError("--to <AI> 와 --goal \"…\" 이 필요합니다", en="--to <AI> and --goal \"…\" are required")
+        if args.to.lower() == "auto":
+            if args.model or args.effort:
+                raise DevTrackError("--to auto 는 --tier 로만 고릅니다", en="--to auto works with --tier only")
+            args.to, why = routing.choose(table, store.all_tasks(), t, args.tier or "medium", avoid)
         ai = aicli.ai_name(args.to)
-        model, effort = aicli.pick(ai, args.tier, args.model, args.effort, default="medium")
+        model, effort = aicli.pick(table, ai, args.tier, args.model, args.effort, default="medium")
         tier = args.tier or (None if args.model or args.effort else "medium")
         if args.as_task and (args.write or args.minutes is not None):
             raise DevTrackError("--as-task 는 그 AI 의 실행기가 처리하므로 --write · --minutes 를 쓰지 않습니다",
                                 en="--as-task runs in that AI's own runner, so --write and --minutes do not apply")
         spec = dict({"id": args.card, "wave": args.wave, "agent": ai, "tier": tier, "model": model, "effort": effort, "inputs": [], "done_when": [],
-                     "budget": cards.BUDGETS[tier or "medium"], "minutes": cards.MINUTES[tier or "medium"], "write": "none"}, **changes)
+                     "budget": table["budgets"][tier or "medium"], "minutes": table["minutes"][tier or "medium"], "write": "none", "own": own, "avoid": avoid}, **changes)
+        spec["caps"] = routing.caps(table, ai, model, spec["budget"]) if block else []
         if args.as_task:
             return _delegate_task(store, args, t, spec)
         card = store.start_card(t["id"], spec, author=args.author, defer=defer)
@@ -737,6 +768,11 @@ def cmd_delegate(store, args):
             _info("{} {} {} (묶음 {}) → {} · {:g}분 · 예산 {} — 묶음이 끝나거나 문제가 생기면 [실행 알림] 이 옵니다. "
                   "더 맡길 카드가 없으면 여기서 턴을 마치세요 (보기: devtrack cards {})".format(
                       t["id"], card["id"], "대기 — devtrack watch 가 곧(30초 안) 띄움" if card["status"] == "queued" else "시작", card["wave"], cards.who(card), card["minutes"], usage.fmt_tokens(card["budget"]), t["id"]))
+            if why:
+                _info("고른 까닭: {}".format(why))
+            left = routing.balance(store.load(t["id"]))
+            if left:
+                _info(("주의: 작업 예산을 넘습니다 — " if left["left"] < 0 else "") + routing.balance_text(left, block))
             if card["write"] == "worktree" and gitops.changed_paths(base):
                 _info("주의: 저장소에 커밋하지 않은 변경이 있습니다 — 카드의 worktree 는 마지막 커밋에서 시작하므로 그 변경이 없습니다")
         elif card["status"] == "failed":
@@ -781,6 +817,43 @@ def _card_lines(store, t, c, report=False):
     return out
 
 
+def cmd_tiers(store, args):
+    """지금 쓰는 모델 · 강도 선택표."""
+    table, path = routing.load(store.root), routing.override_path(store.root)
+    store.refresh_models()  # 고친 표의 '막기' 를 웹에도 바로
+    if args.json:
+        return _out(args, table)
+    for tier in routing.NAMES:
+        print("{:<7} 카드 예산 {} · {:g}분".format(tier, usage.fmt_tokens(table["budgets"][tier]), table["minutes"][tier]))
+        for ai in aicli.AIS:
+            cell = table["tiers"][tier][ai]
+            print("        {:<7} {} · {}".format(ai, cell["model"], cell["effort"]))
+    held = routing.limited(store.all_tasks())
+    print("--to auto 의 차례: {}{} · 예산을 넘으면: {}".format(" → ".join(table["order"]), " (한도로 미룸: {})".format(" · ".join(sorted(held))) if held else "",
+                                                   "막음" if table["enforce"] else "기록만"))
+    print("바꾸기: {} 에 바꿀 칸만 적기{}".format(path, "" if os.path.exists(path) else " (아직 없음 — 기본값)"))
+    print('  예: {"tiers": {"small": {"Codex": {"model": "gpt-5.6-luna", "effort": "low"}}}, "budgets": {"small": 400000}}')
+    return 0
+
+
+def cmd_budget(store, args):
+    """작업 예산 보기 · 정하기."""
+    if args.off and (args.limit or args.enforce or args.record_only):
+        raise DevTrackError("--off 는 혼자 씁니다", en="--off is used alone")
+    if args.limit or args.enforce or args.record_only or args.off:
+        store.set_budget(args.task, cards.parse_budget(args.limit) if args.limit else None,
+                         True if args.enforce else False if args.record_only else None, args.off, author=args.author)
+    t = store.load(args.task)
+    b, on = routing.balance(t), routing.enforced(routing.load(store.root), t)
+    if args.json:
+        return _out(args, dict(b, enforce=on) if b else None)
+    print("{} {}".format(t["id"], routing.balance_text(b, on) if b else "작업 예산 없음 · 카드 · 자문이 쓴 것 {}".format(
+        usage.fmt_tokens(routing.spent(t)))))
+    if b:
+        print("카드 · 자문만 셉니다 (감독 자신의 대화와 --as-task 로 맡긴 작업은 빠짐 — 전체는 devtrack usage {})".format(t["id"]))
+    return 0
+
+
 def cmd_cards(store, args):
     """카드 게시판: 묶음마다 상태, --wave · 카드 ID 를 주면 결과 보고까지."""
     tid = normalize_task_id(args.task)
@@ -802,6 +875,9 @@ def cmd_cards(store, args):
     if args.json:
         _out(args, have)
         return 0
+    left = routing.balance(t)
+    if left and not args.card:
+        print(routing.balance_text(left, routing.enforced(routing.load(store.root), t)))
     if not have:
         print("{} 에 카드가 없습니다".format(tid))
         return 0
@@ -983,7 +1059,17 @@ def _usage_extra(rec):
     return " · ".join(bits)
 
 
-def _usage_detail(t, sessions, read):
+def _card_usage(t, since=None):
+    """카드마다 (카드, 기간 안의 시도 수, 환산 토큰 — 모르면 None). 기간에 시도가 없는 카드는 뺀다."""
+    out = []
+    for c in t.get("cards") or []:
+        tries = [a for a in c.get("attempts") or [] if usage.since_ok(a.get("started_at"), since)]
+        if tries or not since:
+            out.append((c, len(tries), cards.used({"attempts": tries})))
+    return out
+
+
+def _usage_detail(t, sessions, read, since=None):
     print("{} {} ({} · {})".format(t["id"], t.get("title", ""), TASK_TYPES.get(t.get("type"), t.get("type", "")),
                                    STATUSES.get(t.get("status"), t.get("status", ""))))
     if not sessions:
@@ -992,6 +1078,15 @@ def _usage_detail(t, sessions, read):
     tot = usage.total(sessions)
     print("  합계  " + _usage_line(tot))
     print("        " + _usage_extra(tot))
+    if t.get("cards"):
+        print("  카드별")
+        for c, tries, n in _card_usage(t, since):
+            print("    {} (묶음 {})  {}  {} / 예산 {}{}{}".format(
+                c["id"], c["wave"], cards.who(c), "사용량 모름" if n is None else usage.fmt_tokens(n), usage.fmt_tokens(c["budget"]),
+                " ({:.0f}%)".format(100.0 * n / c["budget"]) if n is not None else "",
+                " · 시도 {}번".format(tries) if tries > 1 else ""))
+        if routing.balance(t):
+            print("    " + routing.balance_text(routing.balance(t)) + (" — 전체 기간" if since else ""))
     print("  대화별")
     for r in sessions:
         name = r["mode"] if r.get("mode") in ("ask", "card") else (r.get("session") or r.get("key") or "")[:8]
@@ -1030,14 +1125,16 @@ def cmd_usage(store, args):
     if args.json:
         return _out(args, {
             "tasks": {tid: {"title": tasks[tid].get("title"), "type": tasks[tid].get("type"),
-                            "total": usage.total(recs), "sessions": recs} for tid, recs in found.items()},
+                            "total": usage.total(recs), "sessions": recs,
+                            "cards": [{"id": c["id"], "agent": c["agent"], "model": c["model"], "effort": c["effort"], "attempts": k, "weighted": n,
+                                       "budget": c["budget"]} for c, k, n in _card_usage(tasks[tid], args.since)]} for tid, recs in found.items()},
             "unassigned": usage.total(res["unassigned"]), "transcripts": res["transcripts"],
             "missing": res["missing"], "weights": usage.WEIGHTS_TEXT, "saved": saved})
     if tids:
         for i, tid in enumerate(tids):
             if i:
                 print()
-            _usage_detail(tasks[tid], found.get(tid) or [], read)
+            _usage_detail(tasks[tid], found.get(tid) or [], read, args.since)
     else:
         _usage_table(tasks, found, res)
     print()
@@ -1935,7 +2032,7 @@ def _wait_for_new(store, agent, seen_name, task=None, timeout=0, interval=3, on_
 
 
 class _ModelsWatch(object):
-    """Claude Code · Codex 가 모델 목록 파일을 새로 받으면 웹의 모델 선택 목록(index.json)을 맞춘다 (EVERY 초마다 파일 시각만 봄)."""
+    """Claude Code · Codex 가 모델 목록 파일을 새로 받거나 routing.json 을 고치면 웹이 읽는 index.json 을 맞춘다 (EVERY 초마다 파일 시각만 봄)."""
     EVERY = 60
 
     def __init__(self, store):
@@ -1946,7 +2043,7 @@ class _ModelsWatch(object):
             return
         self.next = time.time() + self.EVERY
         try:
-            key = models.catalog_sources()
+            key = (models.catalog_sources(), routing.stamp(self.store.root))
         except OSError:
             key = None
         if key == self.key:
@@ -2169,9 +2266,9 @@ def cmd_rules(store, args):
 # 작업에 기록하는 명령 — 실행한 AI 세션을 그 작업에 적어 두고, 사용자가 취소 · 삭제한 작업이면 거절한다
 TASK_WORK_CMDS = ("start", "step", "status", "link", "log", "plan", "check", "issue", "resolve", "artifact", "group",
                   "review", "latex", "request", "apply", "done", "review-request", "review-done", "run", "dedicate",
-                  "ask", "council", "delegate")
+                  "ask", "council", "delegate", "budget")
 # 카드의 일꾼(cards.WORKER_ENV)이 쓸 수 있는 명령 — 기록 · 위임은 감독만 한다
-WORKER_CMDS = ("show", "list", "cards", "runs", "text", "doc", "svgcheck", "pptx", "pdf")
+WORKER_CMDS = ("show", "list", "cards", "tiers", "runs", "text", "doc", "svgcheck", "pptx", "pdf")
 # 훅이 막지 않는 명령: devtrack 과 출력을 다듬는 정도만 (확인 기록 · 상태 보기는 할 수 있게)
 HOOK_SAFE_CMDS = ("devtrack", "echo", "printf", "true", "cd", "head", "tail", "grep", "cat")
 _SHELL_SEPARATORS = (";", "&&", "||", "|", "|&", "&", ";;")
@@ -4579,7 +4676,7 @@ def build_parser():
                     help="실행할 명령 (옵션 뒤에 -- 를 두고) — 한 덩어리로 주면 셸로 실행 (파이프 · && · 리다이렉트)")
 
     def ask_options(sp, tier_help):
-        sp.add_argument("--tier", choices=list(aicli.TIERS), help=tier_help)
+        sp.add_argument("--tier", choices=list(routing.NAMES), help=tier_help)
         sp.add_argument("-q", "--question", help="질문")
         sp.add_argument("--prompt-file", metavar="FILE", help="질문을 파일에서 읽기 (- 는 stdin)")
         sp.add_argument("--files", nargs="+", metavar="PATH[:줄-줄]",
@@ -4615,23 +4712,35 @@ def build_parser():
     sp.add_argument("task")
     sp.add_argument("--card", metavar="C", help="카드 ID (기본: 다음 번호)")
     sp.add_argument("--wave", type=int, metavar="N", help="묶음 번호 — 같은 묶음의 카드가 모두 끝나면 한 번 알림 (기본: 마지막 묶음)")
-    sp.add_argument("--to", metavar="AI", help="맡길 AI: " + " · ".join(aicli.AIS))
-    sp.add_argument("--tier", choices=list(aicli.TIERS), help="모델 등급 (기본 medium) — --model · --effort 와 함께 쓰지 않음")
+    sp.add_argument("--to", metavar="AI", help="맡길 AI: " + " · ".join(aicli.AIS) + " · auto (한도 · 실적 · 맡은 카드 수를 보고 고름)")
+    sp.add_argument("--avoid", nargs="+", metavar="AI", help="--to auto 에서 뺄 AI — 검증 카드면 만든 AI")
+    sp.add_argument("--tier", choices=list(routing.NAMES), help="모델 등급 (기본 medium) — --model · --effort 와 함께 쓰지 않음")
     sp.add_argument("--model", metavar="M", help="모델을 직접 지정")
     sp.add_argument("--effort", metavar="E", help="추론 강도를 직접 지정")
     sp.add_argument("--goal", help="목표 — 일꾼은 이 대화를 모르므로 그것만 읽고 일할 수 있게")
     sp.add_argument("--goal-file", metavar="FILE", help="목표를 파일에서 읽기 (- 는 stdin)")
     sp.add_argument("--inputs", nargs="*", metavar="PATH", help="읽을 파일 · 폴더 (파일은 :줄-줄 을 붙일 수 있음)")
     sp.add_argument("--done-when", nargs="*", metavar="기준", help="완료 기준 (여러 개)")
-    sp.add_argument("--budget", metavar="N", help="예산 (환산 토큰, 예: 1.5M · 300k, 기본: 등급에 따라) — 넘으면 끝난 뒤 '예산 초과' 로 알림")
-    sp.add_argument("--minutes", type=float, metavar="MIN", help="시간 제한 (기본: small {small} · medium {medium} · large {large})".format(
-        **cards.MINUTES))
+    sp.add_argument("--budget", metavar="N", help="예산 (환산 토큰, 예: 1.5M · 300k, 기본: 등급에 따라) — 넘으면 '예산 초과' 로 알림, 막기를 켰으면 도중에 멈춤")
+    sp.add_argument("--minutes", type=float, metavar="MIN", help="시간 제한 (기본: 등급에 따라 — devtrack tiers)")
     sp.add_argument("--write", choices=cards.WRITES, help="쓰기 범위: none 읽기만 (기본) · folder 카드 폴더 · worktree 저장소의 새 git worktree")
     sp.add_argument("--retry", metavar="C", help="끝난 카드를 다시 돌리기 (함께 적은 값만 바꿈)")
+    sp.add_argument("--up", action="store_true", help="--retry 와 함께: 올림 규칙대로 — 같은 AI 한 등급 위로 한 번, 다음은 다른 AI 같은 등급으로 한 번")
     sp.add_argument("--as-task", action="store_true", help="여러 번 주고받을 큰 덩어리: 카드 대신 별도 작업으로 맡김 (그 AI 의 실행기가 처리)")
     sp.add_argument("-t", "--type", choices=list(TASK_TYPES), help="--as-task 로 만들 작업의 유형 (기본: 이 작업과 같게)")
     sp.add_argument("--worker", metavar="C", help=argparse.SUPPRESS)
     sp.add_argument("--lease", metavar="ID", help=argparse.SUPPRESS)
+
+    sp = add("tiers", cmd_tiers, "모델 · 강도 선택표 보기 — ask · council · delegate 의 --tier 가 쓰는 것과 바꾸는 방법")
+
+    sp = add("budget", cmd_budget, "작업 예산(카드 · 자문의 환산 토큰) 보기 · 정하기",
+             epilog="예: devtrack budget T-0012 10M   ·   devtrack budget T-0012 --enforce   ·   devtrack budget T-0012 --off")
+    sp.add_argument("task")
+    sp.add_argument("limit", nargs="?", metavar="N", help="환산 토큰 (예: 10M · 800k)")
+    g = sp.add_mutually_exclusive_group()
+    g.add_argument("--enforce", action="store_true", help="넘으면 막기: 남은 예산보다 큰 카드를 거절하고, Claude · Muse 카드는 카드 예산에서 멈춤")
+    g.add_argument("--record-only", action="store_true", help="막지 않고 기록 · 표시만 (기본)")
+    sp.add_argument("--off", action="store_true", help="작업 예산 없애기")
 
     sp = add("cards", cmd_cards, "카드 게시판 — 상태 · 사용량, --wave 나 카드 ID 를 주면 결과 보고",
              epilog="예: devtrack cards T-0012   ·   devtrack cards T-0012 --wave 2   ·   devtrack cards T-0012 C3 --stop")

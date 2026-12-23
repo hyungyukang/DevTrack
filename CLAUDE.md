@@ -81,7 +81,10 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
 - 기다리는 AI 표시: `inbox --wait` · `watch` 가 `_Listening` 으로 `.agent/listeners/<kind>-<agent>-<pid>.json` 을 남기고(30초 갱신),
   `Store.listeners()` 가 살아 있는 것만(같은 컴퓨터는 PID, 다른 컴퓨터는 120초) 돌려준다. 서버 `api/agents` → 웹 `waitingBox`.
   `seen_tasks` 는 그 프로세스가 이미 본 새 작업 — 다시 깨어나지 않으므로 '이미 확인함'으로 표시
-- AI 간 자문 · 토론: `devtrack/aicli.py` (세 CLI 공통 호출부 — `find_*` · 등급표 `TIERS` · `command` · `parse_*` · `call_many`) + `devtrack/ask.py`
+- 선택표 · 예산: `devtrack/routing.py` + 기본값 `devtrack/routing.json` ← 기록 폴더의 `routing.json` (바꿀 칸만, 모르는 칸 · 잘못된 값은 오류). `aicli.pick(table, …)` · `delegate` 가 부를 때마다 읽음 (`devtrack tiers`).
+  `choose`(`--to auto`) · `raise_card`(`--retry --up`, 카드의 `raises`) · `balance`(작업의 `budget` — 웹 `budgetLine` 이 같은 셈, 함께 고칠 것) · `caps`(막기를 켰을 때 CLI 옵션, 카드의 `caps`). 막기 검사는 `Store._card_budget` 이 카드를 더하는
+  잠금 안에서. 상한에 걸려 멈춘 것은 `aicli._BUDGET_RE` → 오류 `budget_cap` → 카드 `over_budget`. Claude 는 이때 `usage` 가 0 이라 `modelUsage` 를 읽는다. Haiku 5.5 는 입력 10만 토큰을 넘는 호출의 단가가 5배
+- AI 간 자문 · 토론: `devtrack/aicli.py` (세 CLI 공통 호출부 — `find_*` · `command` · `parse_*` · `call_many`) + `devtrack/ask.py`
   (질문 틀 `TEXT` ko · en, `read_files`, `split_items` · `summary`) + `Store.add_ask`. 질문은 명령줄에 싣지 않고(`ps`) 표준입력 · `--prompt-file` 로,
   빈 임시 폴더에서 도구를 끄고 부른다. `transient` 만 남은 시간 안에서 1회 재시도, 한도(`limit`) · 시간 초과는 그대로 끝.
   기록은 작업의 `asks` (Q-n) · `asks/Q-n.md` · `.json`(파일 발췌는 이름만), 파일을 실은 자문(`private`)은 발췌 · 답 · 오류 문구를
@@ -350,6 +353,8 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
 - 감독 모드 변경 후: 임시 데이터에서 `new --orchestrate`(누구나 · Muse 는 거절) → inbox · `start` · `show --brief` 의 `감독 모드` 줄, 카드 묶음 알림만 있는 inbox 에도 그 줄,
   웹 붙여 넣기 지시문 ↔ `mailbox.parse_issue` 왕복, 가짜 claude 의 `watch --claude` 로 맡김 → 메모 → `watch --fresh` → 묶음 알림이 이전 대화를 거치지 않고 새 대화를 여는지.
   실제 AI 로는 작은 연습 작업 하나만 (계획 → 카드 → 새 대화 → 통합 → 보고)
+- 선택표 · 예산(`routing.py`) 변경 후: 가짜 CLI 로 표를 고치면 `delegate` · `ask` 의 모델이 바뀌는지, 잘못된 표는 부르기 전에 오류, `--up` 세 번(등급 위 → 다른 AI → 거절) · 한도 실패(바로 다른 AI),
+  `--to auto` 의 순서, `budget` 의 기록만 · `--enforce`(거절되면 카드가 그대로) · CLI 상한 옵션, `usage <작업>` 의 카드별, 웹 게시판의 예산 줄(데모 T-0006)을 본다
 - 실행 감시(`runs.py`) 변경 후: 임시 데이터에서 `DEVTRACK_RUN_POLL=0.2` 로 줄이고 `--every 0.05 --stall 0.1` 같은 짧은 값으로
   성공(`--progress`) · 실패 · 출력 없이 쉬는 명령(멈춤 의심 → 다시 움직임 → 문제 닫힘, `runs --wait` exit 4 → 0) · `--no-wait` + `inbox --wait` 깨어남 ·
   `runs --stop` · 사용자 취소(명령 종료, 알림 없음) · 실행기 `kill -9` 뒤 `runs`(감시 끊김) · `--pid` · `--fg --watch` · 영어 작업 문구,

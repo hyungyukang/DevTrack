@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 try:
     import fcntl
@@ -1007,6 +1008,7 @@ class Store:
                 from . import cards as _cards
                 parent = self.load(card["task"])
                 self._card_room(parent, running_ok=False)
+                self._card_budget(parent, card["spec"]["budget"])
                 spec = dict(card["spec"], id=self._new_card_id(parent, card["spec"].get("id")), task=tid)
                 card_of, instruction = {"task": parent["id"], "card": spec["id"]}, _cards.task_text(parent, spec)
             ts = now()
@@ -2519,8 +2521,8 @@ class Store:
                 en="{} is card {} of {} — a card cannot delegate cards".format(t["id"], t["card_of"]["card"], t["card_of"]["task"]))
         have = t.get("cards") or []
         if cards_ok and len(have) >= _cards.MAX_CARDS:
-            raise DevTrackError("작업당 카드는 {}개까지입니다 — 더 나눠야 하면 계획을 사용자에게 승인받으세요 (devtrack request {} \"…\")".format(
-                _cards.MAX_CARDS, t["id"]), en="A task can have at most {} cards — ask the user to approve the plan (devtrack request {} "
+            raise DevTrackError("작업당 카드는 {}개까지입니다 — 끝난 카드를 --retry 로 다시 쓰거나, 나머지를 별도 작업으로 나누는 안을 사용자에게 물으세요 (devtrack request {} \"…\")".format(
+                _cards.MAX_CARDS, t["id"]), en="A task can have at most {} cards — reuse a finished card with --retry, or ask the user about splitting the rest into another task (devtrack request {} "
                                                "\"…\")".format(_cards.MAX_CARDS, t["id"]))
         active = [c["id"] for c in have if c["status"] in _cards.ACTIVE and not c.get("task")]
         if running_ok and len(active) >= _cards.MAX_RUNNING:
@@ -2540,12 +2542,79 @@ class Store:
                                 en="Card {} already exists — to run it again: devtrack delegate {} --retry {}".format(cid, t["id"], cid))
         return cid
 
+    def _enforce_default(self):
+        from . import routing
+        try:
+            return routing.load(self.root)["enforce"]
+        except (DevTrackError, OSError):  # 잘못 고친 표 때문에 다른 기록까지 막히지 않게
+            return False
+
+    def set_budget(self, tid, limit=None, enforce=None, off=False, author=None):
+        """작업 예산(카드 · 자문의 환산 토큰)을 정한다. enforce: 넘으면 막기 (None 은 그대로 — 처음이면 선택표의 값을 따름)."""
+        with self.edit(tid) as t:
+            if off:
+                if t.pop("budget", None):
+                    self._log(t, "작업 예산을 없앴습니다", author=author, meta={"budget": None})
+                return t
+            b = dict(t.get("budget") or {})
+            if limit:
+                b["limit"] = limit
+            if not b.get("limit"):
+                raise DevTrackError("작업 예산을 먼저 정하세요: devtrack budget {} 10M".format(t["id"]), en="Set a budget first: devtrack budget {} 10M".format(t["id"]))
+            if enforce is not None:
+                b["enforce"] = enforce
+            if b != t.get("budget"):
+                t["budget"] = b
+                self._log(t, "작업 예산: {}{}".format(_usage.fmt_tokens(b["limit"]), {True: " (넘으면 막음)", False: " (기록만)"}.get(b.get("enforce"), "")),
+                          author=author, meta={"budget": b["limit"]})
+            return t
+
+    @contextlib.contextmanager
+    def hold_budget(self, tid, answers, seconds):
+        """막기로 한 작업에서 자문 · 토론을 부르는 동안 답마다 ask_tokens 만큼 잡아 둔다 (모자라면 거절). 부르던 쪽이 죽어도 seconds 뒤에는 풀린다."""
+        from . import routing
+        table = routing.load(self.root)
+        key = None
+        if routing.balance(self.load(tid)) and routing.enforced(table, self.load(tid)):
+            with self.locked():
+                t = self.load(tid)
+                n = table["ask_tokens"] * answers
+                self._card_budget(t, n, ask=True)
+                if t.get("budget"):
+                    key, holds = uuid.uuid4().hex[:8], t["budget"].setdefault("holds", {})
+                    for k in [k for k, h in holds.items() if h["until"] <= time.time()]:
+                        del holds[k]
+                    holds[key] = {"n": n, "until": time.time() + seconds}
+                    self._save(t)
+        try:
+            yield
+        finally:
+            if key:
+                with self.locked():
+                    try:
+                        t = self.load(tid)
+                    except DevTrackError:  # 부르는 사이에 지워진 작업
+                        t = {}
+                    if ((t.get("budget") or {}).get("holds") or {}).pop(key, None):
+                        self._save(t)
+
+    def _card_budget(self, t, budget, ask=False):
+        """막기로 한 작업이면 남은 예산 안의 카드 · 자문만 받는다 (도는 것의 몫을 미리 뺀 나머지 — 같은 잠금이라 동시에 맡겨도 넘지 않는다)."""
+        from . import routing
+        b = routing.balance(t)
+        if b and budget > b["left"] and routing.enforced(routing.load(self.root), t):
+            raise DevTrackError(("{} 의 남은 예산보다 자문의 예상 몫({})이 큽니다 — {}. 사용자에게 예산을 물으세요" if ask else
+                                "{} 의 남은 예산보다 카드 예산({})이 큽니다 — {}. 카드 예산을 줄이거나 사용자에게 예산을 물으세요").format(
+                t["id"], _usage.fmt_tokens(budget), routing.balance_text(b, True)), en=("The estimate for this consultation" if ask else "The card budget") + " ({}) is over what is left of the task "
+                "budget ({}) — lower it or ask the user".format(_usage.fmt_tokens(budget), _usage.fmt_tokens(max(0, b["left"]))))
+
     def start_card(self, tid, spec, author=None, defer=False):
         """defer: 실행권 없이 '대기' 로만 둔다 — 여기서 띄울 수 없을 때 (runs.sandboxed), 기다리는 실행기의 cards.sweep 이 띄운다.
         카드를 만들고 실행권을 준다 → 카드 (띄우는 것은 cards.launch). spec: id (없으면 다음 번호를 여기서, 잠금 안에서 정한다) · wave · agent ·
         tier · model · effort · goal · inputs · done_when · budget · minutes · write. 별도 작업으로 맡기는 카드는 create_task(card=)."""
         with self.edit(tid) as t:
             self._card_room(t)
+            self._card_budget(t, spec["budget"])
             return copy.deepcopy(self._add_card(t, spec, author, defer))
 
     def _add_card(self, t, spec, author=None, defer=False):
@@ -2585,6 +2654,7 @@ class Store:
                 raise DevTrackError("{} 은(는) 이미 {}번 돌렸습니다 — 카드를 고쳐 새로 나누거나 사용자에게 물으세요".format(
                     card["id"], len(card["attempts"])), en="Card {} already ran {} times — rewrite it as a new card or ask the user".format(
                         card["id"], len(card["attempts"])))
+            self._card_budget(t, changes.get("budget", card["budget"]))
             card.update(changes, lost=0, status="queued", error=None, message=None, ended_at=None)
             self._open_wave(t, card)
             self._drop_result(card)
@@ -2632,7 +2702,7 @@ class Store:
             "every": 86400.0, "stall": card["minutes"] * 60.0 + 900, "progress": None, "cwd": self.root, "host": host, "watch": [],
             "author": author or t.get("agent")})
         card["attempts"].append({"n": n, "run": rid, "status": "running", "started_at": now(), "agent": card["agent"],
-                                 "model": card["model"], "effort": card["effort"]})
+                                 "model": card["model"], "effort": card["effort"], "tier": card.get("tier")})
         card.update(status="running", lease={"id": lid, "host": host, "pid": None, "started": None,
                                              "until": time.time() + _cards.lease_seconds()})
         self._log(t, _cards.texts(t)["started"].format(id=card["id"], wave=card["wave"], n=n, who=_cards.who(card),
@@ -2690,6 +2760,8 @@ class Store:
                     self._card_lost(t, card)
                 else:
                     status = out["status"]
+                    if out.get("error") == "budget_cap":  # 예산 상한(routing.caps)이 도중에 멈춤
+                        status = "over_budget"
                     if status == "done" and (out.get("usage") or {}).get("weighted", 0) > card["budget"]:
                         status = "over_budget"
                     self._publish_card(t, card, out, stage)
@@ -4399,6 +4471,7 @@ class Store:
             "activity": activity[:300],
             "reviews": reviews,
             "artifacts": artifacts,
+            "budget_enforce": self._enforce_default(),  # 작업에 따로 정하지 않았을 때 예산을 막는지 (routing.json)
             "models": models.catalog(),  # 웹의 모델 선택 목록 (Codex 는 이 컴퓨터의 Codex 가 받아 둔 목록)
             "mailbox": self.mailbox_info(),  # 정적 웹의 'GitHub 이슈로 보내기' (devtrack mailbox)
         }
@@ -4407,13 +4480,14 @@ class Store:
         return index
 
     def refresh_models(self):
-        """index.json 의 모델 목록(웹의 모델 선택)이 지금 목록과 다르면 index.json 을 다시 만든다 → 바꿨으면 True.
+        """index.json 의 모델 목록(웹의 모델 선택) · 예산을 막는지(routing.json)가 지금과 다르면 index.json 을 다시 만든다 → 바꿨으면 True.
         목록은 index.json 을 만들 때(기록을 저장할 때)만 읽으므로, Codex 가 모델 목록을 새로 받아도 다음 저장까지 웹에 나오지 않았다.
         기다리는 프로세스(watch · inbox --wait)가 Codex 의 목록 파일이 바뀌면 부르고, devtrack model --list 도 부른다."""
         cat = models.catalog()
         try:
             with open(self.index_path, encoding="utf-8") as fh:
-                if json.load(fh).get("models") == cat:
+                idx = json.load(fh)
+                if idx.get("models") == cat and idx.get("budget_enforce") == self._enforce_default():
                     return False
         except (OSError, ValueError, AttributeError):
             pass
@@ -4450,6 +4524,7 @@ class Store:
         os.makedirs(dest, exist_ok=True)
         if auth:  # 기록을 복사하기 전에 막는다
             access.write_site(dest, auth)
+        self.refresh_models()  # 선택표(routing.json)의 '막기' · 모델 목록을 고친 뒤 publish 만 해도 지금 값이 나가게
         mirror_tree(web_root, dest)
         write_versioned_index(web_root, dest)
         if not self.publish_is_root(dest):  # 기록 폴더가 곧 dest/data 이면 이미 그 자리에 있다

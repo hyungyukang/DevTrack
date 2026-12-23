@@ -44,13 +44,17 @@ def _demo_run(s, clk, tid, at, info, runner_host="login03"):
 
 def _demo_cards(s, clk, tid):
     """다른 AI 에게 맡긴 카드 — 실제 CLI 없이 기록만 (끝남 · 완료 기준 미달 · 도는 중)."""
+    from . import routing
+    table = routing.load()
+    s.set_budget(tid, 6000000, author="Claude")
     def give(at, cid, wave, agent, tier, goal, done_when, write="folder"):
         clk.at(at)
-        model, effort = _aicli.TIERS[tier][agent]
+        cell = table["tiers"][tier][agent]
+        model, effort = cell["model"], cell["effort"]
         return s.start_card(tid, {
             "id": cid, "wave": wave, "agent": agent, "tier": tier, "model": model, "effort": effort, "goal": goal,
             "inputs": ["/ccs/home/user/hip-solver/src/halo.cpp"], "done_when": done_when, "write": write,
-            "budget": _cards.BUDGETS[tier], "minutes": _cards.MINUTES[tier]}, author="Claude")
+            "budget": table["budgets"][tier], "minutes": table["minutes"][tier]}, author="Claude")
 
     def end(at, card, secs, weighted, text, error=None):
         clk.at(at)

@@ -1830,13 +1830,26 @@ function fmtDur(sec) {
 /** 다른 AI 에게 나눠 맡긴 카드 — 묶음마다 상태 · 담당 · 사용량 · 결과 (결과 보고는 누르면 펼침) */
 function cardsBoard(t) {
   const cards = t.cards || [];
-  if (!cards.length) return '';
+  if (!cards.length && !t.budget?.limit) return '';
   const act = cards.filter((c) => CARD_ACTIVE.includes(c.status)).length;
   const waves = [...new Set(cards.map((c) => c.wave))].sort((a, b) => b - a);
   return html`<section class="card cards-board">
     <div class="card-head"><h2>${icon('grid')} ${L('카드 게시판')}</h2><span class="muted">${act ? `${L('실행 중 {n}개', { n: act })} · ` : ''}${L('전체 {n}개', { n: cards.length })}</span></div>
+    ${budgetLine(t)}
     ${waves.map((w) => html`<div class="cb-wave">${L('묶음 {n}', { n: w })}</div>${cards.filter((c) => c.wave === w).map((c) => cardRow(t, c))}`)}
   </section>`;
+}
+
+/** 작업 예산 (devtrack budget) — routing.balance 와 같은 셈: 카드 · 자문이 쓴 것 + 도는 카드의 예산 */
+function budgetLine(t) {
+  const limit = t.budget?.limit;
+  if (!limit) return '';
+  const sum = (list) => (list || []).reduce((n, a) => n + (a.usage?.weighted || 0), 0);
+  const spent = (t.cards || []).reduce((n, c) => n + sum(c.attempts), 0) + (t.asks || []).reduce((n, q) => n + sum(q.answers), 0);
+  const held = (t.cards || []).filter((c) => CARD_ACTIVE.includes(c.status)).reduce((n, c) => n + c.budget, 0)
+    + Object.values(t.budget.holds || {}).reduce((n, h) => n + (h.until * 1000 > Date.now() ? h.n : 0), 0);
+  const left = limit - spent - held;
+  return html`<div class="run-check ${left < 0 ? 'stale' : ''}">${icon(left < 0 ? 'alert' : 'activity')} <span>${L('작업 예산 {n}', { n: fmtTok(limit) })} · ${L('쓴 것 {n}', { n: fmtTok(spent) })}${held ? ` · ${L('도는 몫 {n}', { n: fmtTok(held) })}` : ''} · ${left < 0 ? L('{n} 넘음', { n: fmtTok(-left) }) : L('남은 것 {n}', { n: fmtTok(left) })}${t.budget.enforce ?? state.index?.budget_enforce ? ` · ${L('넘으면 막음')}` : ''}</span></div>`;
 }
 
 function cardRow(t, c) {
