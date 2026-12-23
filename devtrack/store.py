@@ -1304,6 +1304,12 @@ class Store:
         except (OSError, ValueError):
             return []
 
+    def routing_tasks(self):
+        """선택표 변경을 묻고 정한 기록을 볼 작업: 지금 작업 + 지운 작업이 삭제 기록에 남긴 요청 (record.left_behind)."""
+        tasks = self.all_tasks()
+        live = {t["id"] for t in tasks}  # 삭제가 도중에 끊겨 아직 남은 작업은 그 작업의 것이 맞다
+        return tasks + [{"id": d["id"], "approvals": d["routing"]} for d in self.deleted_tasks() if d.get("routing") and d["id"] not in live]
+
     @staticmethod
     def _withdraw_pending(t, author, comment):
         """결정을 기다리던 승인 요청을 철회한다 (작업을 취소하거나 완료로 처리할 때). 철회한 ID 목록을 돌려준다."""
@@ -1379,7 +1385,8 @@ class Store:
             return t
 
     def delete_task(self, tid, author=None):
-        """작업과 결과물 파일을 완전히 지운다 (되돌릴 수 없음). 다른 작업의 연결도 정리한다."""
+        """작업과 결과물 파일을 완전히 지운다 (되돌릴 수 없음). 다른 작업의 연결도 정리한다. 선택표 변경을 묻고 정한 것만 삭제 기록에 남긴다."""
+        from . import record
         tid = normalize_task_id(tid)
         touched = []
         with self.locked():
@@ -1392,15 +1399,18 @@ class Store:
                     other["updated_at"] = now()
                     self._write_json(os.path.join(self.tasks_dir, other["id"], "task.json"), other)
                     touched.append(other["id"])
+            items = [d for d in self.deleted_tasks() if d.get("id") != tid]
+            items.append({"id": tid, "title": t["title"], "type": t["type"], "agent": t.get("agent"),
+                          "status": t["status"], "at": now(), "by": author, "ack": author != USER})
+            left = record.left_behind(t)
+            if left:
+                items[-1]["routing"] = left
+            self._write_json(self.deleted_path, {"deleted": items})  # 지우기 전에 — 도중에 끊겨도 결정과 쓴 번호가 남게
             shutil.rmtree(self.task_dir(tid))
             # 실행 출력(devtrack run) — 아직 돌던 실행기는 작업이 없어진 것을 보고 명령을 멈춘 뒤 끝난다
             shutil.rmtree(os.path.join(self.root, ".agent", "runs", tid), ignore_errors=True)
             shutil.rmtree(os.path.join(self.root, ".agent", "asks", tid), ignore_errors=True)
             shutil.rmtree(os.path.join(self.root, ".agent", "cards", tid), ignore_errors=True)
-            items = [d for d in self.deleted_tasks() if d.get("id") != tid]
-            items.append({"id": tid, "title": t["title"], "type": t["type"], "agent": t.get("agent"),
-                          "status": t["status"], "at": now(), "by": author, "ack": author != USER})
-            self._write_json(self.deleted_path, {"deleted": items})
             self.rebuild_index()
         if self.publish_dir and not self.publish_is_root():
             shutil.rmtree(os.path.join(self.publish_dir, "data", "tasks", tid), ignore_errors=True)
@@ -2711,6 +2721,7 @@ class Store:
                     card["id"], len(card["attempts"])), en="Card {} already ran {} times — rewrite it as a new card or ask the user".format(
                         card["id"], len(card["attempts"])))
             self._card_budget(t, changes.get("budget", card["budget"]))
+            self._keep_verdict(card)
             card.update(changes, lost=0, status="queued", error=None, message=None, ended_at=None)
             if card.get("verify"):
                 self._aim_verify(t, card)
@@ -2725,6 +2736,17 @@ class Store:
             except OSError as e:
                 sys.stderr.write("[devtrack] {} {} 의 앞선 결과를 정리하지 못함 (일꾼이 시작할 때 다시): {}\n".format(t["id"], card["id"], e))
             return copy.deepcopy(card)
+
+    @staticmethod
+    def _keep_verdict(card):
+        """시도마다 판정을 적기 전에 끝난 검증 카드: 다시 돌리면 카드의 of · verdict 가 바뀌므로 그 전에 마지막 시도로 옮긴다 (실적표 record.py 가 읽음).
+        시도에 이미 적힌 값은 '판정 없음'(None)이라도 그대로 둔다."""
+        from . import routing
+        if card.get("verify") and card["attempts"]:
+            a = card["attempts"][-1]
+            a.setdefault("of", card.get("of"))
+            if routing.settled(a):
+                a.setdefault("verdict", card.get("verdict"))
 
     def claim_card(self, tid, cid):
         """대기로 돌아간 카드의 실행권을 받는다 → 카드, 자리가 없거나 다른 쪽이 먼저 받았으면 None."""
@@ -2761,6 +2783,8 @@ class Store:
             "author": author or t.get("agent")})
         card["attempts"].append({"n": n, "run": rid, "status": "running", "started_at": now(), "agent": card["agent"],
                                  "model": card["model"], "effort": card["effort"], "tier": card.get("tier")})
+        if card.get("verify"):  # 어느 시도를 보는지 — 끊겨도 남게 시작할 때 적는다. 판정은 finish_card 가 (실적표 record.py)
+            card["attempts"][-1]["of"] = card["of"]
         card.update(status="running", lease={"id": lid, "host": host, "pid": None, "started": None,
                                              "until": time.time() + _cards.lease_seconds()})
         self._log(t, _cards.texts(t)["started"].format(id=card["id"], wave=card["wave"], n=n, who=_cards.who(card),
@@ -2827,6 +2851,8 @@ class Store:
                     if status == "done" and (out.get("usage") or {}).get("weighted", 0) > card["budget"]:
                         status = "over_budget"
                     self._publish_card(t, card, out, stage)
+                    if card.get("verify"):  # 다시 돌리면 카드의 판정은 지워지므로 시도에도 남긴다 (실적표 record.py)
+                        a.update(of=card["of"], verdict=card.get("verdict"))  # of 는 예전 코드로 도는 실행기가 시작한 시도에는 없다
                     self._close_card(t, card, status, out.get("error"), out.get("message"))
                 sessions = _usage.with_asks((t.get("usage") or {}).get("sessions"), t)
                 if sessions:
@@ -2899,6 +2925,16 @@ class Store:
             self._ask_run_stop(t, _runs.find_run(t, card["attempts"][-1]["run"]), author)
             save()
             return "running"
+
+    def set_card_kind(self, tid, cid, kind, author=None):
+        """카드의 일의 종류(routing.KINDS)를 고쳐 적는다 — 실적표의 짐작이 틀렸을 때. 검증 카드(--verify)는 늘 '검증' 이다."""
+        from . import cards as _cards
+        with self._card_edit(tid) as (t, save):
+            card = _cards.find_card(t, cid)
+            if card.get("verify"):
+                raise DevTrackError("{} 은(는) 검증 카드라 종류가 늘 '검증' 입니다".format(card["id"]), en="{} is a verification card, so its kind is always verify".format(card["id"]))
+            card["kind"] = kind
+            save()
 
     def _card_task(self, t, card):
         """작업으로 맡긴 카드의 (작업, 상태). 없거나, 만들다 실패해 같은 번호를 다른 작업이 쓰고 있으면 (None, "deleted")."""
@@ -4001,6 +4037,8 @@ class Store:
             raise DevTrackError("승인되지 않은 요청입니다 ({}: {})".format(aid, ap["status"]))
         if ap.get("applied"):
             raise DevTrackError("이미 적용된 요청입니다 (commit {})".format(ap["applied"].get("commit", "")[:10]))
+        if ap.get("routing"):
+            return self._apply_routing(tid, aid, force, dry_run, author)
         action = ap.get("action") or {}
         if action.get("type") != "git_commit_push":
             raise DevTrackError("실행할 작업(commit/push)이 연결되지 않은 승인 요청입니다")
@@ -4039,6 +4077,79 @@ class Store:
                           meta={"commit": result["commit"], "branch": result["branch"],
                                 "remote_url": action.get("remote_url")})
         return result
+
+    def request_routing(self, tid, table, changes, patch, again=False, author=None):
+        """실적표의 선택표 변경 제안 한 묶음(record.by_slot)을 승인 요청으로 올린다 → 승인 요청. 표는 아직 그대로다. table: 제안을 계산할 때 읽은 표 —
+        요청에 적는 근거와 적용할 때 견주는 값(base)이 같은 표에서 나오게, 그사이 바뀌었으면 거절한다.
+        같은 변경이 결정 · 적용을 기다리거나 전에 거절됐으면 거절한다 (거절된 것은 again 이면 다시 묻는다. 승인됐지만 표가 바뀌어 적용할 수 없게 된 것은 새로 묻는다)."""
+        from . import record, routing
+        kind, tier = changes[0]["kind"], changes[0]["tier"]
+        base = routing.slot(table, kind, tier, record.priced(changes))
+        with self.edit(tid) as t:
+            table = routing.load(self.root)
+            if routing.slot(table, kind, tier, base["usd"]) != base:
+                raise DevTrackError("제안을 계산하는 사이 선택표의 이 칸({} · {})이 바뀌었습니다 — 다시 실행하세요".format(routing.KINDS[kind], tier),
+                                    en="This part of the routing table ({}, {}) changed while the proposal was being worked out — run it again".format(kind, tier))
+            if t["status"] in ("done", "cancelled"):
+                raise DevTrackError("{} 은(는) {} 작업입니다 — 진행 중인 작업에서 제안하세요".format(t["id"], STATUSES[t["status"]]),
+                                    en="{} is {} — propose from an open task".format(t["id"], t["status"]))
+            tasks = self.routing_tasks()
+            old = record.asked(tasks, patch)
+            state = old[1]["status"] if old else None
+            gone = bool(old) and record.stale(table, old[1])
+            if gone and state == "pending":
+                raise DevTrackError("같은 변경을 물은 요청이 결정을 기다리는데, 그 뒤 선택표가 바뀌어 승인돼도 적용할 수 없습니다: {0} {1} — devtrack withdraw {0} {1} 로 거둔 뒤 다시 제안하세요".format(old[0], old[1]["id"]),
+                                    en="A request for the same change is still waiting, but the routing table changed since, so it could not be applied: {0} {1} — take it back with devtrack withdraw {0} {1}, then propose again".format(old[0], old[1]["id"]))
+            gone = gone and state == "approved"
+            if state in ("pending", "approved") and not gone:
+                raise DevTrackError("같은 변경이 이미 {}: {} {}".format("결정을 기다립니다" if state == "pending" else "승인됐습니다 (devtrack apply 로 적용)", old[0], old[1]["id"]),
+                                    en="The same change is already {}: {} {}".format("waiting for a decision" if state == "pending" else "approved (use devtrack apply)", old[0], old[1]["id"]))
+            if old and not again and not gone:
+                raise DevTrackError("사용자가 전에 받아들이지 않은 변경입니다: {} — 다시 묻기로 했으면 --again".format(record.ref(old)), en="The user did not accept this change before: {} — add --again to ask once more".format(record.ref(old, True)))
+            lang = _lang.task_lang(t)
+            title, text = record.request_text(table, changes, patch, lang)
+            if old:
+                T = record.TEXT["en" if lang == "en" else "ko"]
+                text += "\n\n" + T["before"].format(state=state.replace("_", " ") if lang == "en" else DECISION_LABEL[state], ref=record.ref(old, lang == "en")) + (T["gone"] if gone else "")
+            return self._append_approval(t, {
+                "id": self._next(t, "A"), "title": title, "description": text, "kind": "general", "status": "pending", "created_at": now(), "author": author or t.get("agent"),
+                "artifacts": [], "routing": {"kind": kind, "tier": tier, "patch": patch, "base": base, "seq": record.next_seq(tasks)}}, author)
+
+    def _apply_routing(self, tid, aid, force, dry_run, author):
+        """승인된 선택표 변경을 기록 폴더의 routing.json 에 더한다. 요청한 뒤 제안이 기댄 값(그 종류 · 등급의 칸 · 견준 단가)이 바뀌었으면 거절 (--force 면 지금 표에 더함).
+        같은 변경을 뒤에 다시 물었으면 그쪽 결정을 따른다 (force 라도, 그 작업을 지웠어도). 되돌리는 방법은 적용 직전의 파일에서 만들어 진행 기록에 남긴다.
+        선택표를 쓰기 전에 이전 값(routing.applying)을 먼저 저장한다 — 쓴 뒤 작업 기록을 저장하지 못하고 끊겨도, 다시 실행하면 그 값으로 마무리한다."""
+        from . import record, routing
+        with self.edit(tid) as t:
+            ap = self._find(t["approvals"], aid, "승인 요청")
+            info = ap["routing"]
+            if ap["status"] != "approved" or info.get("applied"):
+                raise DevTrackError("이미 적용했거나 승인되지 않은 요청입니다 ({})".format(aid), en="Already applied, or not approved ({})".format(aid))
+            last = record.asked(self.routing_tasks(), info["patch"], applied=True)
+            if last and (last[0], last[1]["id"]) != (t["id"], ap["id"]):
+                raise DevTrackError("같은 변경을 뒤에 다시 물었습니다: {} — 그 요청의 결정을 따르세요".format(record.ref(last)),
+                                    en="The same change was asked again later: {} — follow the decision on that request".format(record.ref(last, True)))
+            before, data = routing.patched(self.root, info["patch"])
+            half = info.get("applying")
+            wrote = bool(half) and before == data  # 선택표는 썼는데 적용 표시를 남기지 못하고 끊김 → 마무리만
+            if not wrote and record.stale(routing.load(self.root), ap) and not force:
+                raise DevTrackError("승인을 요청한 뒤 선택표({})의 이 칸이나 견준 단가가 바뀌었습니다 — devtrack route 로 다시 보고 새로 제안하거나(route --propose), 사용자가 확인했으면 --force 로 더하세요".format(routing.override_path(self.root)),
+                                    en="This part of the routing table, or a price used in the comparison, changed after the request — check devtrack route and propose again (route --propose), or add it with --force once the user has confirmed")
+            was = record.prior(before, info["patch"], half and half["was"])
+            undo = record.undo_text(was, info["patch"], _lang.task_lang(t))
+            out = {"routing": True, "path": routing.override_path(self.root), "table": data, "undo": undo, "dry_run": dry_run}
+            if not dry_run:
+                if not wrote:
+                    info["applying"] = {"at": now(), "by": author, "was": was}
+                    self._save(t)
+                    self._write_json(out["path"], data)
+                info.pop("applying")
+                info["applied"] = {"at": now(), "by": author}
+                ap["agent_ack"] = True
+                self._log(t, "선택표 변경 적용: " + ap["title"], kind="success", author=author, ref=aid, detail="`{}`\n\n{}".format(json.dumps(info["patch"], ensure_ascii=False), undo))
+        if not dry_run:
+            self.refresh_models()
+        return out
 
     def ack_decision(self, tid, aid):
         aid = normalize_item_id(aid, "A")
@@ -4111,7 +4222,7 @@ class Store:
                 if ap["status"] != "pending" and ap.get("agent_ack") is False:
                     items.append(dict(base, type="decision", id=ap["id"], approval_title=ap["title"],
                                       decision=ap["status"], comment=ap.get("comment", ""),
-                                      has_action=bool(ap.get("action")), selected=ap.get("selected"),
+                                      has_action=bool(ap.get("action") or ap.get("routing")), selected=ap.get("selected"),
                                       selected_labels=_choice_labels(ap), ts=ap.get("decided_at")))
         for d in self.deleted_tasks():
             if d.get("ack") is False and (not task or d.get("id") == task) and agent_matches(d.get("agent"), agent):

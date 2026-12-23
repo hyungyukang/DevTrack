@@ -84,6 +84,15 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
 - 선택표 · 예산: `devtrack/routing.py` + 기본값 `devtrack/routing.json` ← 기록 폴더의 `routing.json` (바꿀 칸만, 모르는 칸 · 잘못된 값은 오류). `aicli.pick(table, …)` · `delegate` 가 부를 때마다 읽음 (`devtrack tiers`).
   `choose`(`--to auto`) · `raise_card`(`--retry --up`, 카드의 `raises`) · `balance`(작업의 `budget` — 웹 `budgetLine` 이 같은 셈, 함께 고칠 것) · `caps`(막기를 켰을 때 CLI 옵션, 카드의 `caps`). 막기 검사는 `Store._card_budget` 이 카드를 더하는
   잠금 안에서. 상한에 걸려 멈춘 것은 `aicli._BUDGET_RE` → 오류 `budget_cap` → 카드 `over_budget`. Claude 는 이때 `usage` 가 0 이라 `modelUsage` 를 읽는다. Haiku 5.5 는 입력 10만 토큰을 넘는 호출의 단가가 5배
+- 실적표: `devtrack/record.py` (`devtrack route --stats · --rows · --propose T`). 따로 쌓는 파일 없이 카드의 시도 기록에서 그때그때 뽑는다(`rows` — 끝난 시도 하나가 한 줄). 일의 종류는 `routing.KINDS`
+  (`delegate --kind` · `cards T C --kind` → 카드의 `kind`, 없으면 `kind_of` 가 짐작), AI 탓이 아닌 실패는 `routing.NOT_AI`(카드에 새 오류를 더하면 여기 드는지 볼 것), 검증 판정은 검증 카드의 시도에 적힌 `of`(시작할 때, `_give_lease`) · `verdict`(끝날 때) 로 찾고, 세지 않는 시도(끊김 · 중지 · 한도)는 앞선 판정을 지우지 않는다
+  (시도에 적기 전에 끝난 카드는 다시 돌리기 직전에 `_keep_verdict` 가 카드의 값을 마지막 시도로 옮긴다 — `retry_card` 가 카드를 고치기 전에).
+  통과에는 '완료였지만 다시 맡긴 것' 을 넣지 않는다. 제안은 종류 × 등급 안에서 첫 시도끼리만 (`better`: 둘 다 `RECORD_MIN` 건 이상 · 더 쌈 · 통과율이 같거나 높음 — 약하게 하지 말 것). Claude 의 다른 모델끼리는 `claude_input_usd` 의 단가를 곱해 견주고, 한쪽이라도 단가를 모르면 견주지 않는다(`_costs` 가 None — 짝마다 다른 자로 재면 추천이 돌고 돈다).
+  적용은 승인 요청의 `routing`(`patch` · 제안이 기댄 값 `base` = `routing.slot`: 그 종류 · 등급의 칸과 견준 Claude 단가) → `apply_approval` → `Store._apply_routing` 만. `base` 는 **제안을 계산한 표**에서 나오고, 등록할 때(잠금 안) · 적용할 때 지금 표와 다르면 거절한다.
+  승인됐지만 `record.stale` 인 요청은 새 요청을 막지 않으며, 같은 변경을 뒤에 다시 물었으면 앞 승인은 `--force` 로도 적용되지 않는다(`record.asked` — 마지막 요청의 결정만 유효. 차례는 시각이 아니라 등록할 때 잠금 안에서 매긴 `seq`).
+  작업을 지워도 물은 기록(`record.left_behind` — 거절 · 적용한 결정은 그대로, 더는 정하거나 적용할 수 없는 것은 `withdrawn`)은 `.deleted.json` 의 그 항목 `routing` 에 남으므로, `asked` · `next_seq` 에는 `all_tasks()` 가 아니라 `Store.routing_tasks()` 를 넘길 것. 삭제 기록은 폴더를 지우기 **전에** 쓴다.
+  되돌리는 방법은 요청이 아니라 **적용할 때** 바로 전의 파일 내용으로 만들어 진행 기록에 남긴다(`record.undo_text` — 요청 뒤에 적힌, 기본값과 같은 칸도 돌려놓게).
+  적용은 이전 값(`routing.applying.was`, `record.prior`)을 작업에 저장 → 선택표 쓰기 → `applied` 저장 — 순서를 바꾸지 말 것 (도중에 끊겨도 `apply` 를 다시 부르면 그 값으로 마무리). 바뀌는 곳은 표의 `kinds`(종류 · 등급마다 AI 칸 · `first`)이고 `routing.for_kind` 가 그 종류의 카드에만 덮는다 (모델 · 강도를 직접 정해 등급이 없는 카드는 기본 표 — `cmd_delegate` 의 `plain`)
 - AI 간 자문 · 토론: `devtrack/aicli.py` (세 CLI 공통 호출부 — `find_*` · `command` · `parse_*` · `call_many`) + `devtrack/ask.py`
   (질문 틀 `TEXT` ko · en, `read_files`, `split_items` · `summary`) + `Store.add_ask`. 질문은 명령줄에 싣지 않고(`ps`) 표준입력 · `--prompt-file` 로,
   빈 임시 폴더에서 도구를 끄고 부른다. `transient` 만 남은 시간 안에서 1회 재시도, 한도(`limit`) · 시간 초과는 그대로 끝.

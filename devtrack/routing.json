@@ -20,6 +20,7 @@
   "ask_tokens": 50000,
   "minutes": {"small": 15, "medium": 40, "large": 60},
   "order": ["Codex", "Claude", "Muse"],
+  "kinds": {},
   "enforce": false,
   "claude_input_usd": {"claude-haiku-5-5": 0.5, "claude-sonnet-5-6": 2, "claude-opus-5-6": 4, "claude-fable-5-2": 8},
   "muse_step_tokens": 15000

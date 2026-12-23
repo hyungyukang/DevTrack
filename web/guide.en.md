@@ -518,6 +518,9 @@ For a large task, the AI in charge can split the work into pieces (cards) and ha
   The verdict (**Pass** or **Mismatch**) shows on both cards, and **Result** opens the verdict report and its evidence files. If the AIs cannot settle a mismatch, you get an approval request.
 - **Over budget** means the card used more tokens than planned. Its result is still there.
 - **Which model runs**: the AI only picks a tier (small, medium, large); the routing table decides the model and effort. See it with `devtrack tiers`. To change it, put just the cells you want to change in `routing.json` in the data folder; it takes effect at once.
+- **Track record**: `devtrack route --stats` shows, for each kind of work (implementation, review, analysis, writing …) and model, how often cards pass the first time and what one pass costs. When two models each have at least 5 cards of the same kind and tier, and
+  the other one is cheaper with an equal or higher pass rate, the AI asks you to change the routing table in an **approval request**. It shows the evidence and the exact cells. Nothing changes until you approve, and only cards of that kind and tier are affected. Once applied, how to undo it is recorded in that task's activity log.
+  If the routing table or a price used in the comparison changes after you approve but before it is applied, the change is not made and the AI asks again with new evidence. A change you turned down stays turned down even if you delete that task, so an earlier approval cannot bring it back.
 - **Budget**: each card has a budget by tier (weighted tokens). Set one for the whole task with `devtrack budget T-0012 10M` and the board shows what is left. By default it is only recorded; with `--enforce`, cards that
   would go over are refused. Only cards and consultations count — the delegating AI's own conversation is in `devtrack usage T-0012`.
 - **To stop a card**: the **Stop** button on the local server (live) page, or `devtrack cards T-0012 C3 --stop`. Cancelling the task stops its cards too.
@@ -572,7 +575,7 @@ Use the buttons at the top right of the task detail page.
 |---|---|---|
 | **Mark as done** | Sets the status to 'Done' (100 %) even if the work is unfinished. Use it when you finished the rest yourself or no more work is needed. Records and artifacts stay, and approval requests still waiting for a decision are withdrawn (a commit request is not committed). You can leave a note | Records are kept |
 | **Cancel task** | Sets the status to 'Cancelled' and removes it from the in-progress list. Records and artifacts stay, and approval requests still waiting for a decision are withdrawn | **Resume task** |
-| **Delete** | Erases **everything** — records, artifact files and approval requests. Links from other tasks are removed too | Not possible |
+| **Delete** | Erases **everything** — records, artifact files and approval requests (only what was asked and decided about routing changes stays in the deletion record — 7-2). Links from other tasks are removed too | Not possible |
 
 - Clicking Delete opens a **confirmation dialog**; the **Delete permanently** button works only after you type the task ID (e.g. `T-0003`) exactly.
 - Each of them sends the assigned AI a notice to stop this task. When it stops depends on how the AI is working.
@@ -1383,6 +1386,7 @@ Commands you use yourself:
 | `devtrack ask` · `council` | The AI asks another AI (Claude, Codex or Muse) a short question mid-task, or asks several at once and compares their answers. Questions and answers appear in the activity log, and the tokens used in the **AI token usage** card as `devtrack ask · Consult`. Answers to questions sent with files are not shown on the web, because they may repeat the files. The question is sent to that AI's provider |
 | `devtrack delegate` · `cards` | The AI splits work into cards for other AIs · see their state and results — `cards T-0012 --wave 1` reports · `cards T-0012 C3 --stop` stop one · `delegate T-0012 --verify C3` have another AI verify a result (7-2). To hand over the splitting too, use supervisor mode (`new --orchestrate`, 7-3) |
 | `devtrack tiers` · `budget` | Show the model and effort for each tier · show or set a task budget (`budget T-0012 10M`, block when exceeded: `--enforce`) (7-2) |
+| `devtrack route --stats` | Track record: pass rate and cost per pass for each kind of work and model, with proposed routing changes (one line per card run: `--rows`, ask for approval: `--propose T-0012`) (7-2) |
 | `devtrack runs` | See commands running under `devtrack run` — `runs T-0012 R-1` summary · `--log 80` last output · `--stop` stop it (7-1) |
 | `devtrack watch --claude` | Handle instructions sent to Claude on the web, with each task's model (6-1) |
 | `devtrack watch --fresh T-0012` | Start the task's next input in a new conversation that reads the handoff note instead of the old conversation (saves tokens on long tasks; if the note is out of date the old conversation updates it first; `--off` cancels; 6-1) |

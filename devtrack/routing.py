@@ -9,6 +9,8 @@
 - claude_input_usd: 막을 때 환산 토큰을 --max-budget-usd 로 바꾸는 입력 단가 (100만 토큰당 달러, 2026-12 공식 가격표. Haiku 5.5 는 입력이 10만을
   넘는 호출의 비싼 단가 — 싼 단가로 재면 예산보다 훨씬 일찍 멈춘다)
 - muse_step_tokens: 막을 때 환산 토큰을 --max-model-steps 로 바꾸는 한 걸음의 어림값
+- kinds: 일의 종류(KINDS)마다 다르게 할 칸 {"review": {"medium": {"first": "Claude", "Codex": {"model": …, "effort": …}}}} — 그 종류 · 등급의 카드에만
+  (for_kind). first 는 --to auto 가 먼저 고를 AI. 실적표의 제안(record.py)이 승인되면 여기에 적힌다. 자문 · 토론은 종류가 없어 보지 않는다
 """
 
 import copy
@@ -24,6 +26,8 @@ FILE = "routing.json"
 BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), FILE)
 LIMIT_HOURS = 5     # 구독 한도에 걸린 AI 를 뒤로 미루는 시간 (그 뒤 성공했으면 바로 풀림)
 RECORD_MIN = 5      # 실적을 견주려면 같은 등급에서 끝난 시도가 이만큼은 있어야 한다
+KINDS = {"code": "구현", "review": "리뷰", "verify": "검증", "analysis": "분석", "writing": "글쓰기", "search": "조사", "other": "기타"}  # 일의 종류 (delegate --kind)
+NOT_AI = ("limit", "budget_cap", "missing", "spawn", "worktree", "target", "inputs_moved")  # AI 의 실적으로 치지 않는 실패
 
 
 def _bad(path, why, en):
@@ -44,7 +48,7 @@ def _read(path):
 def _merge(base, over, path, at=""):
     for k, v in over.items():
         name = at + k
-        if k not in base and at != "claude_input_usd.":
+        if k not in base and at not in ("claude_input_usd.", "kinds."):
             raise _bad(path, "모르는 칸 '{}' (있는 칸: {})".format(name, ", ".join(sorted(base))),
                        "unknown key '{}' (known: {})".format(name, ", ".join(sorted(base))))
         if isinstance(base.get(k), dict):
@@ -59,18 +63,41 @@ def _number(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and 0 < x < float("inf")
 
 
+def _check_cell(ai, cell, at, path):
+    if not isinstance(cell, dict) or set(cell) != {"model", "effort"} or not all(isinstance(cell[k], str) and cell[k].strip() for k in cell):
+        raise _bad(path, at + " 의 model · effort 는 이름이어야 합니다", at + ": model and effort must be names")
+    try:
+        cell["model"], cell["effort"] = aicli.check_spec(ai, cell["model"], cell["effort"])
+    except DevTrackError as e:
+        raise _bad(path, "{} — {}".format(at, e), "{} — {}".format(at, e.en or e))
+    if not cell["model"] or not cell["effort"]:  # 'default' 처럼 '정하지 않음' 을 뜻하는 말
+        raise _bad(path, at + " 의 model · effort 는 실제 이름이어야 합니다 (default 는 안 됨)", at + ": model and effort must be real names, not default")
+
+
+def _check_kinds(table, path):
+    def known(at, d, names):
+        if not isinstance(d, dict):
+            raise _bad(path, "'{}' 은(는) {{ }} 여야 합니다".format(at), "'{}' must be an object".format(at))
+        for k in d:
+            if k not in names:
+                raise _bad(path, "모르는 칸 '{}.{}' (있는 칸: {})".format(at, k, ", ".join(names)), "unknown key '{}.{}' (known: {})".format(at, k, ", ".join(names)))
+    known("kinds", table["kinds"], list(KINDS))
+    for kind, tiers in table["kinds"].items():
+        known("kinds." + kind, tiers, NAMES)
+        for tier, cells in tiers.items():
+            at = "kinds.{}.{}".format(kind, tier)
+            known(at, cells, ["first"] + list(aicli.AIS))
+            for ai, cell in cells.items():
+                if ai != "first":
+                    _check_cell(ai, cell, at + "." + ai, path)
+                elif cell not in table["order"]:
+                    raise _bad(path, "{}.first 는 order 에 있는 AI 여야 합니다 ({})".format(at, " · ".join(table["order"])), "{}.first must be one of the AIs in order ({})".format(at, ", ".join(table["order"])))
+
+
 def _check(table, path):
     for tier in NAMES:
         for ai, cell in table["tiers"][tier].items():
-            at = "tiers.{}.{}".format(tier, ai)
-            if not all(isinstance(cell[k], str) and cell[k].strip() for k in ("model", "effort")):
-                raise _bad(path, at + " 의 model · effort 는 이름이어야 합니다", at + ": model and effort must be names")
-            try:
-                cell["model"], cell["effort"] = aicli.check_spec(ai, cell["model"], cell["effort"])
-            except DevTrackError as e:
-                raise _bad(path, "{} — {}".format(at, e), "{} — {}".format(at, e.en or e))
-            if not cell["model"] or not cell["effort"]:  # 'default' 처럼 '정하지 않음' 을 뜻하는 말
-                raise _bad(path, at + " 의 model · effort 는 실제 이름이어야 합니다 (default 는 안 됨)", at + ": model and effort must be real names, not default")
+            _check_cell(ai, cell, "tiers.{}.{}".format(tier, ai), path)
         for part in ("budgets", "minutes"):
             if not _number(table[part][tier]):
                 raise _bad(path, "{}.{} 은(는) 0보다 큰 수여야 합니다".format(part, tier), "{}.{} must be a positive number".format(part, tier))
@@ -84,6 +111,7 @@ def _check(table, path):
         raise _bad(path, "enforce 는 true · false 입니다", "enforce must be true or false")
     if not all(_number(x) for x in list(table["claude_input_usd"].values()) + [table["muse_step_tokens"], table["ask_tokens"]]):
         raise _bad(path, "claude_input_usd · muse_step_tokens · ask_tokens 는 0보다 큰 수여야 합니다", "claude_input_usd, muse_step_tokens and ask_tokens must be positive numbers")
+    _check_kinds(table, path)
     return table
 
 
@@ -109,6 +137,43 @@ def load(root=None):
     return _check(table, BASE)
 
 
+def for_kind(table, kind):
+    """이 종류의 카드가 쓸 표: kinds 의 칸을 덮고, first({등급: 먼저 맡길 AI})를 더한 사본."""
+    out = dict(copy.deepcopy(table), first={})
+    for tier, cells in table["kinds"].get(kind, {}).items():
+        for ai, cell in cells.items():
+            if ai == "first":
+                out["first"][tier] = cell
+            else:
+                out["tiers"][tier][ai] = dict(cell)
+    return out
+
+
+def slot(table, kind, tier, priced=()):
+    """제안이 기댄 값 — 이 종류 · 등급의 카드가 지금 쓰는 AI 마다의 모델 · 강도와 먼저 맡길 AI, 값으로 견준 Claude 모델(record.priced)의 단가. 물은 뒤 바뀌지 않았는지 볼 때."""
+    mine = for_kind(table, kind)
+    return dict({ai: dict(cell) for ai, cell in mine["tiers"][tier].items()}, first=mine["first"].get(tier) or table["order"][0],
+                usd={m: table["claude_input_usd"].get(m) for m in priced})
+
+
+def patched(root, patch):
+    """기록 폴더의 routing.json 에 바꿀 칸을 더한다 → (지금 내용, 그대로 쓰면 되는 새 내용). 다시 읽을 수 없는 표가 되면 오류."""
+    def lay(base, over):
+        for k, v in over.items():
+            if isinstance(v, dict) and isinstance(base.get(k), dict) and not set(v) <= {"model", "effort"}:
+                lay(base[k], v)
+            else:
+                base[k] = copy.deepcopy(v)
+        return base
+    path = override_path(root)
+    before = _read(path) if os.path.exists(path) else {}
+    data = lay(copy.deepcopy(before), patch)
+    table = _read(BASE)
+    _merge(table, copy.deepcopy(data), path)
+    _check(table, path)
+    return before, data
+
+
 # ---------------------------------------------------------------- 누구에게
 def _ago(ts, hours):
     try:
@@ -117,13 +182,22 @@ def _ago(ts, hours):
         return False
 
 
+def settled(attempt):
+    """끝까지 돈 카드 시도인가 — 도는 것과, 중지 · 끊김처럼 AI 탓이 아닌 것은 아니다."""
+    return bool(attempt.get("ended_at")) and attempt.get("status") not in ("running", "lost", "stopped")
+
+
+def succeeded(attempt):
+    return attempt.get("status") in ("done", "over_budget") and not attempt.get("error")
+
+
 def _tries(tasks):
-    """모든 작업의 끝난 카드 시도 · 자문: (끝난 때, AI, 등급, 오류, 성공). 중지 · 끊김처럼 AI 탓이 아닌 것은 뺀다."""
+    """모든 작업의 끝난 카드 시도 · 자문: (끝난 때, AI, 등급, 오류, 성공)."""
     for t in tasks:
         for c in t.get("cards") or []:
             for a in c.get("attempts") or []:
-                if a.get("ended_at") and a.get("status") not in ("running", "lost", "stopped"):
-                    yield a["ended_at"], a.get("agent"), a.get("tier"), a.get("error"), a.get("status") in ("done", "over_budget") and not a.get("error")
+                if settled(a):
+                    yield a["ended_at"], a.get("agent"), a.get("tier"), a.get("error"), succeeded(a)
         for q in t.get("asks") or []:
             for a in q.get("answers") or []:
                 yield q.get("ts"), a.get("ai"), None, a.get("error"), bool(a.get("ok"))
@@ -139,11 +213,11 @@ def limited(tasks):
 
 
 def record(tasks, tier):
-    """{AI: 성공률} — 같은 등급의 끝난 카드가 RECORD_MIN 번 넘는 AI 만 (한도 · 예산 상한 · CLI 없음은 뺌 —
+    """{AI: 성공률} — 같은 등급의 끝난 카드가 RECORD_MIN 번 넘는 AI 만 (한도 · 예산 상한 · CLI 없음 등 NOT_AI 는 뺌 —
     상한은 막기를 켰을 때 Claude · Muse 에만 걸려 견줄 수 없다)."""
     n = {}
     for _, ai, tr, err, ok in _tries(tasks):
-        if tr == tier and err not in ("limit", "budget_cap", "missing", "spawn", "worktree"):
+        if tr == tier and err not in NOT_AI:
             got = n.setdefault(ai, [0, 0])
             got[0] += ok
             got[1] += 1
@@ -159,7 +233,7 @@ def _installed(ai):
 
 
 def choose(table, tasks, task, tier, avoid=()):
-    """맡길 AI → (AI, 까닭). 뺄 AI(검증이면 만든 AI)를 빼고 → 한도에 안 걸린 쪽 → 그 등급의 실적(10%p 단위) → 이 작업에서 덜 맡은 쪽 → order 차례."""
+    """맡길 AI → (AI, 까닭). 뺄 AI(검증이면 만든 AI)를 빼고 → 한도에 안 걸린 쪽 → 이 종류에서 먼저 맡기기로 승인된 쪽(for_kind 의 first) → 그 등급의 실적(10%p 단위) → 이 작업에서 덜 맡은 쪽 → order 차례."""
     pool = [ai for ai in table["order"] if ai not in avoid and _installed(ai)]
     if not pool:
         raise DevTrackError("맡길 수 있는 AI 가 없습니다 (뺀 AI: {})".format(" · ".join(avoid) or "없음"),
@@ -167,10 +241,12 @@ def choose(table, tasks, task, tier, avoid=()):
     held, rate = limited(tasks), record(tasks, tier)
     if not all(ai in rate for ai in pool):
         rate = {}  # 견줄 만큼 쌓이지 않은 AI 가 있으면 실적으로 고르지 않는다
+    lead = (table.get("first") or {}).get(tier)
     load_ = {ai: sum(c["agent"] == ai for c in task.get("cards") or []) for ai in pool}
-    best = min(pool, key=lambda ai: (ai in held, -round(rate.get(ai, 0), 1), load_[ai], table["order"].index(ai)))
+    best = min(pool, key=lambda ai: (ai in held, bool(lead) and ai != lead, -round(rate.get(ai, 0), 1), load_[ai], table["order"].index(ai)))
     why = ["제외 {}".format(" · ".join(avoid))] if avoid else []
     why += ["한도로 미룸 {}".format(" · ".join(ai for ai in pool if ai in held))] if held & set(pool) else []
+    why += ["이 종류에서 먼저 맡기기로 함"] if best == lead else []
     why += ["실적 {:.0f}%".format(100 * rate[best])] if rate else []
     return best, ", ".join(why + ["이 작업에서 맡은 카드 {}개".format(load_[best])])
 

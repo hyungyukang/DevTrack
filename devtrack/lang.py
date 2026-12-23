@@ -147,6 +147,7 @@ EN_LOG = [
      lambda g: "Review findings recorded: {} items{}{}".format(
          g[0], " — " + re.sub("|".join(map(re.escape, _SEV)), lambda m: _SEV[m.group(0)], g[1]) if g[1] else "",
          " (status changes: {})".format(g[2]) if g[2] else "")),
+    (r"선택표 변경 적용: (.*)", lambda g: "Routing change applied: {}".format(g[0])),
     (r"승인 요청 철회: (.*)", lambda g: "Approval request withdrawn: {}".format(g[0])),
     (r"승인 요청: (.*)", lambda g: "Approval requested: {}".format(g[0])),
     (r"(승인|거절|수정 요청): (.*?)(?: \(선택: (.*)\))?",
