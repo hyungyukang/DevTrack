@@ -1444,7 +1444,7 @@ class Store:
             base += "저장소 {}{} @<커밋> · ".format(repo["path"], " ({})".format(repo["branch"]) if repo.get("branch") else "")
         base += "데이터 <경로 · 버전>"
         lines = ["# {} 인계 메모 — {}".format(t["id"], t["title"]), base, ""]
-        for sec in NOTE_SECTIONS + ((PLAN_SECTION[1] + " (묶음 · 맡길 일 · 완료 기준 · 선후 관계)",) if t.get("orchestrate") else ()):
+        for sec in NOTE_SECTIONS + ((PLAN_SECTION[1] + " (묶음 · 맡길 일 · 맡길 AI 와 까닭 · 완료 기준 · 선후 관계)",) if t.get("orchestrate") else ()):
             lines += ["## " + sec, "- ", ""]
         return "\n".join(lines)
 

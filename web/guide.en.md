@@ -535,6 +535,8 @@ For a large task where you also want the AI to decide who does what, turn on **S
 3. After each wave the supervisor checks and merges the results. At the end it reports, or asks you to approve a commit. Commits and posts still need your approval.
 
 - **To wake the supervisor**, a conversation in wait mode or `devtrack watch` (`--claude` or `--codex`) must be running. The supervisor rests while cards run, so it uses no tokens then.
+- **Which AI gets which card**: the supervisor checks a reference file that says which AI is good at which kind of work, and writes its reason in the handoff note under **카드 계획** (card plan). See it with `devtrack strengths`; to change it, copy the file to the place in the data folder shown at the end and edit it there (takes effect at once).
+  Reputation is only a starting point: once 5 or more cards of the same kind and tier have finished, the track record (7-2) comes first.
 - If the supervisor's conversation closes or is replaced, a new one reads the card board and handoff note and carries on. On tasks handled by a runner, the supervisor may switch to a new conversation itself when a stage ends.
 - Muse and **anyone** cannot supervise (Muse can still take cards).
 - In a terminal: `devtrack new "Title" --queued --agent Claude --orchestrate -i "…"`. In a hand-written GitHub issue, put `Supervisor mode: on` at the top.
@@ -1386,6 +1388,7 @@ Commands you use yourself:
 | `devtrack ask` · `council` | The AI asks another AI (Claude, Codex or Muse) a short question mid-task, or asks several at once and compares their answers. Questions and answers appear in the activity log, and the tokens used in the **AI token usage** card as `devtrack ask · Consult`. Answers to questions sent with files are not shown on the web, because they may repeat the files. The question is sent to that AI's provider |
 | `devtrack delegate` · `cards` | The AI splits work into cards for other AIs · see their state and results — `cards T-0012 --wave 1` reports · `cards T-0012 C3 --stop` stop one · `delegate T-0012 --verify C3` have another AI verify a result (7-2). To hand over the splitting too, use supervisor mode (`new --orchestrate`, 7-3) |
 | `devtrack tiers` · `budget` | Show the model and effort for each tier · show or set a task budget (`budget T-0012 10M`, block when exceeded: `--enforce`) (7-2) |
+| `devtrack strengths` | AI strengths reference: which AI to try first for each kind of work and why, plus the track record so far (7-3) |
 | `devtrack route --stats` | Track record: pass rate and cost per pass for each kind of work and model, with proposed routing changes (one line per card run: `--rows`, ask for approval: `--propose T-0012`) (7-2) |
 | `devtrack runs` | See commands running under `devtrack run` — `runs T-0012 R-1` summary · `--log 80` last output · `--stop` stop it (7-1) |
 | `devtrack watch --claude` | Handle instructions sent to Claude on the web, with each task's model (6-1) |

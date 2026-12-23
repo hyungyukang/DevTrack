@@ -888,6 +888,40 @@ def cmd_tiers(store, args):
     return 0
 
 
+def cmd_strengths(store, args):
+    """AI 강점 참고 파일 + 견줄 만큼 쌓인 실적. 감독만 본다 (WORKER_CMDS 에 없음). 파일은 사람이 고치는 글이라 해석하지 않는다 — 고르는 것은 감독이고 --to auto 는 그대로."""
+    mine, base = os.path.join(store.root, STRENGTHS_FILE), os.path.join(DOCS_DIR, STRENGTHS_FILE)
+    text, path = "", None
+    for path in (mine, base):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read().strip()
+            break
+        except OSError:
+            path = None
+    print(text or "강점 참고 파일이 없거나 비어 있습니다 — 까닭이 따로 없으면 --to auto")
+    print("\n## 실적 (첫 시도 {}건 이상 쌓인 것만 — 이 종류 · 등급은 평판보다 이것을 먼저 봄)".format(routing.RECORD_MIN))
+    table, tasks = routing.load(store.root), store.all_tasks()
+    cells = []
+    for c in record.stats(record.rows(tasks)):  # 지금 선택표가 쓰는 모델 · 강도의 것만 — 예전 모델의 실적으로 고르지 않게
+        now = routing.for_kind(table, c["kind"])["tiers"].get(c["tier"], {}).get(c["ai"]) or {}
+        if record.enough(c) and (now.get("model"), now.get("effort")) == (c["model"], c["effort"]):
+            cells.append(c)
+    for c in cells:
+        print("- {} (`{}`) · {}: {} — 통과 {}/{} ({:.0f}%), 검증 확인 {}, 통과 1건당 {}".format(
+            routing.KINDS[c["kind"]], c["kind"], c["tier"] or "-", record.who(c), c["passed"], c["n"], 100 * c["rate"], c["verified"], record.cost_text(c, record.TEXT["ko"])))
+    firsts = [(k, tier, x["first"]) for k, tiers in sorted(table["kinds"].items()) for tier, x in tiers.items() if x.get("first")]
+    for kind, tier, ai in firsts:
+        print("- {} (`{}`) · {}: **{} 먼저 — 사용자가 승인한 선택표** (평판 · 실적보다 앞섬)".format(routing.KINDS[kind], kind, tier, ai))
+    held = routing.limited(tasks)
+    if held:
+        print("- 지금 구독 한도에 걸린 AI: {} — 다음 순위에게".format(" · ".join(sorted(held))))
+    if not cells and not firsts:
+        print("- 아직 없음 — 평판을 참고 (쌓이는 중인 것: devtrack route --stats)")
+    print("\n파일: {}{}".format(path or mine, " (사용자가 고친 판)" if path == mine else " (기본값) — 고치려면 {} 로 복사해 고침".format(mine) if path else " (없음)"))
+    return 0
+
+
 def _row_text(r):
     """실적 한 줄: 언제 · 카드 · 종류 · 회사 · 모델 · 강도 · 환산 토큰 · 시간 · 통과 · 검증."""
     T = cards.TEXT["ko"]
@@ -2333,6 +2367,7 @@ def _inbox_notice(store, args):
 
 # ---------------------------------------------------------------------------- 짧은 규칙 · 절별로 읽기 (devtrack rules)
 DOCS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs")
+STRENGTHS_FILE = "ai_strengths.md"  # 기본값은 docs/, 사용자가 고친 판은 기록 폴더 (devtrack strengths)
 # 주제 이름 → AGENT_PROTOCOL.md 의 절 제목에 든 말 (짧은 규칙의 '더 읽을 때' 표와 맞출 것)
 RULE_TOPICS = [
     ("principles", "원칙", "원칙 전체"),
@@ -4880,6 +4915,8 @@ def build_parser():
     sp.add_argument("--lease", metavar="ID", help=argparse.SUPPRESS)
 
     sp = add("tiers", cmd_tiers, "모델 · 강도 선택표 보기 — ask · council · delegate 의 --tier 가 쓰는 것과 바꾸는 방법")
+
+    sp = add("strengths", cmd_strengths, "AI 강점 참고 — 일의 종류마다 어느 AI 에게 먼저 맡길지 (감독용 · 평판과 실적)")
 
     sp = add("route", cmd_route, "실적표 — 일의 종류 × 모델마다 첫 시도 통과율과 통과 1건당 비용, 선택표 변경 제안",
              epilog="예: devtrack route --stats   ·   devtrack route --stats --rows --kind review   ·   devtrack route --propose T-0012 (승인되면 devtrack apply)")

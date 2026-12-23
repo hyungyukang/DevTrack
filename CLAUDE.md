@@ -123,6 +123,8 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   만들 때의 입력 표시(시도의 `inputs`, `stamp_inputs`)와 다르면 `inputs_moved` 로 실패. 놓아 준 체크아웃은 `_tidy` 가 그것 하나만 지운다(`git worktree prune` 금지 — 사용자의 다른 worktree 등록을 지운다),
   만들기 전에 시도의 `leftover` · `gitdir`(등록한 저장소 — 지울 때 `--git-dir` 로 정해 상위 폴더의 저장소를 찾지 않게)에 적고 지운 것을 확인해야 뗀다 → 남은 것은 `sweep`(index.json 의 `cards_left`)이 다시. 폴더 안까지 보는 검사(`check_blind(deep=)`)는 느리니 잠금 안에서 부르지 말 것.
   Claude 의 쓰기 범위는 지시뿐이다(이 서버에 bwrap 이 없음 — Codex · Muse 는 자기 샌드박스). 웹 `cardsBoard` · `CARD_STATE` · `CARD_ERROR` (상태 · 까닭을 더하면 함께)
+- AI 강점 참고: `docs/ai_strengths.md`(기본값) ← 기록 폴더의 `ai_strengths.md`(사용자가 고친 판, 통째로 대신함). `devtrack strengths`(`cmd_strengths`)가 그 글과 견줄 만큼 쌓인 실적(`record.enough`, 지금 선택표의 모델 · 강도만) · 승인된 `first` · 한도에 걸린 AI 를 함께 보여 줄 뿐, 글을 해석하지 않고 `--to auto`(`routing.choose`)도 이 파일을 보지 않는다.
+  평판과 실적 · 경험을 구분해 적고 확인한 날짜와 모델을 남길 것. 일꾼 · 검증자에게는 주지 않는다 (`WORKER_CMDS` 에 넣지 말 것).
 - 감독 모드: 작업의 `orchestrate`(true, `create_task(orchestrate=)` — `new --orchestrate` · 서버 · 웹 `orchestrateField` · 우편함 `감독 모드: 켬`). 담당은 정해져 있어야 하고
   Muse 는 안 됨(`store.check_supervisor` ↔ app.js `submitNewTask`). inbox 는 작업마다 한 번 `_orchestrate_line` 을 붙인다 — 새 작업뿐 아니라 카드 묶음 알림 · 메시지 · 결정에도
   (새 대화가 어떤 입력으로 깨어나도 규칙부터 읽게). 규칙 본문은 AGENT_PROTOCOL 의 '감독 모드' 절 하나이고 스킬 `orchestrate` 는 그것을 불러 따르기만 한다 — 두 곳에 적지 말 것.
@@ -366,6 +368,7 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
   검증 카드는 틀린 값을 내고 완료라고 하는 일꾼 → 다시 계산해 견주는 검증자(불일치 · 지시서와 작업 폴더에 만든 쪽 보고가 없음) → 대상 `--retry`(판정 빠짐) → 검증 `--retry`(통과), 근거 없는 통과 · 확인 못 함 · 판정 줄 없음(실패),
   worktree 대상(`repo/` 에 변경, 끝나면 · 일꾼 kill -9 뒤에도 `git worktree list` 에 안 남음), 보고를 `--inputs` 로(링크여도 거절), 검증 중 대상 `--retry` 거절을 본다. 실제 CLI 는 `--tier small` 로 하나씩,
   `watch --claude --once` 가 띄운 감독 대화가 `[실행 알림]` 으로 깨어나는지. 웹은 데모 T-0006 의 **카드 게시판** (결과 펼치기 · 390px · 다크 · 영어 · 정적)
+- 강점 참고(`strengths`) 변경 후: 임시 데이터에서 기본값 · 기록 폴더의 고친 판 · 빈 파일 · 파일 없음(`--to auto` 안내), 같은 칸 5건부터 실적 줄(예전 모델은 빠짐), 승인된 `first` · 한도 줄, `DEVTRACK_CARD` 에서 거절, 파일이 있어도 없어도 `--to auto` 의 선택이 같은지 본다
 - 감독 모드 변경 후: 임시 데이터에서 `new --orchestrate`(누구나 · Muse 는 거절) → inbox · `start` · `show --brief` 의 `감독 모드` 줄, 카드 묶음 알림만 있는 inbox 에도 그 줄,
   웹 붙여 넣기 지시문 ↔ `mailbox.parse_issue` 왕복, 가짜 claude 의 `watch --claude` 로 맡김 → 메모 → `watch --fresh` → 묶음 알림이 이전 대화를 거치지 않고 새 대화를 여는지.
   실제 AI 로는 작은 연습 작업 하나만 (계획 → 카드 → 새 대화 → 통합 → 보고)
