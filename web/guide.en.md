@@ -521,7 +521,7 @@ For a large task, the AI in charge can split the work into pieces (cards) and ha
 - **Track record**: `devtrack route --stats` shows, for each kind of work (implementation, review, analysis, writing …) and model, how often cards pass the first time and what one pass costs. When two models each have at least 5 cards of the same kind and tier, and
   the other one is cheaper with an equal or higher pass rate, the AI asks you to change the routing table in an **approval request**. It shows the evidence and the exact cells. Nothing changes until you approve, and only cards of that kind and tier are affected. Once applied, how to undo it is recorded in that task's activity log.
   If the routing table or a price used in the comparison changes after you approve but before it is applied, the change is not made and the AI asks again with new evidence. A change you turned down stays turned down even if you delete that task, so an earlier approval cannot bring it back.
-- **Budget**: each card has a budget by tier (weighted tokens). Set one for the whole task with `devtrack budget T-0012 10M` and the board shows what is left. By default it is only recorded; with `--enforce`, cards that
+- **Budget**: each card has a budget by tier (weighted tokens; 1.5M at the medium tier, 0.6M for a verification card). Change these under `budgets` and `verify_budgets` in the routing table. Set one for the whole task with `devtrack budget T-0012 10M` and the board shows what is left. By default it is only recorded; with `--enforce`, cards that
   would go over are refused. Only cards and consultations count — the delegating AI's own conversation is in `devtrack usage T-0012`.
 - **To stop a card**: the **Stop** button on the local server (live) page, or `devtrack cards T-0012 C3 --stop`. Cancelling the task stops its cards too.
 - Card sheets and results appear on this site like other records. The card sheet and input files are sent to the company that runs that AI.
@@ -530,7 +530,7 @@ For a large task, the AI in charge can split the work into pieces (cards) and ha
 
 For a large task where you also want the AI to decide who does what, turn on **Supervisor mode** in **New task**. You only choose the supervisor (the assigned AI).
 
-1. The supervisor first decides **whether to split** the work. Small work (under about 1.5M tokens) is not split; it does that alone. If you want it split regardless, say so in the instruction.
+1. The supervisor first decides **whether to split** the work. Small work (under 1.5M tokens even after doubling its cost estimate) is not split; it does that alone. If you want it split regardless, say so in the instruction.
 2. If it splits, it plans cards and waves and hands them to other AIs. Progress shows on the **card board** (7-2), and the plan and reasoning in the **handoff note**.
 3. After each wave the supervisor checks and merges the results. At the end it reports, or asks you to approve a commit. Commits and posts still need your approval.
 

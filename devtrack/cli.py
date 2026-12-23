@@ -760,7 +760,8 @@ def cmd_delegate(store, args):
         if "own" in old:  # 없으면 예전 카드 — 직접 정한 값인지 알 수 없으므로 그대로 둔다
             own = changes["own"] = sorted(set(own) | set(old["own"]))
             if args.tier:
-                changes.update({k: table[part][args.tier] for k, part in (("budget", "budgets"), ("minutes", "minutes")) if k not in own})
+                fresh = {"budget": routing.budget_for(table, args.tier, bool(old.get("verify"))), "minutes": table["minutes"][args.tier]}
+                changes.update({k: v for k, v in fresh.items() if k not in own})
         ai = aicli.ai_name(args.to or old["agent"])
         if args.to or args.tier or args.model or args.effort:
             keep = ai == old["agent"] and not args.tier  # 같은 AI 면 적지 않은 쪽은 그대로
@@ -785,7 +786,7 @@ def cmd_delegate(store, args):
             raise DevTrackError("--as-task 는 그 AI 의 실행기가 처리하므로 --write · --minutes 를 쓰지 않습니다",
                                 en="--as-task runs in that AI's own runner, so --write and --minutes do not apply")
         spec = dict({"id": args.card, "wave": args.wave, "agent": ai, "tier": tier, "model": model, "effort": effort, "inputs": [], "done_when": [],
-                     "budget": table["budgets"][tier or "medium"], "minutes": table["minutes"][tier or "medium"], "write": "none", "own": own, "avoid": avoid}, **changes)
+                     "budget": routing.budget_for(table, tier or "medium", bool(verify)), "minutes": table["minutes"][tier or "medium"], "write": "none", "own": own, "avoid": avoid}, **changes)
         if verify:
             spec.update(verify=target["id"], write="folder")
         spec["caps"] = routing.caps(table, ai, model, spec["budget"]) if block else []
@@ -871,7 +872,8 @@ def cmd_tiers(store, args):
     if args.json:
         return _out(args, table)
     for tier in routing.NAMES:
-        print("{:<7} 카드 예산 {} · {:g}분".format(tier, usage.fmt_tokens(table["budgets"][tier]), table["minutes"][tier]))
+        print("{:<7} 카드 예산 {} (검증 카드 {}) · {:g}분".format(
+            tier, usage.fmt_tokens(routing.budget_for(table, tier)), usage.fmt_tokens(routing.budget_for(table, tier, True)), table["minutes"][tier]))
         for ai in aicli.AIS:
             cell = table["tiers"][tier][ai]
             print("        {:<7} {} · {}".format(ai, cell["model"], cell["effort"]))
@@ -4863,7 +4865,7 @@ def build_parser():
     sp.add_argument("--goal-file", metavar="FILE", help="목표를 파일에서 읽기 (- 는 stdin)")
     sp.add_argument("--inputs", nargs="*", metavar="PATH", help="읽을 파일 · 폴더 (파일은 :줄-줄 을 붙일 수 있음)")
     sp.add_argument("--done-when", nargs="*", metavar="기준", help="완료 기준 (여러 개)")
-    sp.add_argument("--budget", metavar="N", help="예산 (환산 토큰, 예: 1.5M · 300k, 기본: 등급에 따라) — 넘으면 '예산 초과' 로 알림, 막기를 켰으면 도중에 멈춤")
+    sp.add_argument("--budget", metavar="N", help="예산 (환산 토큰, 예: 1.5M · 300k, 기본: 등급에 따라, 검증 카드는 따로 — devtrack tiers) — 넘으면 '예산 초과' 로 알림, 막기를 켰으면 도중에 멈춤")
     sp.add_argument("--minutes", type=float, metavar="MIN", help="시간 제한 (기본: 등급에 따라 — devtrack tiers)")
     sp.add_argument("--write", choices=cards.WRITES, help="쓰기 범위: none 읽기만 (기본) · folder 카드 폴더 · worktree 저장소의 새 git worktree")
     sp.add_argument("--kind", choices=list(routing.KINDS), help="일의 종류 — 실적표(devtrack route)와 종류별 선택표가 씀: " + " · ".join(

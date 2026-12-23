@@ -54,7 +54,7 @@ def _demo_cards(s, clk, tid):
         return s.start_card(tid, dict({
             "id": cid, "wave": wave, "agent": agent, "tier": tier, "model": model, "effort": effort, "goal": goal,
             "inputs": ["/ccs/home/user/hip-solver/src/halo.cpp"], "done_when": done_when, "write": write,
-            "budget": table["budgets"][tier], "minutes": table["minutes"][tier]}, **more), author="Claude")
+            "budget": routing.budget_for(table, tier, "verify" in more), "minutes": table["minutes"][tier]}, **more), author="Claude")
 
     def end(at, card, secs, weighted, text, error=None, verdict=None):
         clk.at(at)

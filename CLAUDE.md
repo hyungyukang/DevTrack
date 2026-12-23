@@ -82,7 +82,7 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   `Store.listeners()` 가 살아 있는 것만(같은 컴퓨터는 PID, 다른 컴퓨터는 120초) 돌려준다. 서버 `api/agents` → 웹 `waitingBox`.
   `seen_tasks` 는 그 프로세스가 이미 본 새 작업 — 다시 깨어나지 않으므로 '이미 확인함'으로 표시
 - 선택표 · 예산: `devtrack/routing.py` + 기본값 `devtrack/routing.json` ← 기록 폴더의 `routing.json` (바꿀 칸만, 모르는 칸 · 잘못된 값은 오류). `aicli.pick(table, …)` · `delegate` 가 부를 때마다 읽음 (`devtrack tiers`).
-  `choose`(`--to auto`) · `raise_card`(`--retry --up`, 카드의 `raises`) · `balance`(작업의 `budget` — 웹 `budgetLine` 이 같은 셈, 함께 고칠 것) · `caps`(막기를 켰을 때 CLI 옵션, 카드의 `caps`). 막기 검사는 `Store._card_budget` 이 카드를 더하는
+  `choose`(`--to auto`) · `raise_card`(`--retry --up`, 카드의 `raises`) · `balance`(작업의 `budget` — 웹 `budgetLine` 이 같은 셈, 함께 고칠 것) · `caps`(막기를 켰을 때 CLI 옵션, 카드의 `caps`) · `budget_for`(카드의 기본 예산 — `--verify` 카드는 `budgets` 대신 `verify_budgets`). 막기 검사는 `Store._card_budget` 이 카드를 더하는
   잠금 안에서. 상한에 걸려 멈춘 것은 `aicli._BUDGET_RE` → 오류 `budget_cap` → 카드 `over_budget`. Claude 는 이때 `usage` 가 0 이라 `modelUsage` 를 읽는다. Haiku 5.5 는 입력 10만 토큰을 넘는 호출의 단가가 5배
 - 실적표: `devtrack/record.py` (`devtrack route --stats · --rows · --propose T`). 따로 쌓는 파일 없이 카드의 시도 기록에서 그때그때 뽑는다(`rows` — 끝난 시도 하나가 한 줄). 일의 종류는 `routing.KINDS`
   (`delegate --kind` · `cards T C --kind` → 카드의 `kind`, 없으면 `kind_of` 가 짐작), AI 탓이 아닌 실패는 `routing.NOT_AI`(카드에 새 오류를 더하면 여기 드는지 볼 것), 검증 판정은 검증 카드의 시도에 적힌 `of`(시작할 때, `_give_lease`) · `verdict`(끝날 때) 로 찾고, 세지 않는 시도(끊김 · 중지 · 한도)는 앞선 판정을 지우지 않는다

@@ -4,6 +4,7 @@
 바로 반영된다 (이미 맡긴 카드는 맡길 때의 값 그대로).
 
 - tiers: 등급 → AI → 모델 · 강도        - budgets · minutes: 등급마다 카드 하나의 예산(환산 토큰) · 시간 제한(분)
+- verify_budgets: 검증 카드(`delegate --verify`)의 예산 — budgets 대신 (budget_for). 만드는 것보다 덜 들어 따로 둔다 (시범 T-0117: 중간 등급 0.24 ~ 0.54M)
 - ask_tokens: 막을 때 자문 · 토론의 답 하나에 미리 잡아 둘 몫 (부르기 전에는 얼마나 쓸지 모르므로)
 - order: 다른 조건이 같을 때 맡길 AI 의 차례   - enforce: 예산을 넘으면 막기 (기본은 기록만)
 - claude_input_usd: 막을 때 환산 토큰을 --max-budget-usd 로 바꾸는 입력 단가 (100만 토큰당 달러, 2026-12 공식 가격표. Haiku 5.5 는 입력이 10만을
@@ -98,7 +99,7 @@ def _check(table, path):
     for tier in NAMES:
         for ai, cell in table["tiers"][tier].items():
             _check_cell(ai, cell, "tiers.{}.{}".format(tier, ai), path)
-        for part in ("budgets", "minutes"):
+        for part in ("budgets", "verify_budgets", "minutes"):
             if not _number(table[part][tier]):
                 raise _bad(path, "{}.{} 은(는) 0보다 큰 수여야 합니다".format(part, tier), "{}.{} must be a positive number".format(part, tier))
         if table["minutes"][tier] > 1440:
@@ -147,6 +148,11 @@ def for_kind(table, kind):
             else:
                 out["tiers"][tier][ai] = dict(cell)
     return out
+
+
+def budget_for(table, tier, verify=False):
+    """카드 하나의 기본 예산(환산 토큰). verify: 검증 카드(`--verify`)인가 — 종류만 '검증' 인 보통 카드는 아니다."""
+    return table["verify_budgets" if verify else "budgets"][tier]
 
 
 def slot(table, kind, tier, priced=()):
