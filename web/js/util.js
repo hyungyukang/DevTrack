@@ -165,7 +165,13 @@ export const CARD_ERROR = translated({
   missing: { label: 'CLI 를 찾지 못함' }, timeout: { label: '시간 초과' }, budget_cap: { label: '예산 상한에 걸려 멈춤' }, limit: { label: '토큰 한도' }, transient: { label: '일시적 오류' },
   failed: { label: '실행 실패' }, lease: { label: '실행권이 거듭 만료됨' }, incomplete: { label: '완료 기준을 못 맞춤' },
   spawn: { label: '실행을 시작하지 못함' }, worktree: { label: 'worktree 를 만들지 못함' }, stopped: { label: '중지 요청' },
+  unverified: { label: '검증자가 확인하지 못함' }, verdict: { label: '판정 줄 없음' }, evidence: { label: '통과라고 했지만 내용 있는 근거 파일을 대지 않음' }, inputs_moved: { label: '만들 때 쓴 입력이 바뀌어 재현할 수 없음' }, target: { label: '검증할 결과를 준비하지 못함' },
   task: { label: '맡긴 작업이 취소 · 삭제됨' }, files: { label: '결과 파일을 옮기지 못함' },
+});
+/** 검증 카드의 판정 (cards.VERDICTS) */
+export const CARD_VERDICT = translated({
+  pass: { label: '통과§검증', tone: 'green', icon: 'check-circle' },
+  mismatch: { label: '불일치§검증', tone: 'red', icon: 'x-circle' },
 });
 export const CARD_ACTIVE = ['queued', 'running'];
 export const RUN_ACTIVE = ['starting', 'running', 'stalled'];

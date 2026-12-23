@@ -47,21 +47,21 @@ def _demo_cards(s, clk, tid):
     from . import routing
     table = routing.load()
     s.set_budget(tid, 6000000, author="Claude")
-    def give(at, cid, wave, agent, tier, goal, done_when, write="folder"):
+    def give(at, cid, wave, agent, tier, goal, done_when, write="folder", **more):
         clk.at(at)
         cell = table["tiers"][tier][agent]
         model, effort = cell["model"], cell["effort"]
-        return s.start_card(tid, {
+        return s.start_card(tid, dict({
             "id": cid, "wave": wave, "agent": agent, "tier": tier, "model": model, "effort": effort, "goal": goal,
             "inputs": ["/ccs/home/user/hip-solver/src/halo.cpp"], "done_when": done_when, "write": write,
-            "budget": table["budgets"][tier], "minutes": table["minutes"][tier]}, author="Claude")
+            "budget": table["budgets"][tier], "minutes": table["minutes"][tier]}, **more), author="Claude")
 
-    def end(at, card, secs, weighted, text, error=None):
+    def end(at, card, secs, weighted, text, error=None, verdict=None):
         clk.at(at)
         usage = {"calls": 9, "input": weighted // 2, "cache_write": 0, "cache_read": weighted, "output": weighted // 20, "ctx": 48000,
                  "weighted": weighted}
         s.finish_card(tid, card["id"], card["lease"]["id"], {
-            "status": "failed" if error else "done", "error": error, "text": text, "checked": not error, "usage": usage, "seconds": secs})
+            "status": "failed" if error else "done", "error": error, "text": text, "checked": not error, "verdict": verdict, "usage": usage, "seconds": secs})
         s.run_update(tid, card["attempts"][-1]["run"], fields={"status": "done", "ended_at": store_mod.now(), "duration": secs})
 
     a = give(64, "C1", 1, "Codex", "medium", "halo 교환의 pack · unpack 루프에서 GPU 로 옮길 때 문제가 될 곳을 찾아 표로 정리", ["파일 · 줄 번호가 있다"], "none")
@@ -71,6 +71,9 @@ def _demo_cards(s, clk, tid):
     end(55, a, 540, 412000, "**결론**: 고칠 곳 2군데, 나머지 6개 루프는 그대로 옮길 수 있습니다.\n\n"
         "| 위치 | 문제 |\n|---|---|\n| halo.cpp:88 | 호스트 포인터를 디바이스 커널에서 읽음 |\n| halo.cpp:131 | 버퍼 크기를 랭크마다 다시 할당 |\n\n"
         "- 기준 '파일 · 줄 번호가 있다': 통과")
+    d = give(50, "C4", 2, "Claude", "medium", "", [], verify="C1", extra={"done_when": ["halo.cpp:88 이 디바이스 커널에서 호스트 포인터를 읽는다", "halo.cpp:131 이 버퍼를 랭크마다 다시 할당한다"]})
+    end(44, d, 312, 236000, "| 기준 | 판정 | 확인한 방법 |\n|---|---|---|\n| halo.cpp:88 | 맞음 | 그 줄만 떼어 GPU 빌드로 돌리면 같은 오류 |\n"
+        "| halo.cpp:131 | **틀림** | 할당 횟수를 세니 1번 — 재할당은 `if (n > cap)` 안에서만 |", verdict="mismatch")
     c = give(6, "C3", 2, "Claude", "small", "GCD 8 측정을 다시 읽어 timing.csv 의 빠진 행을 채우기", ["GCD 8 행이 있다"])
     with s.edit(tid) as t:  # 데모에는 일꾼이 없다 — 만료로 거두지 않게 만료 시각을 멀리 둔다
         _cards.find_card(t, c["id"])["lease"].update(until=4102444800, host="frontier07")

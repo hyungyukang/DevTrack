@@ -832,6 +832,11 @@ def _paper_dir(ref_dir, gpaths):
     return PAPER_FIGURES
 
 
+def _cards_left(t):
+    from . import cards as _cards
+    return _cards.leftovers(t)
+
+
 class Store:
     def __init__(self, root, publish_dir=None):
         self.root = os.path.abspath(os.path.expanduser(root))
@@ -2621,8 +2626,13 @@ class Store:
         """잠금 안에서 카드를 더한다 → 카드. spec 에 task 가 있으면 실행권 없이 그 작업이 끝나기를 기다린다."""
         from . import cards as _cards
         have = t.setdefault("cards", [])
-        card = dict(spec, id=self._new_card_id(t, spec.get("id")), wave=spec.get("wave") or max([c["wave"] for c in have] or [1]),
+        last = max([c["wave"] for c in have] or [1])
+        if spec.get("verify") and not all(c.get("verify") and c["status"] in _cards.ACTIVE for c in have if c["wave"] == last):
+            last += 1  # 검증은 새 묶음으로 (도는 검증끼리는 한 묶음) — 이미 끝난 묶음을 다시 열지 않게
+        card = dict(spec, id=self._new_card_id(t, spec.get("id")), wave=spec.get("wave") or last,
                     status="queued", attempts=[], lost=0, lease=None, created_at=now(), author=author or t.get("agent"))
+        if card.get("verify"):
+            self._aim_verify(t, card)
         have.append(card)
         self._open_wave(t, card)
         if card.get("task"):
@@ -2635,6 +2645,48 @@ class Store:
             if not defer:
                 self._give_lease(t, card, author)
         return card
+
+    def card_leftover(self, tid, cid, n, text, gitdir=None):
+        """검증 카드의 시도 n 이 만든 임시 체크아웃 — 아직 치우지 않은 까닭 (치웠으면 None 으로 뗀다). gitdir: 그것을 등록한 저장소."""
+        from . import cards as _cards
+        with self._card_edit(tid) as (t, save):
+            for a in _cards.find_card(t, cid)["attempts"]:
+                if a["n"] == n:
+                    a["leftover"] = text
+                    if gitdir:
+                        a["gitdir"] = gitdir
+                    save()
+
+    def _aim_verify(self, t, card):
+        """검증 카드를 대상 카드의 지금 결과에 맞춘다 (맡길 때 · 다시 돌릴 때, 잠금 안): 볼 시도(of) · 완료 기준 · 입력 · 뺄 AI(만든 AI)."""
+        from . import cards as _cards
+        target, extra = _cards.find_card(t, card["verify"]), card.get("extra") or {}
+        cid = target["id"]
+        if target.get("verify") or target.get("task"):
+            raise DevTrackError("{} 은(는) {} — 검증 카드를 붙일 수 없습니다".format(cid, "검증 카드입니다" if target.get("verify") else "별도 작업({})으로 맡긴 카드입니다".format(target["task"])),
+                                en="{} is {} — it cannot be verified with a card".format(cid, "a verification card" if target.get("verify") else "a card handed over as task " + str(target["task"])))
+        if target["status"] not in ("done", "over_budget"):
+            raise DevTrackError("{} 은(는) '{}' 상태입니다 — 끝난 카드만 검증할 수 있습니다".format(cid, _cards.STATES[target["status"]]),
+                                en="{} is {} — only a finished card can be verified".format(cid, target["status"]))
+        if not target.get("files") and not extra.get("done_when"):
+            raise DevTrackError("{} 에는 결과 파일이 없습니다 — 확인할 주장을 --done-when \"…\" 으로 적으세요 (결과 보고는 검증자에게 주지 않습니다)".format(cid),
+                                en="{} has no result files — write the claims to check with --done-when \"…\" (the report is not shown to the verifier)".format(cid))
+        done = list(target["done_when"]) + [d for d in extra.get("done_when") or [] if d not in target["done_when"]]
+        if not done:
+            raise DevTrackError("{} 에는 완료 기준이 없습니다 — 검증할 기준을 --done-when \"…\" 으로 적으세요".format(cid),
+                                en="{} has no criteria — give them with --done-when \"…\"".format(cid))
+        note = " — " + card["note"] if card.get("note") else ""
+        inputs = list(target["inputs"]) + [p for p in extra.get("inputs") or [] if p not in target["inputs"]]
+        _cards.check_blind(self, t, target, inputs)
+        seen = card.pop("seen", None)  # 검증할 AI 를 고를 때 본 대상 — 그사이 다시 돌았으면 만든 AI 가 바뀌었을 수 있다
+        if seen and seen != [len(target["attempts"]), target["agent"]]:
+            raise DevTrackError("그사이 {} 이(가) 다시 돌았습니다 — 한 번 더 실행하세요".format(cid), en="{} was run again in the meantime — repeat the command".format(cid))
+        if card["agent"] == target["agent"] and not card.pop("same", None):  # 직접 --to 로 정했을 때만
+            raise DevTrackError("{} 을(를) 만든 AI({})가 검증을 맡게 됩니다 — 모델만 정하지 말고 다른 회사를 --to 로 적으세요 (꼭 같은 회사여야 하면 --to {})".format(cid, target["agent"], target["agent"]),
+                                en="{} was made by {}, which would also verify it — name another company with --to (or --to {} if you really want the same one)".format(cid, target["agent"], target["agent"]))
+        card.pop("same", None)
+        card.update(of=len(target["attempts"]), done_when=done, inputs=inputs,
+                    goal=_cards.texts(t)["verify_goal"].format(id=cid) + note, avoid=sorted(set(extra.get("avoid") or []) | {target["agent"]}))
 
     def retry_card(self, tid, cid, changes, author=None, defer=False):
         """defer: start_card 와 같음. 끝난 카드를 다시 돌린다 (모델 · 예산 등을 바꿔서). 앞선 시도의 결과는 카드에서 뗀다 — 새 시도가 중지되거나
@@ -2649,6 +2701,10 @@ class Store:
                                     en="Card {} was handed over as task {} — continue there".format(card["id"], card["task"]))
             if card["status"] in _cards.ACTIVE:
                 raise DevTrackError("{} 은(는) 아직 도는 중입니다".format(card["id"]), en="Card {} is still running".format(card["id"]))
+            busy = [c["id"] for c in t["cards"] if c.get("verify") == card["id"] and c["status"] in _cards.ACTIVE]
+            if busy:
+                raise DevTrackError("{} 을(를) 검증하는 카드({})가 도는 중입니다 — 끝난 뒤에 다시 돌리세요 (멈추기: devtrack cards {} {} --stop)".format(
+                    card["id"], ", ".join(busy), t["id"], busy[0]), en="Card {} is being verified by {} — run it again afterwards".format(card["id"], ", ".join(busy)))
             self._card_room(t, cards_ok=False)
             if len(card["attempts"]) >= _cards.MAX_ATTEMPTS:
                 raise DevTrackError("{} 은(는) 이미 {}번 돌렸습니다 — 카드를 고쳐 새로 나누거나 사용자에게 물으세요".format(
@@ -2656,6 +2712,8 @@ class Store:
                         card["id"], len(card["attempts"])))
             self._card_budget(t, changes.get("budget", card["budget"]))
             card.update(changes, lost=0, status="queued", error=None, message=None, ended_at=None)
+            if card.get("verify"):
+                self._aim_verify(t, card)
             self._open_wave(t, card)
             self._drop_result(card)
             if not defer:
@@ -2756,6 +2814,10 @@ class Store:
                     return None
                 a = card["attempts"][-1]
                 a.update(ended_at=now(), seconds=out.get("seconds"), usage=out.get("usage"))
+                if out.get("inputs"):
+                    a["inputs"] = out["inputs"]  # 만들 때 읽은 입력의 표시 (cards.stamp_inputs)
+                if out.get("tree"):
+                    a["tree"] = out["tree"]  # 검증 카드가 이 코드를 그대로 다시 펼친다
                 if out["status"] == "interrupted" or _cards.stop_wanted(t, card):
                     self._card_lost(t, card)
                 else:
@@ -2887,7 +2949,7 @@ class Store:
         card.update(status=status, error=error, message=(message or "")[:500] or None, ended_at=now(), lease=None)
         if ran and card["attempts"] and card["attempts"][-1]["status"] != "lost":
             card["attempts"][-1].update(status=status, error=error)
-        bad = status != "done"
+        bad = status != "done" or card.get("verdict") == "mismatch"
         self._log(t, T["closed"].format(id=card["id"], state=T["states"][status], who=_cards.who(card), bits=_cards.bits(card, T)),
                   kind="warning" if bad else "success", author=RUNNER, ref=card.get("task") or (card["attempts"][-1]["run"] if card["attempts"] else None),
                   meta={"card": card["id"]})
@@ -2898,17 +2960,17 @@ class Store:
         wave = t.setdefault("card_waves", {}).setdefault(str(card["wave"]), {})
         if not left:
             event = "wave"
-            text = T["wave"].format(wave=card["wave"], total=len(mates), counts=_cards.counts_text(mates, T))
+            text = T["wave"].format(wave=card["wave"], total=len(mates), counts=_cards.counts_text(mates, T)) + _cards.mismatches(mates, T)
         elif bad and not wave.get("alerted"):
             event = "card"
-            why = _cards.why_text(card, T)
+            why = _cards.why_text(card, T) or _cards.mismatches([card], T).lstrip(" ·")
             text = T["card"].format(wave=card["wave"], id=card["id"], state=T["states"][status], why=" ({})".format(why) if why else "",
                                     left=len(left))
         else:
             return
         wave["alerted"] = True
         self._ack_wave(t, card["wave"])
-        worst = any(c["status"] != "done" for c in mates)
+        worst = any(c["status"] != "done" or c.get("verdict") == "mismatch" for c in mates)
         e = self._log(t, text, kind="warning" if worst else "success", author=RUNNER,
                       meta={"run_event": event, "wave": card["wave"], "card": card["id"] if event == "card" else None})
         e["ack"] = False
@@ -2946,6 +3008,8 @@ class Store:
     @staticmethod
     def _drop_result(card):
         card.update(result=None, answer=None, files=[], skipped=0, checked=None)
+        if card.get("verify"):
+            card.update(verdict=None, unsure=[])
 
     def _fresh_card_dir(self, t, card):
         """카드 폴더를 지금 시도에 맞춘다: 앞선 결과 파일을 지우고 지시서를 기록대로 쓴다. 새 시도의 기록이 저장된 뒤에만 부른다."""
@@ -2959,7 +3023,7 @@ class Store:
         d = self._card_dir(t, card)
         for old in (os.path.join(d, "files"), _cards.files_dir(self, t["id"], card["id"])):
             shutil.rmtree(old, ignore_errors=True)
-        for name in ("result.md", "answer.md"):
+        for name in ("result.md", "answer.md", "verdict.md"):
             if os.path.exists(os.path.join(d, name)):
                 os.unlink(os.path.join(d, name))
         if self.publish_dir and not self.publish_is_root():  # mirror_tree 는 없어진 파일을 지우지 않는다
@@ -2974,12 +3038,15 @@ class Store:
         dest, mine = os.path.join(d, "files"), _cards.files_dir(self, t["id"], card["id"])
         files = out.get("files") or []
         card.update(files=files, skipped=len(out.get("skipped") or []), checked=out.get("checked"))
+        if card.get("verify"):
+            card.update(verdict=out.get("verdict"), unsure=out.get("unsure") or [])
+        name = "verdict.md" if card.get("verify") else "result.md"
         if (out.get("text") or "").strip():
             # .md 의 형식을 모르는 웹 서버에서 브라우저가 첫 글자를 보고 HTML 로 열지 않게
             head = "# {}\n\n".format(card["id"]) if out["text"].lstrip().startswith("<") else ""
             text, cut = _cards.report(out["text"], T, head)
-            self._write_card_file(t, card, "result.md", text)
-            card["result"] = "cards/{}/result.md".format(card["id"])
+            self._write_card_file(t, card, name, text)
+            card["result"] = "cards/{}/{}".format(card["id"], name)
             if cut:
                 self._write_card_file(t, card, "answer.md", head + out["text"].rstrip() + "\n")
                 card["answer"] = "cards/{}/answer.md".format(card["id"])
@@ -4423,6 +4490,7 @@ class Store:
                 "pending_approvals": len(pending), "artifact_count": len(t.get("artifacts", [])),
                 "runs_active": sum(1 for r in t.get("runs") or [] if r.get("status") in ("starting", "running", "stalled")),
                 "cards": len(t.get("cards") or []),
+                "cards_left": len(_cards_left(t)),  # 치울 임시 체크아웃 — 도는 카드가 없어도 cards.sweep 이 본다
                 "cards_active": sum(1 for c in t.get("cards") or [] if c.get("status") in ("queued", "running")),
                 "runs_stalled": sum(1 for r in t.get("runs") or [] if r.get("status") == "stalled"),
                 "last_log": log[-1] if log else None,

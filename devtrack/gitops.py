@@ -3,6 +3,7 @@
 import fnmatch
 import hashlib
 import os
+import shutil
 import subprocess
 import tempfile
 
@@ -277,6 +278,38 @@ def snapshot_tree(repo, paths):
 
 def diff_trees(repo, old, new):
     return _run(toplevel(repo)[0], ["diff", "--no-color", "--no-ext-diff", old, new])[1]
+
+
+def add_tree_worktree(repo, path, tree, base):
+    """트리(snapshot_tree)의 내용으로 worktree 를 만든다 — base 바로 다음의 커밋 하나로 얹으므로 거기서 `git show` 가 그 변경이다.
+    가지를 만들지 않아(detached) worktree 를 지우면 저장소에 남는 이름이 없다."""
+    repo = toplevel(require_repo(repo))[0]
+    who = {"GIT_AUTHOR_NAME": "devtrack", "GIT_AUTHOR_EMAIL": "devtrack@localhost", "GIT_COMMITTER_NAME": "devtrack", "GIT_COMMITTER_EMAIL": "devtrack@localhost"}
+    commit = _run(repo, ["commit-tree", tree, "-p", base, "-m", "devtrack: changes to verify"], env=dict(os.environ, **who))[1].strip()
+    git(repo, "worktree", "add", "--detach", path, commit)
+
+
+def common_dir(repo):
+    """worktree 를 등록하는 곳 (여러 체크아웃이 함께 쓰는 .git 폴더의 실제 경로)."""
+    out = git(require_repo(repo), "rev-parse", "--git-common-dir").rstrip("\n")
+    return os.path.realpath(os.path.join(repo, out))
+
+
+def drop_worktree(gitdir, path):
+    """add_tree_worktree 로 만든 것 하나만 지운다 — 폴더와 그 등록 (저장소의 다른 worktree 등록은 건드리지 않는다: prune 을 쓰지 않음).
+    gitdir 는 만들 때 적어 둔 common_dir — --git-dir 로 정해 주어 그것이 없을 때 git 이 상위 폴더의 다른 저장소를 찾아 쓰지 않게 한다.
+    폴더가 이미 없어도 등록이 남았으면 지운다 → 못 지웠거나 확인할 수 없는 까닭(저장소를 열 수 없음 등), 지웠거나 원래 없으면 None."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
+    env["LC_ALL"] = "C"
+
+    def remove():
+        rc, _, err = _run(os.sep, ["--git-dir=" + gitdir, "worktree", "remove", "--force", path], check=False, env=env)
+        return None if not rc or "is not a working tree" in err else err.strip() or "git worktree remove failed"
+    err = remove()
+    if os.path.lexists(path):
+        shutil.rmtree(path, ignore_errors=True)
+        err = remove()
+    return "folder still exists" if os.path.lexists(path) else err
 
 
 def add_worktree(repo, path, branch):

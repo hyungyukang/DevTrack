@@ -3,7 +3,7 @@ import {
   html, raw, icon, STATUS, TYPES, APPROVAL_STATUS, APPROVAL_KIND, LOG_KIND, SEVERITY, ART_KIND,
   FINDING_SEV, FINDING_STATUS, VERDICT, CONFIDENCE, DOC_KIND, CHECK_RATING, pick, badge, ago, fmtAbs, fmtRel, fmtBytes, authorName, shellQuote, copyText, LS, tsNum,
   isUnassigned, aiName, agentLabel, MODELS, setModelCatalog, REVIEW_STATE, effortsFor, effortLabel, normalizeModel, specLabel, specMatches,
-  RUN_STATE, RUN_ACTIVE, CARD_STATE, CARD_ERROR, CARD_ACTIVE,
+  RUN_STATE, RUN_ACTIVE, CARD_STATE, CARD_ERROR, CARD_VERDICT, CARD_ACTIVE,
 } from './util.js';
 import { artifactUrl, renderArtifactInto, renderMarkdown, enhance } from './viewers.js';
 import { L, translated, translatedStrings, getLang, setLang, applyStatic, locale } from './i18n.js';
@@ -1864,16 +1864,21 @@ function cardRow(t, c) {
   const dir = `data/tasks/${t.id}/cards/${c.id}`;
   const run = (t.runs || []).find((r) => r.id === last.run);
   const stop = `devtrack cards ${t.id} ${c.id} --stop`;
+  // 이 카드의 지금 결과를 본 검증 (cards.verdicts 와 같은 규칙 — 다시 돌린 카드의 예전 판정은 빠짐)
+  const checks = (['done', 'over_budget'].includes(c.status) ? t.cards : []).filter((v) => v.verify === c.id && v.verdict && v.of === tries.length).sort((a, b) => tsNum(a.ended_at) - tsNum(b.ended_at));
   const bits = [];
+  if (c.verify) bits.push(L('{id} 검증', { id: c.verify }));
   if (secs != null) bits.push(running ? L('{d}째', { d: fmtDur(secs) }) : fmtDur(secs));
   if (tries.length > 1) bits.push(L('시도 {n}번', { n: tries.length }));
   return html`<div class="cb-row">
-    <div class="cb-id"><b class="mono">${c.id}</b>${badge(CARD_STATE, c.status, { withIcon: true })}</div>
+    <div class="cb-id"><b class="mono">${c.id}</b>${badge(CARD_STATE, c.status, { withIcon: true })}${c.verdict ? badge(CARD_VERDICT, c.verdict, { withIcon: true }) : ''}</div>
     <div class="cb-main">
       <div class="cb-goal" title="${c.goal}">${c.goal}</div>
       <div class="run-meta">${c.agent}${c.model || c.effort ? ` · ${specLabel(c.model, c.effort)}` : ''}${bits.length ? ` · ${bits.join(' · ')}` : ''}${c.task ? html` · <a href="#/task/${c.task}">${c.task}</a>` : ''}</div>
       ${c.error ? html`<div class="run-check stale">${icon('alert')} <span>${pick(CARD_ERROR, c.error).label || c.error}${c.message ? `: ${c.message}` : ''}</span></div>` : ''}
-      ${['done', 'over_budget'].includes(c.status) && c.checked == null && !c.task ? html`<div class="run-check">${icon('alert')} <span>${L('일꾼이 완료 여부를 적지 않았습니다')}</span></div>` : ''}
+      ${checks.length ? html`<div class="cb-checks">${icon('eye')} <span>${L('검증')}</span>${checks.map((v) => html`<span class="cb-check"><b class="mono">${v.id}</b> ${v.agent} ${badge(CARD_VERDICT, v.verdict)}</span>`)}</div>` : ''}
+      ${c.verdict && c.unsure?.length ? html`<div class="run-check">${icon('alert')} <span>${L('만들 때와 같은 입력인지 다 확인하지 못했습니다')}: ${c.unsure.join(', ')}</span></div>` : ''}
+      ${['done', 'over_budget'].includes(c.status) && c.checked == null && !c.task && !c.verify ? html`<div class="run-check">${icon('alert')} <span>${L('일꾼이 완료 여부를 적지 않았습니다')}</span></div>` : ''}
     </div>
     <div class="cb-use">${tokens ? html`<b>${fmtTok(tokens)}</b>` : html`<span class="muted">–</span>`}${c.task ? '' : html` <span class="muted">/ ${fmtTok(c.budget)}</span>`}</div>
     <div class="cb-links">
@@ -1884,7 +1889,7 @@ function cardRow(t, c) {
         ? html`<button class="btn btn-sm btn-reject" data-action="card-stop" data-task="${t.id}" data-card="${c.id}">${icon('pause')} ${L('중지')}</button>`
         : html`<button class="btn btn-sm btn-ghost" data-action="copy" data-copy="${stop}" title="${stop}">${icon('copy')} ${L('중지 명령')}</button>`) : ''}
     </div>
-    ${open ? html`<div class="cb-result">${c.result ? html`<div class="markdown-body compact" data-card-result="${dir}/result.md?v=${encodeURIComponent(c.ended_at || '')}">${L('불러오는 중…')}</div>` : ''}
+    ${open ? html`<div class="cb-result">${c.result ? html`<div class="markdown-body compact" data-card-result="data/tasks/${t.id}/${c.result}?v=${encodeURIComponent(c.ended_at || '')}">${L('불러오는 중…')}</div>` : ''}
       ${files.length ? html`<div class="cb-files"><span class="muted">${L('결과 파일')}</span> ${files.map((f, i) => html`<a href="${dir}/files/${i + 1}.bin?v=${tries.length}" download="${f.split('/').pop()}">${f}</a>`)}</div>` : ''}</div>` : ''}
   </div>`;
 }

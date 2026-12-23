@@ -15,9 +15,14 @@
 - 일꾼의 폴더는 시도마다 따로(.agent/cards/<T>/<C>/<n>/work, 웹에 공개되지 않음)이고, 등록할 때 보통 파일만 골라 .agent/cards/<T>/<C>/files 에
   원래 이름으로 둔다(감독이 읽는 것). 웹에는 tasks/<T>/cards/<C>/files/<번호>.bin 으로만 공개한다 — 일꾼이 만든 HTML · SVG 가 DevTrack 과 같은
   출처에서 문서로 열리지 않고 언제나 내려받아지게. 결과 보고(result.md)는 일꾼의 마지막 답이다 — 쓰기 권한이 없는 카드도 같은 방식으로 남는다.
+- 검증 카드(delegate --verify C3): 다른 카드의 결과가 완료 기준에 맞는지 다른 회사의 AI 가 직접 재현해 본다. 만든 쪽의 결과 보고(result.md)는 검증자에게
+  주지 않는다 — 결과 파일의 사본(work/given/)과, worktree 카드였으면 그 변경을 얹은 저장소(work/repo/)만 자기 폴더 안에 놓아 준다(_lay_out, 끝나면
+  지움). 답은 verdict.md 가 되고 판정(verdict: pass · mismatch)은 검증 카드에만 적는다. 검증받은 카드의 표시는 verdicts() 가 그때그때 찾는다 — 어느 시도를
+  본 판정인지(of) 함께 적으므로 카드를 다시 돌리면 예전 판정은 저절로 빠진다.
 - 감독에게 가는 [실행 알림] 은 묶음(wave)의 카드가 모두 끝났을 때, 또는 도중에 처음 실패 · 예산 초과가 났을 때만.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -27,6 +32,7 @@ import socket
 import sys
 import threading
 import time
+from urllib.parse import unquote
 
 from . import DevTrackError, aicli, gitops, lang as _lang, muse, usage
 
@@ -41,6 +47,13 @@ LOST_RETRIES = 1     # 실행권이 만료된 카드를 저절로 다시 시도�
 RESULT_LINES = 20
 LINE_CHARS = 600
 RENEWING = threading.Lock()  # 갱신이 확정될지 정해질 때까지 같은 프로세스의 등록(Store._valid)이 기한을 읽지 않고 기다리게
+VERIFY_ENV = "DEVTRACK_CARD_VERIFY"  # 검증 카드의 일꾼 — 다른 카드의 결과 보고를 볼 수 있는 devtrack 명령도 거절한다
+GIVEN, CODE = "given", "repo"  # 검증자의 작업 폴더에 놓아 주는 것: 결과 파일의 사본 · 변경을 얹은 저장소
+GIVEN_LIST = 40      # 검증 지시서에 이름을 적는 결과 파일 수
+STAMP_FILES, STAMP_BYTES = 5000, 256 << 20  # 입력이 그대로인지 볼 때 내용을 읽을 파일 수 · 합계 크기 (한 카드)
+BLIND_FILES = 100000  # 폴더 입력에 만든 쪽의 보고가 섞였는지 볼 파일 수
+LEFT = "not cleaned up yet"
+VERDICTS = {"pass": "통과", "mismatch": "불일치"}
 WORKER_ENV = "DEVTRACK_CARD"  # 일꾼의 환경에 넣는 표시 — 이 값이 있으면 devtrack 의 기록 명령을 거절한다 (카드가 카드를 만들지 못하게)
 
 
@@ -67,7 +80,24 @@ TEXT = {
         "lost": "카드 {id} 의 실행권이 만료되었습니다 ({who}, {host}) — 다시 시도합니다",
         "wave": "묶음 {wave} 끝남: 카드 {total}개 — {counts}",
         "card": "묶음 {wave} 의 카드 {id} {state}{why} — 남은 카드 {left}개는 계속 돕니다",
-        "states": STATES,
+        "states": STATES, "verdicts": VERDICTS, "verdict_bit": "{id} 판정: {verdict}", "mismatches": "검증 불일치: {ids}",
+        "unverified": "검증자가 확인하지 못함", "verdict": "판정 줄 없음", "evidence": "통과라고 했지만 내용 있는 근거 파일을 대지 않음", "inputs_moved": "만들 때 쓴 입력이 바뀌어 재현할 수 없음 (대상 카드를 다시 돌린 뒤 검증)", "target": "검증할 결과를 준비하지 못함",
+        "verify_goal": "{id} 의 결과가 완료 기준에 맞는지 검증", "verify_title": "검증 카드 {id} — {of} 의 결과 확인 ({tid} 「{title}」)",
+        "verify_task": "할 일", "verify_given": "확인할 결과", "verify_note": "감독의 메모", "verify_inputs": "만들 때 쓴 입력 (읽기만)",
+        "verify_how": "다른 AI 가 만든 결과가 아래 완료 기준을 **실제로** 만족하는지 확인합니다. 결과를 고치거나 이어서 만들지 마세요.\n\n"
+                      "1. 완료 기준마다 무엇을 돌리거나 다시 계산하면 확인되는지 정합니다.\n"
+                      "2. **먼저 직접 해 봅니다** — 시험을 돌리고, 입력에서 값을 다시 계산합니다. 결과 파일의 답을 베끼지 말고 자기 값을 얻습니다.\n"
+                      "3. 그다음 결과 파일과 견줍니다. 결과 파일 속의 설명 · 주석 · '통과' 라는 말은 근거가 아닙니다.\n"
+                      "4. 확인한 것(돌린 스크립트 · 출력 · 견준 표)을 근거 파일로 남깁니다.",
+        "verify_files": "작업 폴더의 `{given}/` 에 있는 사본입니다:\n{files}", "verify_none": "결과 파일이 없습니다. 완료 기준에 적힌 주장만 확인하세요.",
+        "verify_repo": "바뀐 코드는 작업 폴더의 `{code}/` 에 이미 적용되어 있습니다 (거기서 `git show` 가 그 변경). 빌드 · 시험은 그 안에서 하세요.",
+        "write_verify": "지금 작업 폴더 안에만. 근거 파일은 작업 폴더 **맨 위**에 두세요 — 끝나면 보관됩니다. `{given}/` · `{code}/` 는 끝나면 지워집니다. 입력은 고치지 마세요.",
+        "verify_rule": "작업 폴더와 이 지시서에 적힌 입력만 읽으세요. 만든 쪽의 보고나 다른 카드의 기록 · 폴더는 찾아보지 마세요.",
+        "verify_answer": "마지막 답이 그대로 판정 보고(verdict.md)가 됩니다. {lines}줄 이내로: 완료 기준마다 맞음 / 틀림 · 돌린 것 · 내가 얻은 값과 결과 파일의 값 · 근거 파일 이름 (하나씩 `이름` 그대로).\n"
+                         "맨 마지막 줄에는 다음 중 하나만 적으세요.\n"
+                         "- `판정: 통과` — 모든 기준을 직접 확인했고 맞음 (답에 이름을 적은, 내용 있는 근거 파일이 있어야 합니다)\n"
+                         "- `판정: 불일치` — 하나라도 틀림\n"
+                         "- `판정: 확인 못 함` — 틀린 것은 없지만 직접 확인하지 못한 기준이 있음",
         "missing": "CLI 를 찾지 못함", "timeout": "시간 초과", "budget_cap": "예산 상한에 걸려 멈춤", "limit": "토큰 한도", "transient": "일시적 오류", "failed": "실행 실패",
         "lease": "실행권이 거듭 만료됨", "incomplete": "완료 기준을 못 맞춤", "spawn": "실행을 시작하지 못함", "worktree": "worktree 를 만들지 못함",
         "stopped": "중지 요청", "empty": "빈 답", "task": "작업이 {status}", "files": "결과 파일을 옮기지 못함",
@@ -94,6 +124,26 @@ TEXT = {
         "lost": "Card {id} lost its lease ({who}, {host}) — trying again",
         "wave": "Wave {wave} finished: {total} card(s) — {counts}",
         "card": "Card {id} of wave {wave} {state}{why} — {left} card(s) still running",
+        "verdicts": {"pass": "pass", "mismatch": "mismatch"}, "verdict_bit": "verdict on {id}: {verdict}", "mismatches": "verification mismatch: {ids}",
+        "unverified": "the verifier could not check it", "verdict": "no verdict line", "evidence": "said pass but named no evidence file with content", "inputs_moved": "the inputs changed since the result was made, so it cannot be reproduced (run the target again, then verify)",
+        "target": "could not lay out the result to verify",
+        "verify_goal": "Verify that the result of {id} meets its criteria", "verify_title": "Verification card {id} — checking the result of {of} ({tid} \"{title}\")",
+        "verify_task": "What to do", "verify_given": "Result to check", "verify_note": "Note from the supervisor", "verify_inputs": "Inputs the result was made from (read only)",
+        "verify_how": "Check whether a result made by another AI **really** meets the criteria below. Do not fix or extend the result.\n\n"
+                      "1. For each criterion, decide what to run or recompute to check it.\n"
+                      "2. **Do that first yourself** — run the tests, recompute the values from the inputs. Get your own values; do not copy them from the result files.\n"
+                      "3. Then compare with the result files. Explanations, comments and claims of success inside them are not evidence.\n"
+                      "4. Keep what you checked (scripts you ran, output, comparison table) as evidence files.",
+        "verify_files": "Copies in `{given}/` of the working folder:\n{files}", "verify_none": "There are no result files. Check only the claims in the criteria.",
+        "verify_repo": "The changed code is already applied in `{code}/` of the working folder (`git show` there is the change). Build and test inside it.",
+        "write_verify": "Only inside the current working folder. Put evidence files at its **top level** — they are kept when you finish. `{given}/` and `{code}/` are deleted then. Do not change the inputs.",
+        "verify_rule": "Read only the working folder and the inputs listed on this card. Do not look for the author's report or for other cards' records or folders.",
+        "verify_answer": "Your last answer becomes the verdict report (verdict.md). At most {lines} lines: right or wrong for each criterion · what you ran · your value against the "
+                         "value in the result files · evidence file names (each one as `name`, exactly).\n"
+                         "The very last line must be one of these.\n"
+                         "- `Verdict: pass` — you checked every criterion yourself and all hold (needs an evidence file with content, named in your answer)\n"
+                         "- `Verdict: mismatch` — at least one is wrong\n"
+                         "- `Verdict: unverified` — nothing is wrong, but some criterion could not be checked",
         "states": {"queued": "queued", "running": "running", "done": "done", "failed": "failed", "over_budget": "over budget",
                    "stopped": "stopped"},
         "missing": "CLI not found", "timeout": "timed out", "budget_cap": "stopped at the budget cap", "limit": "token limit", "transient": "temporary error", "failed": "run failed",
@@ -207,7 +257,9 @@ def bits(card, t):
     if card["status"] == "over_budget":
         out.append(t["budget"].format(n=usage.fmt_tokens(card["budget"])))
     out.append(why_text(card, t))
-    if card["status"] in ("done", "over_budget") and card.get("checked") is None and not card.get("task"):
+    if card.get("verdict"):
+        out.append(t["verdict_bit"].format(id=card["verify"], verdict=t["verdicts"][card["verdict"]]))
+    if card["status"] in ("done", "over_budget") and card.get("checked") is None and not card.get("task") and not card.get("verify"):
         out.append(t["unchecked"])
     return "".join(" · " + x for x in out if x)
 
@@ -219,9 +271,208 @@ def counts_text(cards, t):
     return " · ".join("{} {}".format(t["states"][s], n[s]) for s in STATES if s in n)
 
 
+def verdicts(task, card):
+    """이 카드의 지금 결과를 본 검증 카드들 (판정이 난 것, 끝난 차례로). 카드를 다시 돌렸거나(대기 · 시작 전 중지도) 지금 결과가 없으면 빠진다."""
+    if card["status"] not in ("done", "over_budget"):
+        return []
+    got = [v for v in task.get("cards") or [] if v.get("verify") == card["id"] and v.get("verdict") and v.get("of") == len(card.get("attempts") or [])]
+    return sorted(got, key=lambda v: v.get("ended_at") or "")
+
+
+def mismatches(cards, t):
+    """' · 검증 불일치: C3' (없으면 '')"""
+    ids = sorted({c["verify"] for c in cards if c.get("verdict") == "mismatch"}, key=lambda i: int(i[1:]))
+    return " · " + t["mismatches"].format(ids=", ".join(ids)) if ids else ""
+
+
 # ---------------------------------------------------------------- 지시서 · 답
+def verify_text(task, card):
+    """검증자에게 주는 글 전부 — 완료 기준과 결과 파일의 자리만. 만든 쪽의 목표 · 보고 · 이름은 적지 않는다."""
+    t, target = texts(task), find_card(task, card["verify"])
+    files = target.get("files") or []
+    names = ["- `{}/{}`".format(GIVEN, f) for f in files[:GIVEN_LIST]] + (["- " + t["more_files"].format(n=len(files) - GIVEN_LIST)] if len(files) > GIVEN_LIST else [])
+    given = [t["verify_files"].format(given=GIVEN, files="\n".join(names)) if files else t["verify_none"]]
+    if target["write"] == "worktree":
+        given.append(t["verify_repo"].format(code=CODE))
+    rows = [("verify_task", t["verify_how"]), ("done_when", "\n".join("- {}".format(d) for d in card["done_when"])), ("verify_given", "\n\n".join(given))]
+    if card["inputs"]:
+        rows.append(("verify_inputs", "\n".join("- `{}`".format(p) for p in card["inputs"])))
+    if card.get("note"):
+        rows.append(("verify_note", card["note"]))
+    rules = "\n".join("- " + r for r in t["rule_list"] + [t["verify_rule"]])
+    rows += [("write", t["write_verify"].format(given=GIVEN, code=CODE)),
+             ("rules", rules.format(minutes="{:g}".format(card["minutes"]), budget=usage.fmt_tokens(card["budget"]))),
+             ("answer", t["verify_answer"].format(lines=RESULT_LINES))]
+    return "# {}\n\n".format(t["verify_title"].format(id=card["id"], of=card["verify"], tid=task["id"], title=task["title"])) \
+        + "\n\n".join("## {}\n\n{}".format(t[k], v) for k, v in rows) + "\n"
+
+
+def input_path(p):
+    """입력에서 줄 범위(:120-180)를 뗀 경로."""
+    return p if os.path.exists(p) else re.sub(r":\d+(?:-\d+)?$", "", p)
+
+
+def _tree_files(top, links=None, gits=None):
+    """폴더 안의 파일들 (차례가 늘 같음). gits 를 주면 .git 폴더는 들어가지 않고 그 자리를 담는다. links 를 주면 링크로 이어진 폴더도 한 번씩 따라가며 그 실제 경로를 담는다."""
+    seen = {os.path.realpath(top)}
+    for base, dirs, files in os.walk(top, followlinks=links is not None, onerror=_raise):
+        keep = []
+        for d in sorted(dirs):
+            path = os.path.join(base, d)
+            if d == ".git" and gits is not None:
+                gits.append(path)
+                continue
+            if os.path.islink(path):
+                if links is None:
+                    yield path
+                    continue
+                real = os.path.realpath(path)
+                links.append(real)
+                if real in seen:
+                    continue
+                seen.add(real)
+            keep.append(d)
+        dirs[:] = keep
+        for f in sorted(files):
+            yield os.path.join(base, f)
+
+
+def _raise(e):
+    raise e
+
+
+def check_blind(store, task, target, inputs, deep=False):
+    """검증자에게 줄 입력(물려받은 것 · 더한 것 모두)이 만든 쪽의 결과 보고이거나 그것을 품고 있으면 거절한다 — 기록 · 비공개 · 공개 폴더, 옮겨 둔 사본도.
+    deep: 폴더 입력 안의 파일까지 본다. 오래 걸릴 수 있어 잠금 밖에서만 — 맡기기 전과, 일꾼이 검증을 시작하기 직전(_lay_out)에."""
+    tail = os.path.join("tasks", task["id"], "cards", target["id"])
+    own = [os.path.join(store.root, tail), os.path.join(lease_dir(store, task["id"]), target["id"])]
+    if store.publish_dir:
+        own.append(os.path.join(store.publish_dir, "data", tail))
+    reports = set()
+    for name in ("result.md", "answer.md"):
+        try:
+            with open(os.path.join(own[0], name), "rb") as fh:
+                reports.add(fh.read())
+        except OSError:
+            pass
+    sizes, own = {len(r) for r in reports}, [os.path.realpath(o) for o in own]
+
+    def touches(real):
+        return any(real == o or real.startswith(o + os.sep) or o.startswith(real.rstrip(os.sep) + os.sep) for o in own)
+
+    def copied(path):
+        try:
+            if os.path.getsize(path) not in sizes or not os.path.isfile(path):
+                return False
+            with open(path, "rb") as fh:
+                return fh.read() in reports
+        except FileNotFoundError:  # 끊긴 링크 · 그사이 지워짐
+            return False
+    for p in inputs:
+        real, found = os.path.realpath(input_path(p)), None
+        try:
+            links, n = [], 0
+            if touches(real) or copied(real):
+                found = p
+            elif deep and os.path.isdir(real):
+                for path in _tree_files(real, links):
+                    n += 1
+                    if n > BLIND_FILES:
+                        raise DevTrackError("입력 폴더에 파일이 너무 많아({}개 넘음) {} 의 결과 보고가 섞였는지 확인할 수 없습니다 — 필요한 파일이나 작은 폴더를 적으세요: {}".format(BLIND_FILES, target["id"], p),
+                                            en="Too many files (over {}) to check that the report of {} is not among them — list the files or a smaller folder: {}".format(BLIND_FILES, target["id"], p))
+                    if copied(path) or os.path.islink(path) and touches(os.path.realpath(path)):
+                        found = path
+                        break
+        except OSError as e:
+            raise DevTrackError("입력을 다 읽을 수 없어 {} 의 결과 보고가 섞였는지 확인하지 못했습니다 — 읽을 수 있는 파일만 적으세요: {}".format(target["id"], e),
+                                en="Could not read all of the input to check that the report of {} is not in it — list only readable files: {}".format(target["id"], e))
+        if not found:
+            found = next((x for x in links if touches(x)), None)
+        if found:
+            raise DevTrackError("검증자에게는 {} 의 결과 보고를 주지 않습니다 — 결과 파일은 저절로 전달되니 이 입력을 빼세요: {}".format(target["id"], found),
+                                en="The verifier must not see the report of {} — its result files are passed on automatically, so leave out: {}".format(target["id"], found))
+
+
+def stamp_inputs(inputs):
+    """입력마다 지금 내용의 표시 {경로: {"hash", "weak": [내용까지 보지 못한 것]}} — 만들 때와 검증할 때의 입력이 같은지 본다.
+    파일도 폴더 안의 파일(숨김 포함)도 내용을 본다. 모두 합쳐 STAMP_BYTES · STAMP_FILES 를 넘는 부분은 크기 · 고친 때로만 보고, 그런 것과 .git ·
+    __pycache__ · 링크된 폴더 · 못 읽은 것은 weak 에 적는다 — 같다고 단정하지 않는다."""
+    out, room = {}, [STAMP_BYTES, STAMP_FILES]
+
+    def one(h, path, name, weak):
+        st = os.stat(path)
+        if not os.path.isfile(path):
+            weak.add("special")
+            return
+        room[0] -= st.st_size
+        room[1] -= 1
+        h.update("{}:{}:{}\n".format(name, st.st_size, "x" if st.st_mode & 0o111 else "").encode("utf-8", "surrogateescape"))
+        if min(room) < 0:
+            weak.add("large")
+            h.update(str(st.st_mtime_ns).encode())
+            return
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    for p in inputs:
+        path, h, weak = input_path(p), hashlib.sha256(), set()
+        try:
+            if not os.path.isdir(path):
+                one(h, path, "", weak)
+            else:
+                gits = []
+                for f in _tree_files(path, gits=gits):
+                    rel = os.path.relpath(f, path)
+                    if room[1] < -20 * STAMP_FILES:
+                        break
+                    if "__pycache__" in rel.split(os.sep):  # 읽기만 해도 생긴다
+                        weak.add("__pycache__")
+                        continue
+                    try:
+                        if os.path.islink(f):
+                            h.update("{} -> {}\n".format(rel, os.readlink(f)).encode("utf-8", "surrogateescape"))
+                        if os.path.isdir(f):
+                            weak.add("links")
+                        else:
+                            one(h, f, rel, weak)
+                    except OSError:
+                        weak.add("unreadable")
+                weak.update(os.path.relpath(g, path) for g in gits[:5])
+                if len(gits) > 5:
+                    weak.add("other .git")
+            digest = h.hexdigest()[:16]
+        except OSError:
+            digest, weak = "unreadable", {"unreadable"}
+        out[p] = {"hash": digest, "weak": sorted(weak)}
+    return out
+
+
+def settle_stamps(before, after):
+    """만드는 시도의 앞뒤 표시를 하나로 — 만드는 동안 바뀐 입력은 moved (무엇을 읽었는지 알 수 없으므로 재현할 수 없다)."""
+    return {p: dict(a, **({"moved": True} if before[p]["hash"] != a["hash"] else {})) for p, a in both_weak(before, after).items()}
+
+
+def both_weak(before, after):
+    """뒤의 표시에 앞에서 확인하지 못한 것도 더한다."""
+    return {p: dict(a, weak=sorted(set(a["weak"]) | set(before[p]["weak"]))) for p, a in after.items()}
+
+
+def moved_inputs(then, now_):
+    """→ (만들 때와 달라진 입력, 같다고 단정할 수 없는 입력 '경로 (까닭)')."""
+    moved, unsure = [], []
+    for p, n in now_.items():
+        was = then.get(p)
+        if was and (was.get("moved") or was["hash"] != n["hash"]):
+            moved.append(p)
+        elif not was or was["weak"] or n["weak"]:
+            unsure.append("{} ({})".format(p, ", ".join(sorted(set(was["weak"]) | set(n["weak"]))) if was else "no record"))
+    return moved, unsure
+
+
 def card_text(task, card):
     """일꾼에게 주는 글 전부 = card.md."""
+    if card.get("verify"):
+        return verify_text(task, card)
     t = texts(task)
     repo = (task.get("repo") or {}).get("path") or ""
     rows = [("goal", card["goal"]),
@@ -245,6 +496,19 @@ def task_text(task, card):
 
 
 _STATUS_RE = re.compile(r"^[\s*_`#>-]*(?:상태|status)\s*[:：]\s*[*_`]*\s*(완료|미완료?|done|incomplete)\b[\s*_`.]*$", re.I)
+
+
+_VERDICT_RE = re.compile(r"^[\s*_`#>-]*(?:판정|verdict)\s*[:：]\s*[*_`]*\s*(통과|불일치|확인\s*(?:못\s*함|불가)|pass(?:ed)?|mismatch|unverified)[\s*_`.]*$", re.I)
+
+
+def split_verdict(text):
+    """검증자의 마지막 답 → (판정 줄을 뺀 글, "pass" · "mismatch" · "unverified", 판정 줄이 없으면 None)."""
+    lines = (text or "").rstrip().split("\n")
+    m = _VERDICT_RE.match(lines[-1])
+    if not m:
+        return "\n".join(lines).strip(), None
+    word = m.group(1).lower()
+    return "\n".join(lines[:-1]).strip(), "pass" if word in ("통과", "pass", "passed") else "mismatch" if word in ("불일치", "mismatch") else "unverified"
 
 
 def split_answer(text):
@@ -393,7 +657,7 @@ def sweep(store, tid=None):
     else:
         try:
             with open(store.index_path, encoding="utf-8") as fh:
-                tids = [x["id"] for x in json.load(fh).get("tasks") or [] if x.get("cards_active")]
+                tids = [x["id"] for x in json.load(fh).get("tasks") or [] if x.get("cards_active") or x.get("cards_left")]
         except (OSError, ValueError):
             return 0
     for x in tids:
@@ -414,6 +678,8 @@ def sweep(store, tid=None):
                     drop_beat(store, t["id"], c["id"], le["id"])
             elif c["status"] == "queued" and closed:
                 n += bool(store.close_queued_card(t["id"], c["id"]))
+        for c, n_ in leftovers(store.load(x)):  # 일꾼이 치우지 못하고 죽었거나 지우지 못한 것
+            _tidy(store, t, c, n_)
         if closed:
             continue
         for c in store.load(x).get("cards") or []:
@@ -443,14 +709,15 @@ def files_dir(store, tid, cid):
 
 
 def _collect(card, work, place, base):
-    """일꾼이 남긴 것을 place/files 에 원래 이름으로, place/public 에 <번호>.bin 으로 모은다 → (파일 이름들, 옮기지 못한 이름들)."""
-    files, skipped = [], []
+    """일꾼이 남긴 것을 place/files 에 원래 이름으로, place/public 에 <번호>.bin 으로 모은다 → (파일 이름들, 옮기지 못한 이름들, 바뀐 뒤의 git 트리)."""
+    files, skipped, tree = [], [], None
     stage, public = os.path.join(place, "files"), os.path.join(place, "public")
     for d in (stage, public):
         os.makedirs(d, mode=0o700)
     if card["write"] == "worktree":
         changes = gitops.capture_changes(work)
-        diff = gitops.diff_trees(work, base, gitops.snapshot_tree(work, changes["paths"]))  # 커밋해 버렸어도 시작점과 비교
+        tree = gitops.snapshot_tree(work, changes["paths"])
+        diff = gitops.diff_trees(work, base, tree)  # 커밋해 버렸어도 시작점과 비교
         if diff.strip():
             with open(os.path.join(stage, "changes.diff"), "w", encoding="utf-8") as fh:
                 fh.write(diff)
@@ -471,7 +738,85 @@ def _collect(card, work, place, base):
                     os.unlink(dest)
     for i, rel in enumerate(files, 1):
         muse.copy_from(stage, rel, os.path.join(public, "{}.bin".format(i)))
-    return files, skipped
+    return files, skipped, tree
+
+
+def named(rel, text, cwd):
+    """답이 이 근거 파일(작업 폴더 기준 경로)을 가리키는가 — 'prev.txt' 는 ev.txt 가 아니고, 'sub/ev.txt' 는 맨 위의 ev.txt 가 아니다.
+    `코드 표기` · [링크](대상) 는 그 전체가 이 경로여야 하고, 그냥 글에서는 뒤에 조사(ev.txt에)가 붙어도 된다. 어느 쪽이든 작업 폴더의 절대 경로 ·
+    './' · 줄 번호(ev.txt:12)는 된다."""
+    tops = [p.rstrip("/") + "/" for p in sorted({cwd, os.path.realpath(cwd)})] + ["./"]
+    exact = []
+
+    def take(m):
+        exact.append(m.group(1).strip())
+        return " \0 "  # 앞뒤 글이 이어 붙어 다른 이름이 되지 않게
+    text = re.sub(r"\[[^\]\n]*\]\(<?([^)>\n]+)>?\)", take, text)
+    text = re.sub(r"(?<!`)`([^`\n]+)`(?!`)", take, text)
+    for x in exact:
+        for y in (x, unquote(x)):
+            y = re.sub(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$", "", y)
+            if rel in [y] + [y[len(p):] for p in tops if y.startswith(p)]:
+                return True
+    return re.search(r"(?<![\w./~-])(?:{})?{}(?![A-Za-z0-9_/-]|\.\w)".format("|".join(map(re.escape, tops)), re.escape(rel)), text) is not None
+
+
+def _evidence(folder, files, text, cwd):
+    """통과의 근거로 볼 파일: 보관했고, 빈 파일이 아니고, 답이 가리킨 것."""
+    out = []
+    for rel in files:
+        if named(rel, text, cwd):
+            with open(os.path.join(folder, rel), "rb") as fh:
+                if any(chunk.strip() for chunk in iter(lambda: fh.read(1 << 20), b"")):
+                    out.append(rel)
+    return out
+
+
+def _lay_out(store, task, card, cwd):
+    """검증자의 작업 폴더에 검증할 것을 놓는다: 결과 파일의 사본(given/) · worktree 카드였으면 그 변경을 얹은 저장소(repo/).
+    만든 쪽의 폴더를 알려 주지 않고 사본을 주므로 검증자가 결과 보고를 우연히 읽거나 결과를 고치지 못한다. 검증 카드가 도는 동안 대상 카드는
+    다시 돌릴 수 없어(Store.retry_card) 복사하는 사이에 바뀌지 않는다."""
+    target = find_card(task, card["verify"])
+    check_blind(store, task, target, card["inputs"], deep=True)  # 맡긴 뒤에 입력이 바뀌었을 수 있다
+    src, dest = files_dir(store, task["id"], target["id"]), os.path.join(cwd, GIVEN)
+    os.makedirs(dest, exist_ok=True)
+    for rel in target.get("files") or []:
+        os.makedirs(os.path.dirname(os.path.join(dest, rel)), exist_ok=True)
+        shutil.copyfile(os.path.join(src, rel), os.path.join(dest, rel))
+    if target["write"] == "worktree":
+        a = target["attempts"][-1]
+        if not a.get("tree"):
+            raise DevTrackError("{} 은(는) 바뀐 코드의 기록이 없는 예전 카드입니다 — --retry 로 다시 돌린 뒤 검증하세요".format(target["id"]),
+                                en="{} is an older card without a record of its code — run it again with --retry first".format(target["id"]))
+        where = card["attempts"][-1]["gitdir"] = gitops.common_dir(task["repo"]["path"])
+        store.card_leftover(task["id"], card["id"], card["attempts"][-1]["n"], LEFT, gitdir=where)
+        gitops.add_tree_worktree(task["repo"]["path"], os.path.join(cwd, CODE), a["tree"], a["worktree"]["base"])
+
+
+def _tidy(store, task, card, n):
+    """검증 카드의 시도 n 에 놓아 준 것을 지운다. 체크아웃은 만들기 전에 시도에 적어 두고(leftover) 지운 것을 확인하면 뗀다 — 일꾼이 죽거나 저장소가
+    잠시 안 보여도 잊지 않고 다음 sweep 이 다시 한다."""
+    cwd = os.path.join(attempt_dir(store, task["id"], card["id"], n), "work")
+    shutil.rmtree(os.path.join(cwd, GIVEN), ignore_errors=True)
+    try:
+        now_ = next((a for a in find_card(store.load(task["id"]), card["id"])["attempts"] if a["n"] == n), {})
+        left, gone = now_.get("leftover"), False
+    except DevTrackError:  # 작업이 지워짐 — 적어 둘 곳은 없지만 저장소의 등록은 지운다
+        now_ = next((a for a in card["attempts"] if a["n"] == n), {})
+        left, gone = now_.get("gitdir"), True
+    if not left:
+        return
+    err = gitops.drop_worktree(now_["gitdir"], os.path.join(cwd, CODE))
+    if not gone and err != left:
+        store.card_leftover(task["id"], card["id"], n, err)
+        if err:
+            sys.stderr.write("[card] {} {} 의 임시 체크아웃을 지우지 못함: {}\n".format(task["id"], card["id"], err))
+
+
+def leftovers(task):
+    """치울 것이 남은 (검증 카드, 시도 번호) — 지금 도는 시도는 뺀다."""
+    return [(c, a["n"]) for c in task.get("cards") or [] for a in c.get("attempts") or []
+            if a.get("leftover") and not (c["status"] == "running" and a is c["attempts"][-1])]
 
 
 def work(store, tid, cid, lid):
@@ -522,6 +867,14 @@ def work(store, tid, cid, lid):
 
 
 def _work(store, task, card, cancel, state, lid):
+    try:
+        return _attempt(store, task, card, cancel, state, lid)
+    finally:
+        if card.get("verify"):
+            _tidy(store, task, card, card["attempts"][-1]["n"])
+
+
+def _attempt(store, task, card, cancel, state, lid):
     tid, cid, n = task["id"], card["id"], card["attempts"][-1]["n"]
     base_dir = attempt_dir(store, tid, cid, n)
     cwd = os.path.join(base_dir, "work")
@@ -535,6 +888,19 @@ def _work(store, task, card, cancel, state, lid):
             return {"status": "failed", "error": "worktree", "message": str(e)}, None
         cwd = path
         store.card_worktree(tid, cid, lid, {"path": path, "branch": branch, "base": base})
+    if card.get("verify"):
+        try:
+            _lay_out(store, task, card, cwd)
+        except (DevTrackError, OSError, KeyError) as e:
+            return {"status": "failed", "error": "target", "message": str(e)}, None
+        made = find_card(task, card["verify"])
+        then = made["attempts"][-1].get("inputs") or {}  # 없으면 이 기록이 생기기 전의 카드 — 모두 '알 수 없음'
+        stamps = stamp_inputs(made["inputs"])
+        moved, _ = moved_inputs(then, stamps)
+        if moved:
+            return {"status": "failed", "error": "inputs_moved", "message": ", ".join(moved)}, None
+    else:
+        stamps = stamp_inputs(card["inputs"])
 
     def started(proc):
         from .store import _pid_started
@@ -545,20 +911,37 @@ def _work(store, task, card, cancel, state, lid):
     with open(os.path.join(store.task_dir(tid), "cards", cid, "card.md"), encoding="utf-8") as fh:
         prompt = fh.read()
     got = aicli.work(card["agent"], card["model"], card["effort"], prompt, base_dir, cwd, card["write"], card["minutes"] * 60,
-                     cancel=cancel, on_start=started, env={WORKER_ENV: "{}/{}".format(tid, cid)}, caps=card.get("caps") or ())
+                     cancel=cancel, on_start=started, env=dict({WORKER_ENV: "{}/{}".format(tid, cid)}, **({VERIFY_ENV: "1"} if card.get("verify") else {})),
+                     caps=card.get("caps") or ())
+    if card.get("verify"):  # 근거만 남긴다 — 사본 · 빌드한 저장소는 결과가 아니다
+        _tidy(store, task, card, n)
+        moved, unsure = moved_inputs(then, both_weak(stamps, stamp_inputs(made["inputs"])))
     out = {"usage": got["usage"], "seconds": got["seconds"], "message": got["message"], "error": got["error"]}
     if got["error"] == "cancelled":
         return dict(out, status="interrupted", message=None), None
-    text, checked = split_answer(got["text"])
-    if got["ok"]:
+    verdict = None
+    if card.get("verify"):
+        text, verdict = split_verdict(got["text"])
+    else:
+        text, checked = split_answer(got["text"])
+    if got["ok"] and card.get("verify"):
+        bad = {None: "verdict", "unverified": "unverified"}.get(verdict)
+        out.update(status="failed" if bad else "done", error=bad, message=None, checked=not bad, text=text, verdict=None if bad else verdict, unsure=unsure)
+        if moved:  # 검증하는 사이에 바뀜 — 무엇을 보고 낸 판정인지 알 수 없다
+            out.update(status="failed", error="inputs_moved", message=", ".join(moved), checked=False, verdict=None)
+    elif got["ok"]:
         out.update(status="failed" if checked is False else "done", error="incomplete" if checked is False else None, message=None,
                    checked=checked, text=text)
     else:
         out["status"] = "failed"
+    if not card.get("verify"):
+        out["inputs"] = settle_stamps(stamps, stamp_inputs(card["inputs"]))
     stage = os.path.join(base_dir, "stage")
     try:
-        out["files"], out["skipped"] = _collect(card, cwd, stage, base)
+        out["files"], out["skipped"], out["tree"] = _collect(card, cwd, stage, base)
+        if out.get("verdict") == "pass" and not _evidence(os.path.join(stage, "files"), out["files"], text, cwd):  # 불일치는 근거가 없어도 알린다
+            out.update(status="failed", error="evidence", verdict=None, checked=False)
     except (DevTrackError, OSError) as e:
         if out["status"] == "done":
-            out.update(status="failed", error="files", message=str(e))
+            out.update(status="failed", error="files", message=str(e), verdict=None)
     return out, stage

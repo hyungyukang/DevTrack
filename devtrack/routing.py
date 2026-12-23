@@ -177,12 +177,12 @@ def choose(table, tasks, task, tier, avoid=()):
 
 def raise_card(table, tasks, task, card):
     """올림 규칙 → (AI, 등급, 단계 이름, 까닭). 같은 회사 한 등급 위로 한 번(tier) → 다른 회사 같은 등급으로 한 번(ai) → 감독에게(오류).
-    구독 한도로 실패했으면 등급이 문제가 아니므로 바로 다른 회사로. 회사를 바꾼 뒤에는 더 올리지 않는다. 카드의 avoid(만든 AI)는 계속 뺀다."""
+    구독 한도로 실패했으면 등급이 문제가 아니므로 바로 다른 회사로. 회사를 바꾼 뒤에는 더 올리지 않는다. 카드의 avoid(만든 AI)는 계속 뺀다 — 지금 맡은 AI 가 거기 들면(검증 대상을 그 AI 가 다시 만듦) 바로 다른 회사로."""
     done, tier = card.get("raises") or [], card.get("tier")
     if tier not in NAMES:
         raise DevTrackError("{} 은(는) 모델을 직접 정한 카드라 올림 규칙을 쓸 수 없습니다 — --tier 나 --model 을 적어 다시 돌리세요".format(card["id"]),
                             en="Card {} was given a model directly — retry it with --tier or --model".format(card["id"]))
-    if card.get("error") != "limit" and not done and tier != NAMES[-1]:
+    if card.get("error") != "limit" and not done and tier != NAMES[-1] and card["agent"] not in (card.get("avoid") or ()):
         up = NAMES[NAMES.index(tier) + 1]
         return card["agent"], up, "tier", "같은 AI 한 등급 위"
     if "ai" not in done:

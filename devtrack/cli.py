@@ -694,6 +694,8 @@ def cmd_delegate(store, args):
     table = routing.load(store.root)
     block, why = routing.enforced(table, t), None
     avoid = [aicli.ai_name(x) for x in args.avoid or []]
+    if args.verify and not args.to:
+        args.to = "auto"
     if avoid and (args.to or "").lower() != "auto":
         raise DevTrackError("--avoid 는 --to auto 와 함께 씁니다", en="--avoid goes with --to auto")
     own = [k for k in ("budget", "minutes") if k in changes]  # 직접 정한 값 — 등급이 바뀌어도 그대로
@@ -705,6 +707,23 @@ def cmd_delegate(store, args):
         changes["done_when"] = [d.strip() for d in args.done_when if d.strip()]
     if args.write:
         changes["write"] = args.write
+    verify = args.verify
+    if args.retry and verify:
+        raise DevTrackError("검증 카드를 다시 돌리려면 --retry <검증 카드> 만 적으세요 (대상은 그대로, 대상의 지금 결과를 봅니다)",
+                            en="To run a verification again use --retry <verification card> alone — it checks the target's current result")
+    old = cards.find_card(t, args.retry) if args.retry else {}
+    if verify or old.get("verify"):  # 완료 기준 · 입력은 대상 카드의 것이 기본이고, 여기 적은 것은 더해진다 (Store._aim_verify)
+        if args.write or args.as_task:
+            raise DevTrackError("검증 카드에는 --write · --as-task 를 쓰지 않습니다 (자기 폴더에만 씁니다)", en="A verification card takes no --write or --as-task (it writes only in its own folder)")
+        target = cards.find_card(t, verify or old["verify"])
+        extra = dict(old.get("extra") or {}, **{k: changes.pop(k) for k in ("inputs", "done_when") if k in changes})
+        if avoid:
+            extra["avoid"] = sorted(set(extra.get("avoid") or []) | set(avoid))
+        avoid = sorted(set(extra.get("avoid") or []) | {target["agent"]})  # 사용자가 뺀 AI + 지금 결과를 만든 AI (예전에 만든 AI 는 다시 후보)
+        cards.check_blind(store, t, target, target["inputs"] + (extra.get("inputs") or []), deep=True)
+        changes.update(extra=extra, same=bool(args.to) and args.to.lower() != "auto", seen=[len(target["attempts"]), target["agent"]])
+        if changes.pop("goal", None):
+            changes["note"] = goal
     if (args.write or "") == "worktree" and not gitops.is_repo(base):
         raise DevTrackError("--write worktree 는 작업에 git 저장소가 있어야 합니다 ({} 의 저장소: {})".format(t["id"], base or "없음"),
                             en="--write worktree needs a git repository on the task ({}: {})".format(t["id"], base or "none"))
@@ -712,13 +731,19 @@ def cmd_delegate(store, args):
         if args.card or args.wave or args.as_task:
             raise DevTrackError("--retry 는 --card · --wave · --as-task 와 함께 쓸 수 없습니다",
                                 en="--retry cannot be combined with --card, --wave or --as-task")
-        old = cards.find_card(t, args.retry)
-        avoid = sorted(set(avoid) | set(old.get("avoid") or []))  # 처음 뺀 AI(만든 AI)는 다시 돌려도 계속 뺀다
+        if not old.get("verify"):
+            avoid = sorted(set(avoid) | set(old.get("avoid") or []))  # 처음 뺀 AI(만든 AI)는 다시 돌려도 계속 뺀다
+        if old.get("verify"):
+            if old.get("of") != len(target["attempts"]):
+                changes["raises"] = []  # 새 결과를 처음 보는 것 — 올림도 처음부터
+                old = dict(old, raises=[])
+            if not args.to and not args.up and old["agent"] == target["agent"] and not args.model:
+                args.to = "auto"  # 만든 AI 가 지금의 검증자와 같아졌다. 같은 회사에 맡기는 것은 --to 로 직접 정했을 때만
         if args.up:
             if args.to or args.tier or args.model or args.effort:
                 raise DevTrackError("--up 은 AI · 등급을 표의 올림 규칙이 정합니다 — --to · --tier · --model · --effort 와 함께 쓸 수 없습니다",
                                     en="--up lets the escalation rule pick the AI and tier — do not combine it with --to, --tier, --model or --effort")
-            args.to, args.tier, step, why = routing.raise_card(table, store.all_tasks(), t, old)
+            args.to, args.tier, step, why = routing.raise_card(table, store.all_tasks(), t, dict(old, avoid=avoid))
             changes["raises"] = (old.get("raises") or []) + [step]
         elif (args.to or "").lower() == "auto":
             args.to, why = routing.choose(table, store.all_tasks(), t, args.tier or old.get("tier") or "medium", avoid)
@@ -740,7 +765,7 @@ def cmd_delegate(store, args):
     else:
         if args.up:
             raise DevTrackError("--up 은 --retry 와 함께 씁니다", en="--up goes with --retry")
-        if not args.to or not goal:
+        if not verify and (not args.to or not goal):
             raise DevTrackError("--to <AI> 와 --goal \"…\" 이 필요합니다", en="--to <AI> and --goal \"…\" are required")
         if args.to.lower() == "auto":
             if args.model or args.effort:
@@ -754,6 +779,8 @@ def cmd_delegate(store, args):
                                 en="--as-task runs in that AI's own runner, so --write and --minutes do not apply")
         spec = dict({"id": args.card, "wave": args.wave, "agent": ai, "tier": tier, "model": model, "effort": effort, "inputs": [], "done_when": [],
                      "budget": table["budgets"][tier or "medium"], "minutes": table["minutes"][tier or "medium"], "write": "none", "own": own, "avoid": avoid}, **changes)
+        if verify:
+            spec.update(verify=target["id"], write="folder")
         spec["caps"] = routing.caps(table, ai, model, spec["budget"]) if block else []
         if args.as_task:
             return _delegate_task(store, args, t, spec)
@@ -770,6 +797,8 @@ def cmd_delegate(store, args):
                       t["id"], card["id"], "대기 — devtrack watch 가 곧(30초 안) 띄움" if card["status"] == "queued" else "시작", card["wave"], cards.who(card), card["minutes"], usage.fmt_tokens(card["budget"]), t["id"]))
             if why:
                 _info("고른 까닭: {}".format(why))
+            if card.get("verify") and card["agent"] == target["agent"]:
+                _info("주의: {} 을(를) 만든 AI 와 같은 회사({})가 검증합니다 — --to 를 빼면 다른 회사를 고릅니다".format(target["id"], card["agent"]))
             left = routing.balance(store.load(t["id"]))
             if left:
                 _info(("주의: 작업 예산을 넘습니다 — " if left["left"] < 0 else "") + routing.balance_text(left, block))
@@ -800,15 +829,24 @@ def _card_lines(store, t, c, report=False):
     out = ["{} [{}] {}{} — {}".format(c["id"], T["states"][c["status"]], cards.who(c), cards.bits(c, T), cards.flat(c["goal"], 100))]
     if c.get("task"):
         out.append("    작업 {} (devtrack show {} --brief)".format(c["task"], c["task"]))
+    for v in cards.verdicts(t, c):
+        out.append("    검증 {}: {} — {}".format(v["id"], T["verdicts"][v["verdict"]], cards.who(v)))
     place = (c.get("attempts") or [{}])[-1].get("worktree")
     if place and report:
         out.append("    worktree: {} (가지 {}) — 다 쓰면 git worktree remove".format(place["path"], place["branch"]))
+    for a in c.get("attempts") or []:
+        if any(x is c and n == a["n"] for x, n in cards.leftovers({"cards": [c]})):
+            out.append("    임시 체크아웃을 아직 지우지 못함 (다음에 다시 함): {}".format(cards.flat(a["leftover"], 160)))
+    if c.get("verdict") and c.get("unsure"):
+        out.append("    만들 때와 같은 입력인지 확인하지 못함: {}".format(", ".join(c["unsure"])))
     if report:
         if c.get("files"):
             out.append("    결과 파일 {}개 ({}/): {}{}".format(len(c["files"]), cards.files_dir(store, t["id"], c["id"]), ", ".join(c["files"][:8]),
                                                        " …" if len(c["files"]) > 8 else ""))
         elif c["write"] != "none" and c["status"] in ("done", "over_budget") and not c.get("task"):
-            out.append("    만든 파일 없음 — 답에 만들었다고 적었어도 남은 것이 없습니다")
+            out.append("    근거 파일 없음 — 판정의 근거를 직접 확인하세요" if c.get("verify") else "    만든 파일 없음 — 답에 만들었다고 적었어도 남은 것이 없습니다")
+        if c["write"] == "worktree" and c.get("files") and c["status"] in ("done", "over_budget") and not cards.verdicts(t, c):
+            out.append("    검증 안 함 — 코드 변경은 검증합니다: devtrack delegate {} --verify {}".format(t["id"], c["id"]))
         if c.get("skipped"):
             out.append("    옮기지 않은 파일 {}개 (링크 · 너무 큼 · 너무 많음)".format(c["skipped"]))
         if c.get("result"):
@@ -4708,7 +4746,7 @@ def build_parser():
     sp = add("delegate", cmd_delegate, "카드 하나를 다른 AI(Claude · Codex · Muse)의 헤드리스 CLI 에 맡기기 — 백그라운드, 묶음이 끝나면 [실행 알림]",
              epilog="예: devtrack delegate T-0012 --card C3 --wave 2 --to Codex --tier medium --goal \"halo 교환 줄이기\" "
                     "--inputs src/Halo.cpp --done-when \"ctest -R halo 통과\" --budget 1.5M --minutes 40 --write worktree   ·   "
-                    "devtrack delegate T-0012 --retry C3 --tier large   (언제 · 어떻게: devtrack rules cards)")
+                    "devtrack delegate T-0012 --retry C3 --tier large   ·   devtrack delegate T-0012 --verify C3   (언제 · 어떻게: devtrack rules cards)")
     sp.add_argument("task")
     sp.add_argument("--card", metavar="C", help="카드 ID (기본: 다음 번호)")
     sp.add_argument("--wave", type=int, metavar="N", help="묶음 번호 — 같은 묶음의 카드가 모두 끝나면 한 번 알림 (기본: 마지막 묶음)")
@@ -4725,6 +4763,8 @@ def build_parser():
     sp.add_argument("--minutes", type=float, metavar="MIN", help="시간 제한 (기본: 등급에 따라 — devtrack tiers)")
     sp.add_argument("--write", choices=cards.WRITES, help="쓰기 범위: none 읽기만 (기본) · folder 카드 폴더 · worktree 저장소의 새 git worktree")
     sp.add_argument("--retry", metavar="C", help="끝난 카드를 다시 돌리기 (함께 적은 값만 바꿈)")
+    sp.add_argument("--verify", metavar="C", help="검증 카드: 끝난 카드 C 의 결과를 다른 회사의 AI 가 완료 기준대로 재현해 확인 (--to 를 빼면 자동, 만든 쪽의 보고는 주지 않음. "
+                                                   "--done-when · --inputs 는 더해지고 --goal 은 메모)")
     sp.add_argument("--up", action="store_true", help="--retry 와 함께: 올림 규칙대로 — 같은 AI 한 등급 위로 한 번, 다음은 다른 AI 같은 등급으로 한 번")
     sp.add_argument("--as-task", action="store_true", help="여러 번 주고받을 큰 덩어리: 카드 대신 별도 작업으로 맡김 (그 AI 의 실행기가 처리)")
     sp.add_argument("-t", "--type", choices=list(TASK_TYPES), help="--as-task 로 만들 작업의 유형 (기본: 이 작업과 같게)")
@@ -5102,6 +5142,9 @@ def main(argv=None):
             raise DevTrackError("카드({})를 맡은 AI 는 DevTrack 에 기록하거나 카드를 만들 수 없습니다 — 답으로만 보고하세요".format(
                 os.environ[cards.WORKER_ENV]), en="An AI working on a card ({}) cannot record in DevTrack or create cards — report in "
                                                   "your answer".format(os.environ[cards.WORKER_ENV]))
+        if os.environ.get(cards.VERIFY_ENV) and args.cmd in ("show", "list", "cards", "runs"):
+            raise DevTrackError("검증 카드를 맡은 AI 에게는 다른 카드의 기록을 보여 주지 않습니다 — 지시서와 작업 폴더만으로 확인하세요",
+                                en="A verifier does not get to see other cards' records — work from the card and your working folder")
         runner = getattr(args, "runner", None) or getattr(args, "worker", None)  # 떼어 낸 실행기 (devtrack run) — AI 의 명령이 아니다
         if args.cmd in TASK_WORK_CMDS and not runner:
             _guard_task(store, args)

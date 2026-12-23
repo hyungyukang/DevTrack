@@ -108,6 +108,11 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   `.agent/cards/<T>/<C>/<n>/work` 에서 일하고 등록될 때만 보통 파일을 옮긴다. 알림은 `_close_card` 한곳 — 묶음 도중 첫 실패 1번 + 묶음 끝 1번, 카드 실행의
   보통 실행 알림은 `run_update` 가 끈다. 도는 카드가 있는 묶음에 카드를 더하면 알림 상태를 그대로 둔다(`_open_wave`). 중지 · 작업 취소는 Monitor 와
   일꾼(`STOP_CHECK`)이 함께 보고 `finish_card` 가 잠금 안에서 다시 본다(`cards.stop_wanted`). 일꾼 환경의 `DEVTRACK_CARD` 가 있으면 cli 가 기록 명령을 거절한다. `--as-task` 작업은 `card_of`, 끝나면 `edit()` 가 카드를 닫음.
+  검증 카드(`delegate --verify C3`, T-0116): 카드의 `verify`(대상) · `of`(본 시도 번호) · `extra`(더한 기준 · 입력) · `note` · `verdict`(pass · mismatch), 결과는 `verdict.md`. 대상에 맞추기는 `Store._aim_verify`
+  (맡길 때 · 다시 돌릴 때), 지시서 `verify_text`, 놓아 주기 `_lay_out`(결과 파일 사본 `given/` · worktree 카드는 시도의 `tree` 를 얹은 `repo/`, 끝나면 지움). **만든 쪽의 보고 · 목표 · 이름 · 폴더 경로를 검증자에게
+  주는 길을 만들지 말 것** (`check_blind` 는 잠금 안의 최종 입력 목록에, `VERIFY_ENV` 면 cli 가 show · cards 도 거절). 대상 카드의 표시는 저장하지 않고 `cards.verdicts` ↔ app.js `cardRow` 의 `checks` 가 `of` 로 찾는다 — 두 쪽을 함께 고칠 것. 웹 `CARD_VERDICT`.
+  만들 때의 입력 표시(시도의 `inputs`, `stamp_inputs`)와 다르면 `inputs_moved` 로 실패. 놓아 준 체크아웃은 `_tidy` 가 그것 하나만 지운다(`git worktree prune` 금지 — 사용자의 다른 worktree 등록을 지운다),
+  만들기 전에 시도의 `leftover` · `gitdir`(등록한 저장소 — 지울 때 `--git-dir` 로 정해 상위 폴더의 저장소를 찾지 않게)에 적고 지운 것을 확인해야 뗀다 → 남은 것은 `sweep`(index.json 의 `cards_left`)이 다시. 폴더 안까지 보는 검사(`check_blind(deep=)`)는 느리니 잠금 안에서 부르지 말 것.
   Claude 의 쓰기 범위는 지시뿐이다(이 서버에 bwrap 이 없음 — Codex · Muse 는 자기 샌드박스). 웹 `cardsBoard` · `CARD_STATE` · `CARD_ERROR` (상태 · 까닭을 더하면 함께)
 - 감독 모드: 작업의 `orchestrate`(true, `create_task(orchestrate=)` — `new --orchestrate` · 서버 · 웹 `orchestrateField` · 우편함 `감독 모드: 켬`). 담당은 정해져 있어야 하고
   Muse 는 안 됨(`store.check_supervisor` ↔ app.js `submitNewTask`). inbox 는 작업마다 한 번 `_orchestrate_line` 을 붙인다 — 새 작업뿐 아니라 카드 묶음 알림 · 메시지 · 결정에도
@@ -348,7 +353,9 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
   `usage --save` 뒤에도 자문 사용량이 남는지, 영어 작업 문구를 본다. 실제 CLI 는 `--tier small` 로 한 번씩만
 - 카드 위임(`cards.py`) 변경 후: 가짜 CLI 와 `DEVTRACK_CARD_BEAT` · `DEVTRACK_CARD_LEASE` · `DEVTRACK_RUN_POLL` 을 줄인 값으로 성공 · 실패 · 미완 · 예산 초과 · 시간 초과 ·
   일꾼 `kill -9`(한 번 다시, 두 번째는 실패) · 만료 뒤 늦은 등록(버림 — 아직 거두기 전에도) · 실행기만 `kill -9` 뒤 중지 · 일꾼 시작 실패 · 도는 묶음에 카드 추가(첫 실패 알림 유지) · HTML 결과 파일(`.bin` · 내려받기) · `--as-task` · `--retry` 중 저장 오류 · 갱신을 쓴 직후 멈춘 일꾼 · 여러 프로세스의 동시 `sweep`(재시도 하나) · 동시 4번째 / 13번째 카드 거절 · 일꾼의 `delegate` 거절 ·
-  묶음 알림 횟수 · `--retry` · `--stop` · 작업 취소 · 삭제 · `worktree`(원본 그대로) · `--as-task` 완료 / 취소 · 영어 작업을 본다. 실제 CLI 는 `--tier small` 로 하나씩,
+  묶음 알림 횟수 · `--retry` · `--stop` · 작업 취소 · 삭제 · `worktree`(원본 그대로) · `--as-task` 완료 / 취소 · 영어 작업을 본다.
+  검증 카드는 틀린 값을 내고 완료라고 하는 일꾼 → 다시 계산해 견주는 검증자(불일치 · 지시서와 작업 폴더에 만든 쪽 보고가 없음) → 대상 `--retry`(판정 빠짐) → 검증 `--retry`(통과), 근거 없는 통과 · 확인 못 함 · 판정 줄 없음(실패),
+  worktree 대상(`repo/` 에 변경, 끝나면 · 일꾼 kill -9 뒤에도 `git worktree list` 에 안 남음), 보고를 `--inputs` 로(링크여도 거절), 검증 중 대상 `--retry` 거절을 본다. 실제 CLI 는 `--tier small` 로 하나씩,
   `watch --claude --once` 가 띄운 감독 대화가 `[실행 알림]` 으로 깨어나는지. 웹은 데모 T-0006 의 **카드 게시판** (결과 펼치기 · 390px · 다크 · 영어 · 정적)
 - 감독 모드 변경 후: 임시 데이터에서 `new --orchestrate`(누구나 · Muse 는 거절) → inbox · `start` · `show --brief` 의 `감독 모드` 줄, 카드 묶음 알림만 있는 inbox 에도 그 줄,
   웹 붙여 넣기 지시문 ↔ `mailbox.parse_issue` 왕복, 가짜 claude 의 `watch --claude` 로 맡김 → 메모 → `watch --fresh` → 묶음 알림이 이전 대화를 거치지 않고 새 대화를 여는지.

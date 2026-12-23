@@ -1126,6 +1126,9 @@ table.tex-tabular { border-collapse: collapse; border-top: 1.6px solid #222; bor
 .cb-main { min-width: 0; display: grid; gap: 3px; }
 .cb-goal { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .cb-row .run-check span { overflow-wrap: anywhere; min-width: 0; }
+.cb-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12.5px; color: var(--text-2); }
+.cb-checks > svg { width: 14px; height: 14px; }
+.cb-check { display: inline-flex; align-items: center; gap: 4px; }
 .cb-use { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .cb-links { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .cb-result { grid-column: 1 / -1; min-width: 0; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
