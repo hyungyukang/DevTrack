@@ -3,6 +3,7 @@
 디렉토리 구조::
 
     <data>/index.json                    대시보드용 요약 (저장할 때마다 재생성)
+    <data>/live.json                     지금 일하는 AI · 켜진 실행기 (실행기 · 대기 모드가 갱신)
     <data>/tasks/T-0001/task.json        작업 전체 기록 (지시, 계획, 로그, 문제, 결과물, 승인)
     <data>/tasks/T-0001/artifacts/...    결과물 파일
 
@@ -33,7 +34,7 @@ try:
 except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
-from . import DevTrackError, lang as _lang, access, gitops, mailbox, manuscript, models, svgcheck, usage as _usage
+from . import DevTrackError, lang as _lang, access, gitops, live, mailbox, manuscript, models, svgcheck, usage as _usage
 
 # 다른 프로세스가 잠금을 쥐고 있을 때 다시 시도하는 간격 (초, 처음 → 최대)과, 그렇게 기다릴 최대 시간 (초 — 넘으면 블로킹 대기).
 # 최대 시간은 길게 둔다: 15초였을 때 OLCF ~/www 에서 기다리던 프로세스들이 모두 블로킹 줄로 넘어가 줄서기가 끝나지 않았다 (T-0086)
@@ -4391,14 +4392,23 @@ class Store:
         except (OSError, ValueError, AttributeError):
             return []
 
-    def note_session_task(self, session, tid, keep_days=30):
-        """AI 세션이 이 작업을 하고 있다고 적어 둔다. 오래된 세션 기록은 이때 정리한다."""
+    SESSION_RENEW = 3600  # 초: 같은 작업을 이어 가도 이만큼 지나면 다시 적는다 (live.CHAT_RECENT 보다 짧게)
+
+    def note_session_task(self, session, tid, keep_days=30, watch=False):
+        """AI 세션이 이 작업을 하고 있다고 적어 둔다 (current: 마지막으로 기록한 작업, watch: 실행기가 띄운 대화).
+        오래된 세션 기록은 이때 정리한다. → 이 세션의 작업이 바뀌었으면 True."""
         tid = normalize_task_id(tid)
         tasks = self.session_tasks(session)
-        if tid in tasks:
-            return
         path = self._session_path(session)
-        self._write_json(path, {"session": session, "updated_at": now(), "tasks": tasks + [tid]})
+        try:
+            with open(path, encoding="utf-8") as fh:
+                was = json.load(fh).get("current")
+            if was == tid and tid in tasks and time.time() - os.path.getmtime(path) < self.SESSION_RENEW:
+                return False
+        except (OSError, ValueError, AttributeError):
+            was = None
+        self._write_json(path, {"session": session, "updated_at": now(), "current": tid, "watch": bool(watch),
+                                "tasks": tasks if tid in tasks else tasks + [tid]})
         cutoff = time.time() - keep_days * 86400
         d = os.path.dirname(path)
         for name in os.listdir(d):
@@ -4408,6 +4418,7 @@ class Store:
                     os.unlink(p)
             except OSError:
                 pass
+        return was != tid
 
     def stop_notice(self, tid):
         """사용자가 취소 · 삭제 · 완료 처리했는데 AI 가 아직 확인(inbox --ack)하지 않은 작업이면 그 내용, 아니면 None.
@@ -4560,14 +4571,15 @@ class Store:
                             "{}-{}-{}.json".format(kind, _safe_name(agent or "all"), pid))
 
     def touch_listener(self, kind, agent, task=None, started_at=None, state="waiting", running=None, seen=None,
-                       model=None, effort=None):
+                       model=None, effort=None, state_at=None, paused_until=None):
         """이 프로세스가 웹 입력을 기다린다고 적어 둔다 (kind: wait | watch, agent: 빈 값이면 모든 AI).
         state 는 waiting, 또는 watch 가 AI 를 실행하는 동안 running (running = 그 작업 ID).
         seen 은 이 프로세스가 '이미 본 입력' 기록 이름 — 본 입력으로는 다시 깨어나지 않으므로 웹이 구분한다.
-        model · effort: 대기 중인 대화의 모델 · 강도 (모르면 None). 실행기가 작업마다 지정 모델로 띄우면 model 이 '*'."""
+        model · effort: 대기 중인 대화의 모델 · 강도 (모르면 None). 실행기가 작업마다 지정 모델로 띄우면 model 이 '*'.
+        state_at: 지금 state 가 된 때. paused_until: running 이지만 토큰 한도로 쉬는 중이면 다시 시작할 때."""
         data = {"kind": kind, "agent": agent or "", "pid": os.getpid(), "host": socket.gethostname(),
                 "task": task or None, "state": state, "running": running, "seen": seen,
-                "model": model or None, "effort": effort or None,
+                "model": model or None, "effort": effort or None, "state_at": state_at, "paused_until": paused_until,
                 "started_at": started_at or now(), "updated_at": now()}
         self._write_json(self._listener_path(kind, agent, os.getpid()), data)
         return data
@@ -4578,8 +4590,8 @@ class Store:
         except OSError:
             pass
 
-    def listeners(self):
-        """지금 웹 입력을 기다리는 AI 목록. 이 컴퓨터의 기록은 프로세스가 살아 있는지로, 다른 컴퓨터의 기록은
+    def listeners(self, seen=True):
+        """지금 웹 입력을 기다리는 AI 목록 (seen=False 면 '이미 본 입력' 은 읽지 않는다). 이 컴퓨터의 기록은 프로세스가 살아 있는지로, 다른 컴퓨터의 기록은
         마지막 갱신 시각으로 판단하고, 끝난 기록은 지운다."""
         d = os.path.join(self.root, ".agent", "listeners")
         try:
@@ -4610,13 +4622,45 @@ class Store:
                     pass
                 continue
             item = {k: data.get(k) for k in ("kind", "agent", "task", "state", "running", "model", "effort",
-                                              "started_at", "updated_at")}
+                                              "state_at", "paused_until", "started_at", "updated_at")}
+            if not seen:
+                out.append(item)
+                continue
             # 이미 본 새 작업 지시: 이 프로세스는 이 지시로는 다시 깨어나지 않는다 (예: 실행했지만 시작하지 못한 작업).
             # 재개한 작업은 'T-0001:resumed:<시각>' — 웹 seenKey 와 같은 모양
-            seen = self.inbox_seen(data["seen"]) if data.get("seen") else set()
-            item["seen_tasks"] = sorted(k.split(":", 1)[1] for k in seen if k.startswith("task:"))
+            keys = self.inbox_seen(data["seen"]) if data.get("seen") else set()
+            item["seen_tasks"] = sorted(k.split(":", 1)[1] for k in keys if k.startswith("task:"))
             out.append(item)
         return out
+
+    # ------------------------------------------------------------------ 지금 일하는 AI (live.json)
+    LIVE_FILE = "live.json"
+    LIVE_EVERY = 45  # 초: 바뀐 것이 없어도 다시 적는 간격. 웹 app.js LIVE_STALE(3분)보다 충분히 짧게
+
+    def live_state(self, listeners=None):
+        """지금 일하는 AI · 켜진 실행기 (live.state)."""
+        ls = self.listeners(seen=False) if listeners is None else listeners
+        return dict({"generated_at": now()}, **live.state(ls, os.path.join(self.root, ".agent", "sessions")))
+
+    def write_live(self, force=True):
+        """live.json 을 다시 적는다 — 서버 없는 정적 웹은 .agent/ 를 볼 수 없으므로 이 파일로 안다.
+        force=False (실행기 · 대기 모드가 주기적으로): 다른 프로세스가 방금 적었으면 파일 시각만 보고 건너뛴다 (NFS 부담)."""
+        path = os.path.join(self.root, self.LIVE_FILE)
+        if not force:
+            try:
+                if 0 <= time.time() - os.path.getmtime(path) < self.LIVE_EVERY:
+                    return False
+            except OSError:
+                pass
+        self._write_json(path, self.live_state())
+        if self.publish_dir and not self.publish_is_root():
+            ddata = os.path.join(self.publish_dir, "data")
+            if os.path.isdir(ddata):  # 아직 publish 하지 않았으면 만들지 않는다
+                tmp = os.path.join(ddata, ".tmp-live-{}".format(os.getpid()))
+                shutil.copy2(path, tmp)
+                _chmod(tmp, 0o644)
+                os.replace(tmp, os.path.join(ddata, self.LIVE_FILE))
+        return True
 
     def change_token(self):
         """index.json 은 모든 저장 때 원자적으로 교체되므로 (inode, mtime, size) 로 변경을 감지한다."""
@@ -4660,6 +4704,7 @@ class Store:
                 "runs_active": sum(1 for r in t.get("runs") or [] if r.get("status") in ("starting", "running", "stalled")),
                 "cards": len(t.get("cards") or []),
                 "cards_left": len(_cards_left(t)),  # 치울 임시 체크아웃 — 도는 카드가 없어도 cards.sweep 이 본다
+                "cards_running": sum(1 for c in t.get("cards") or [] if c.get("status") == "running"),
                 "cards_active": sum(1 for c in t.get("cards") or [] if c.get("status") in ("queued", "running")),
                 "runs_stalled": sum(1 for r in t.get("runs") or [] if r.get("status") == "stalled"),
                 "last_log": log[-1] if log else None,

@@ -142,7 +142,8 @@ def make_handler(store, web_root, verbose=False):
                                    "error_en": "A password is needed — reload the page and enter it"}, 403)
             if path == "/api/agents":
                 # 지금 웹 입력을 기다리는 AI (devtrack inbox --wait · devtrack watch) — 대기 중인 작업 화면에 표시
-                return self._json({"listeners": store.listeners()})
+                ls = store.listeners()
+                return self._json({"listeners": ls, "live": store.live_state(ls)})
             if path.startswith("/api/"):
                 return self._json({"error": "not found"}, 404)
             return super().do_GET()

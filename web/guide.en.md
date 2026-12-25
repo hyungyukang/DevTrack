@@ -434,6 +434,10 @@ That conversation works on that task only, and your other conversations and runn
 
 ## 7. Follow the progress
 
+- **Top of the dashboard** — **Working now** shows only the tasks an AI is working on at this moment ("In progress" just means a task is not finished, so the AI may be idle).
+  If there are none it says "No AI is working right now". Tasks paused by a token limit, and tasks where only a command such as a simulation is running, are listed on separate lines below.
+  Under it, **Dedicated conversations that are on** lists the conversations and runners that serve a single task, with their state (working, awaiting approval, waiting for input).
+  Runners (`devtrack watch`) and wait mode record this about once a minute, so if none is on (no news for over 3 minutes) the status is shown as unavailable.
 - **Dashboard** — counts of tasks in progress, awaiting approval, open issues and done; items that need your attention; tasks in progress (as cards or a list — switch with the buttons next to the heading);
   recent activity (the latest activity of each task — automatic records such as run summaries, handoff note saves and artifact grouping are skipped;
   each item shows the task number and the start of the task title — hover for the full title; **View all** shows every record).

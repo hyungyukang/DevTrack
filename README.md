@@ -137,7 +137,7 @@ To use it from anywhere, link it into your PATH: `ln -s "$PWD/bin/devtrack" ~/bi
 
 ## The dashboard
 
-- **Dashboard** — counts of in progress / awaiting approval / open issues / done, the items that need attention, cards for tasks in progress, recent activity
+- **Dashboard** — what an AI is working on right now, dedicated conversations that are on, counts of in progress / awaiting approval / open issues / done, the items that need attention, cards for tasks in progress, recent activity
 - **Task details** — instruction, current step and progress, plan checklist, progress log timeline, issues, artifacts, approval requests.
   At the top right: **Mark as done** (moves an unfinished task to done, with an optional note) · **Cancel task** (a cancelled task can be restarted with **Resume task**) · **Delete**.
   The assigned AI and the model and effort set for the task (click either to change). The assigned AI can be a name you type (e.g. `Claude-long`),
@@ -261,6 +261,7 @@ Task and item IDs can be shortened: `devtrack step 3 "..."` = `T-0003`, `resolve
 ```text
 data/
   index.json                      summary for the dashboard (rebuilt on every write)
+  live.json                       AIs working right now and runners that are on (updated by runners and wait mode)
   tasks/T-0001/task.json          instruction, plan, log, issues, artifacts, approvals
   tasks/T-0001/artifacts/F-1_...  artifact files
   tasks/T-0005/paper/             manuscript folder of a paper task (rebuilt by DevTrack; do not edit)

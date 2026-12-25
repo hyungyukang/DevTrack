@@ -7,6 +7,7 @@
 import argparse
 import contextlib
 import collections
+import datetime as _dt
 import json
 import os
 import re
@@ -2132,6 +2133,7 @@ class _Listening(object):
         self.started = None
         self.last = 0.0
         self.state, self.running = "waiting", None
+        self.state_at = self.paused_until = None
         self.parent = os.getppid()
         self.orphan = False
 
@@ -2139,11 +2141,18 @@ class _Listening(object):
         try:
             self.store.touch_listener(self.kind, self.agent, task=self.task, started_at=self.started,
                                       state=self.state, running=self.running, seen=self.seen,
-                                      model=self.model, effort=self.effort)
+                                      model=self.model, effort=self.effort,
+                                      state_at=self.state_at, paused_until=self.paused_until)
             self.started = self.started or now_iso()
         except (OSError, DevTrackError):
             pass
         self.last = time.time()
+
+    def _live(self, force=True):  # 정적 웹이 읽는 live.json
+        try:
+            self.store.write_live(force=force)
+        except (OSError, ValueError, DevTrackError):
+            pass
 
     def tick(self):
         if self.orphan:
@@ -2151,22 +2160,36 @@ class _Listening(object):
         if os.getppid() != self.parent:
             self.orphan = True
             self.store.drop_listener(self.kind, self.agent)
+            self._live()
             return
         if time.time() - self.last >= self.EVERY:
             self._write()
+            self._live(force=False)
 
     def set(self, state, running=None):
         self.state, self.running = state, running
+        self.state_at, self.paused_until = now_iso(), None
         if not self.orphan:
             self._write()
+            self._live()
+
+    def pause(self, until=None):
+        """AI 를 띄워 둔 채 토큰 한도로 쉬는 중 (until: 다시 시작할 epoch 초), None 이면 다시 일함."""
+        self.paused_until = _dt.datetime.fromtimestamp(until).astimezone().isoformat(timespec="seconds") if until else None
+        self.state_at = now_iso()
+        if not self.orphan:
+            self._write()
+            self._live()
 
     def __enter__(self):
         self.started = now_iso()
         self._write()
+        self._live()
         return self
 
     def __exit__(self, *exc):
         self.store.drop_listener(self.kind, self.agent)
+        self._live()
         return False
 
 
@@ -2472,7 +2495,8 @@ def _note_session(store, tid):
     if not sid:
         return
     try:
-        store.note_session_task(sid, tid)
+        if store.note_session_task(sid, tid, watch=bool(os.environ.get("DEVTRACK_WATCH"))):
+            store.write_live()  # 이 대화가 이 작업으로 넘어옴 — 웹의 '지금 일하는 중' 에 바로 보이게
     except (OSError, DevTrackError):
         pass  # 세션 기록은 보조 기능 — 실패해도 본래 명령은 진행
 
@@ -3647,7 +3671,7 @@ def _muse_finish(store, tid, agent, pend, items):
     return 0
 
 
-def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=None):
+def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=None, pause=None):
     """runner: ("codex", 경로) · ("claude", 경로) · None(-- 뒤에 적은 명령). 작업에 모델 · 강도가 지정되어 있으면
     codex · claude 는 그 모델로 실행하고, 직접 적은 명령에는 DEVTRACK_TASK_MODEL · DEVTRACK_TASK_EFFORT 로 알려 준다."""
     if runner and runner[0] == "muse":
@@ -3825,8 +3849,12 @@ def _watch_run(store, args, agent, tid, items, runner, extra, default_cwd, tick=
                         agent, when, "같은 대화로" if cont else "다시 실행해"), kind="warning", detail=line, author=agent)
                     _stamp("토큰 한도 — {} 까지 기다렸다가 {} 를 이어 갑니다 ({}) · 멈추기: Ctrl+C".format(when, tid, line))
                     start = time.time()
+                    if pause:
+                        pause(until)
                     stopped = _limit_wait(store, args, tid, until, tick)
                     waited += time.time() - start
+                    if pause and not stopped:
+                        pause(None)
                     if stopped:
                         break
                     _watch_log(store, tid, "토큰 한도 리셋 시각이 지나 {} 실행을 {} 이어 갑니다".format(
@@ -4060,7 +4088,8 @@ def cmd_watch(store, args):
                     listening.set("running", tid)
                     try:
                         # AI 가 일하는 동안에도 우편함을 본다 — 안 보면 이 watch 하나만 켠 때 실행이 끝날 때까지 이슈가 쌓인다
-                        _watch_run(store, args, agent, tid, pending, runner, extra, default_cwd, tick=box_tick)
+                        _watch_run(store, args, agent, tid, pending, runner, extra, default_cwd, tick=box_tick,
+                                   pause=listening.pause)
                     finally:
                         listening.set("waiting")
                     try:  # 샌드박스 안의 감독이 '대기' 로 둔 카드를 바로 띄운다 — --once 는 여기서 끝난다

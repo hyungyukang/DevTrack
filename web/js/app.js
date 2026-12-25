@@ -40,6 +40,9 @@ const state = {
   details: new Map(),
   taskSearch: '',
   listeners: null, // 웹 입력을 기다리는 AI (로컬 서버 모드만, null = 알 수 없음)
+  live: null, // 지금 일하는 AI · 켜진 실행기 (data/live.json — 정적 웹도 읽음, null = 알 수 없음)
+  liveShown: null, // 대시보드에 마지막으로 그린 live 상태 (liveKey) — 달라지면 다시 그린다
+  workSet: new Set(), // 대시보드를 그릴 때 AI 가 일하고 있던 작업 ID (카드 · 줄의 Working 표시)
   guides: {}, // 사용 방법 문서 (파일 이름 → 본문)
   pendingRender: false, // 입력 중이라 미뤄 둔 화면 갱신 — 입력이 끝나면 저절로 반영
   writes: 0, // 보내는 중인 쓰기 요청 수 (그동안은 화면을 다시 그리지 않음)
@@ -48,7 +51,7 @@ const state = {
   noteText: new Map(), // 인계 메모 본문 ('작업 ID@판' → 글)
   noteEdit: null, // 고치는 중인 인계 메모 { tid, text } — 다시 그려도 쓰던 글이 남게
   freshPick: new Set(), // 메시지 칸에서 '새 대화로' 를 고른 작업 (실시간 — 다시 그려도 남게)
-  dashMore: new Set(), // 대시보드에서 펼친 목록 ('attn' 확인이 필요한 항목 · 'work' 진행 중인 작업 · 'feed' 최근 활동)
+  dashMore: new Set(), // 대시보드에서 펼친 목록 ('ded' 켜진 전용 대화 · 'attn' 확인이 필요한 항목 · 'work' 진행 중인 작업 · 'feed' 최근 활동)
 };
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -326,16 +329,123 @@ const LISTENER_VIEWS = ['task', 'dashboard', 'new'];
 
 async function refreshListeners() {
   let next = null;
+  let live = null;
   if (state.mode === 'live') {
     try {
       const r = await fetch('api/agents', { cache: 'no-store' });
-      if (r.ok) next = (await r.json()).listeners || [];
+      if (r.ok) {
+        const j = await r.json();
+        next = j.listeners || [];
+        live = j.live || null;
+      }
     } catch { /* 서버 연결 끊김 */ }
+  } else {
+    try { live = await getJSON('data/live.json'); } catch { /* 아직 없음 (예전 버전의 실행기) */ }
   }
+  state.live = live;
   const key = (ls) => (ls ? JSON.stringify(ls.map((l) => [l.kind, l.agent, l.task, l.state, l.running, l.model, l.effort, l.seen_tasks])) : 'null');
   const changed = key(next) !== key(state.listeners);
   state.listeners = next;
   return changed;
+}
+
+// ---------------------------------------------------------------------- 지금 정말 일하는 AI (devtrack/live.py)
+// '진행 중' 은 끝나지 않은 작업이라는 뜻일 뿐이라, AI 가 지금 움직이는 작업은 live.json 으로 따로 안다.
+const LIVE_STALE = 3 * 60 * 1000; // 이보다 오래된 live.json 은 믿지 않는다 (실행기가 꺼짐 — store.LIVE_EVERY 보다 넉넉히)
+const liveFresh = () => !!state.live && Date.now() - tsNum(state.live.generated_at) < LIVE_STALE;
+/** 화면에 보이는 내용이 바뀌었는지 가리는 값 (갱신 시각은 빼고, 오래됐는지는 넣고) */
+const liveKey = () => (state.live ? JSON.stringify([liveFresh(), state.live.working, state.live.runners]) : 'null');
+
+/** 지금 AI 가 일하는 작업: 작업 ID → { t, agent, via: 'watch' | 'chat' | 'card', since, cards } */
+function workingNow() {
+  const byId = new Map((state.index?.tasks || []).map((t) => [t.id, t]));
+  const out = new Map();
+  for (const w of (liveFresh() && state.live.working) || []) {
+    const t = byId.get(w.task);
+    // 직접 대화는 마지막으로 기록한 작업으로 짐작하므로, 이미 끝난 작업이면 다른 이야기를 하는 것
+    if (!t || (w.via === 'chat' && ['done', 'cancelled'].includes(t.status))) continue;
+    out.set(t.id, { ...w, t, agent: w.agent || aiName(t), cards: 0 });
+  }
+  for (const t of byId.values()) {
+    if (!t.cards_running) continue;
+    if (out.has(t.id)) out.get(t.id).cards = t.cards_running;
+    else out.set(t.id, { t, agent: aiName(t), via: 'card', since: null, cards: t.cards_running });
+  }
+  return out;
+}
+
+const workingBadge = () => html`<span class="live-badge" title="${L('AI 가 지금 이 작업을 하고 있습니다')}"><span class="live-dot on"></span>Working</span>`;
+/** 대시보드의 작업 카드 · 줄에 붙이는 Working 표시 */
+const workMark = (t) => (state.workSet.has(t.id) && parseRoute().name === 'dashboard' ? workingBadge() : '');
+
+function workingItem(w) {
+  const { t } = w;
+  const how = w.via === 'watch' ? L('실행기') : w.via === 'chat' ? L('직접 대화') : L('카드를 맡은 AI');
+  const spec = specLabel(t.model, t.effort);
+  return html`<a class="live-item" href="#/task/${t.id}">
+    ${workingBadge()}
+    <div class="body">
+      <div class="title"><span class="tl-id">${t.id}</span>${t.title}</div>
+      <div class="step">${t.current_step || t.last_log?.message || L('시작하는 중')}</div>
+      <div class="meta"><span>${w.agent}${spec ? ` · ${spec}` : ''}</span><span>${how}</span>
+        ${w.cards ? html`<span>${L('카드 {n}개 실행 중', { n: w.cards })}</span>` : ''}
+        ${w.since ? html`<span>${L('일 시작')} ${ago(w.since)}</span>` : ''}<span>${L('마지막 기록')} ${ago(t.updated_at)}</span></div>
+    </div>
+    <div class="live-prog">${progressBar(t)}<span class="pct">${t.progress || 0}%</span></div>
+  </a>`;
+}
+
+/** 켜진 전용 대화 한 줄: 일하는 중 · 토큰 한도로 쉬는 중 · 사용자 승인 대기 · 입력 대기 */
+function dedicatedRow({ r, t }, working) {
+  const [tone, text] = working.has(t.id) ? ['on', L('일하는 중')]
+    : r.paused_until ? ['wait', L('토큰 한도 — {t} 이후 이어 감', { t: fmtAbs(r.paused_until) })]
+      : t.pending_approvals ? ['wait', L('승인 대기')]
+        : ['idle', L('입력 기다리는 중')];
+  return html`<a class="ded-row" href="#/task/${t.id}" title="${t.title}">
+    <span class="live-dot ${tone}"></span><span class="tl-id">${t.id}</span><span class="name">${t.title}</span>
+    <span class="st ${tone}">${text}</span></a>`;
+}
+
+/** 대시보드 맨 위: 지금 일하는 중 (Working) · 켜진 전용 대화 */
+function livePanel() {
+  const working = workingNow();
+  const items = [...working.values()];
+  const fresh = liveFresh();
+  state.liveShown = liveKey();
+  state.workSet = new Set(working.keys());
+  const tasks = state.index.tasks;
+  const runners = fresh ? state.live.runners || [] : [];
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const seen = new Set();
+  const on = runners.filter((r) => r.task && byId.has(r.task) && !seen.has(r.task) && seen.add(r.task))
+    .map((r) => ({ r, t: byId.get(r.task) }));
+  // 대화가 직접 맡은 전용 작업은 기다리는 기록이 없어도, 그 대화가 일하고 있으면 켜진 것
+  for (const w of items) if (w.via === 'chat' && dedicatedInfo(w.t) && !seen.has(w.t.id)) { seen.add(w.t.id); on.push({ r: {}, t: w.t }); }
+  const rank = ({ r, t }) => (working.has(t.id) ? 0 : r.paused_until ? 1 : t.pending_approvals ? 2 : 3);
+  on.sort((a, b) => rank(a) - rank(b) || tsNum(b.t.updated_at) - tsNum(a.t.updated_at));
+  const off = tasks.filter((t) => dedicatedInfo(t) && t.status !== 'cancelled' && !seen.has(t.id));
+  const shared = runners.filter((r) => !r.task);
+  const paused = runners.filter((r) => r.paused_until && !r.task && byId.has(r.running));
+  const runOnly = tasks.filter((t) => t.runs_active && !working.has(t.id));
+  const list = foldList('ded', on, { show: DASH_DED });
+  const links = (ts) => ts.map((t, i) => html`${i ? ', ' : ''}<a href="#/task/${t.id}" title="${t.title}">${t.id}</a>`);
+  const stale = html`<p>${state.live ? html`${L('AI 상태를 확인할 수 없습니다 — 마지막 확인')} ${ago(state.live.generated_at)}`
+    : L('AI 상태를 아직 확인할 수 없습니다')}</p><p class="muted">${L('실행기(devtrack watch)나 대기 모드가 켜져 있어야 알 수 있습니다. 켜 둔 실행기가 예전 버전이면 다시 켜세요.')}</p>`;
+  return html`<section class="card live-card ${items.length ? 'has-work' : ''}">
+      <div class="card-head"><h2>${icon('activity')} ${L('지금 일하는 중')} <span class="muted">${getLang() === 'en' ? '' : 'Working '}${items.length || ''}</span></h2></div>
+      ${items.length ? html`<div class="live-list">${items.map(workingItem)}</div>`
+        : html`<div class="live-none">${fresh ? html`<p>${L('지금 일하고 있는 AI 가 없습니다')}</p>` : stale}</div>`}
+      ${items.length && !fresh ? html`<div class="live-foot">${icon('alert')} ${L('실행기 상태를 확인할 수 없어, 카드를 맡은 AI 만 표시합니다')}</div>` : ''}
+      ${paused.length ? html`<div class="live-foot">${icon('clock')} ${L('토큰 한도로 쉬는 중')}: ${paused.map((r) => html`<a href="#/task/${r.running}">${r.running}</a> (${L('{t} 이후 이어 감', { t: fmtAbs(r.paused_until) })}) `)}</div>` : ''}
+      ${runOnly.length ? html`<div class="live-foot">${icon('cpu')} ${L('AI 는 쉬고 명령만 실행 중')}: ${links(runOnly)}</div>` : ''}
+    </section>
+    ${on.length || off.length || shared.length ? html`<section class="card ded-card">
+      <div class="card-head"><h2>${icon('lock')} ${L('켜진 전용 대화')} <span class="muted">${fresh ? on.length : '?'}</span></h2>
+        ${shared.length ? html`<span class="muted ded-shared">${L('공용 실행기')}: ${shared.map((r) => `${r.agent || L('모든 AI')} ${r.running ? `(${r.running})` : L('대기 중')}`).join(' · ')}</span>` : ''}</div>
+      ${on.length ? html`<div class="ded-list">${list.shown.map((x) => dedicatedRow(x, working))}</div>${list.toggle}`
+        : html`<div class="live-none"><p>${fresh ? L('켜진 전용 대화가 없습니다') : L('전용 대화가 켜져 있는지 확인할 수 없습니다')}</p></div>`}
+      ${fresh && off.length ? html`<div class="live-foot">${icon('lock')} ${L('전용으로 정했지만 켜진 것이 확인되지 않음')}: ${links(off)}</div>` : ''}
+    </section>` : ''}`;
 }
 
 const sameAgent = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
@@ -498,6 +608,8 @@ async function poll({ force = false } = {}) {
     if (force || hadError || state.pendingRender || (dataChanged && isRelevant(changed, prev, idx))) {
       if (!force && prev && isBusy()) deferRender();
       else await render({ keepScroll: !!prev, auto: !force && !!prev });
+    } else if (state.liveShown !== liveKey() && parseRoute().name === 'dashboard' && !isBusy()) {
+      await render({ keepScroll: true, auto: true });
     } else if (listenersChanged && LISTENER_VIEWS.includes(parseRoute().name) && !isBusy()) {
       await render({ keepScroll: true, auto: true }); // 기다리는 AI 표시만 바뀜 — 입력 중이면 다음 폴링에
     } else {
@@ -715,7 +827,7 @@ function taskCard(t, { thumbs = false, links = false, repo = false, fresh = fals
   const figs = thumbs ? figuresOf(t.id).slice(0, 4) : [];
   const papers = links ? linksOf(t.id).filter((x) => x.type === 'paper') : [];
   const inner = html`
-    <div class="tc-top">${typeBadge(t.type)}${statusBadge(t.status)}<span class="tc-id">${t.id}</span></div>
+    <div class="tc-top">${typeBadge(t.type)}${statusBadge(t.status)}${workMark(t)}<span class="tc-id">${t.id}</span></div>
     <div class="tc-title">${t.title}</div>
     ${papers.length ? html`<div class="tc-link">${icon('book')} ${L('논문용')} · ${papers.map((p) => `${p.id} ${p.title}`).join(', ')}</div>` : ''}
     ${rl ? html`<div class="tc-link tc-repo" title="${rl.text}">${icon('git')} ${repoText}${t.repo?.branch ? ` · ${t.repo.branch}` : ''}</div>` : ''}
@@ -739,7 +851,7 @@ function taskRow(t) {
   const ded = dedicatedInfo(t);
   return html`<a class="tl-row" href="#/task/${t.id}">
     <div class="tl-title" title="${t.title}"><span class="tl-id">${t.id}</span>${t.title}</div>
-    <div class="tl-badges">${typeBadge(t.type)}${statusBadge(t.status)}
+    <div class="tl-badges">${workMark(t)}${typeBadge(t.type)}${statusBadge(t.status)}
       ${t.pending_approvals ? html`<span class="flag amber">${icon('bell')}${L('승인§개수')} ${t.pending_approvals}</span>` : ''}
       ${t.open_issues ? html`<span class="flag ${t.max_severity >= 2 ? 'red' : 'orange'}">${icon('alert')}${L('문제')} ${t.open_issues}</span>` : ''}</div>
     <div class="tl-step">${now.text ? html`<span class="lbl">${now.label}</span>${now.text}` : html`<span class="muted">${L('기록 없음')}</span>`}</div>
@@ -1308,6 +1420,7 @@ function kpi(label, value, ic, tone, href, sub, attention = false) {
 const DASH_SHOW = 10;
 const DASH_CARDS = 6;
 const DASH_FEED = 15;
+const DASH_DED = 12; // 켜진 전용 대화 (좁은 화면이 아니면 2 · 3열)
 // 진행 중인 작업 보기 방식: 카드(grid) 또는 목록(list). 보는 사람의 브라우저에 기억한다
 const dashView = () => (LS.get('dashView', 'grid') === 'list' ? 'list' : 'grid');
 
@@ -1366,6 +1479,7 @@ function viewDashboard() {
       <div><h1>${L('대시보드')}</h1><p class="sub">${L('AI 에이전트가 진행 중인 작업과 확인이 필요한 항목')}</p></div>
       <a class="btn btn-primary" href="#/new">${icon('plus')} ${L('새 작업 지시')}</a>
     </div>
+    ${livePanel()}
     <div class="kpis">
       ${kpi(L('진행 중'), working.length, 'play', 'blue', '#/tasks?status=active', `${L('대기')} ${c.queued || 0} · ${L('막힘')} ${c.blocked || 0}`)}
       ${kpi(L('승인 대기'), pend.length, 'bell', 'amber', '#/approvals', pend.length ? L('확인이 필요합니다') : L('대기 중인 요청 없음'), pend.length > 0)}

@@ -80,6 +80,10 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   `bin/devtrack-hook` 을 건다. 확인 전 기록 명령은 `_guard_task` 가 거절
 - 기다리는 AI 표시: `inbox --wait` · `watch` 가 `_Listening` 으로 `.agent/listeners/<kind>-<agent>-<pid>.json` 을 남기고(30초 갱신),
   `Store.listeners()` 가 살아 있는 것만(같은 컴퓨터는 PID, 다른 컴퓨터는 120초) 돌려준다. 서버 `api/agents` → 웹 `waitingBox`.
+- 지금 일하는 AI (대시보드 맨 위): `devtrack/live.py` — 실행기 기록의 state `running`(토큰 한도로 쉬면 `paused_until`) + 직접 대화
+  (`.agent/sessions` 의 `current` 작업, 그 대화 기록 파일 끝이 차례 중인지 `chat_busy`; `watch` 표시가 있으면 뺌). `Store.write_live` 가 `data/live.json`
+  에 적는다: 상태가 바뀔 때 바로(`_Listening.set` · `pause`), 그 밖에는 `LIVE_EVERY`(45초) 가 지났을 때 아무 실행기나 하나만(NFS 부담). 웹에 공개되므로 컴퓨터 이름 · PID 는 넣지 않는다.
+  웹 `livePanel` · `workingNow`(카드는 index.json 의 `cards_running`), `LIVE_STALE`(3분)보다 오래되면 '확인할 수 없음'. 서버는 `api/agents` 의 `live`
   `seen_tasks` 는 그 프로세스가 이미 본 새 작업 — 다시 깨어나지 않으므로 '이미 확인함'으로 표시
 - 선택표 · 예산: `devtrack/routing.py` + 기본값 `devtrack/routing.json` ← 기록 폴더의 `routing.json` (바꿀 칸만, 모르는 칸 · 잘못된 값은 오류). `aicli.pick(table, …)` · `delegate` 가 부를 때마다 읽음 (`devtrack tiers`).
   `choose`(`--to auto`) · `raise_card`(`--retry --up`, 카드의 `raises`) · `balance`(작업의 `budget` — 웹 `budgetLine` 이 같은 셈, 함께 고칠 것) · `caps`(막기를 켰을 때 CLI 옵션, 카드의 `caps`) · `budget_for`(카드의 기본 예산 — `--verify` 카드는 `budgets` 대신 `verify_budgets`). 막기 검사는 `Store._card_budget` 이 카드를 더하는
