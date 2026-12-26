@@ -1,9 +1,23 @@
 """시험 공통: 임시 기록 폴더 하나와 devtrack 부르기. 시나리오는 `t_이름(b)` 함수, 파일 끝에서 `main(globals())`."""
 import isolate  # 가장 먼저 — 부른 쪽의 환경에서 떼어 냄
-import concurrent.futures, json, os, shutil, stat, subprocess, sys, tempfile, time, traceback
+import concurrent.futures, json, os, shutil, signal, stat, subprocess, sys, tempfile, time, traceback
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE); PY = sys.executable
 sys.path.insert(0, REPO); sys.dont_write_bytecode = True
 from devtrack.store import Store
+
+
+def stop_left(data):
+    """기록 폴더 data 를 쓰는 프로세스를 모두 멈춘다 — 폴더를 지우기 전에. 막 끝나던 실행기 하나라도 남으면 '기록 실패' 로 알고 12시간(runs.SAVE_HOURS) 동안
+    다시 시도한다 (2026-12-25 에 시험을 스무 번 남짓 돌린 뒤 로그인 노드에 900개가 남아 있었다)."""
+    mark = ("DEVTRACK_DATA=" + data).encode()
+    for _ in range(20):
+        left = []
+        for p in os.listdir("/proc") if os.path.isdir("/proc") else []:
+            try:
+                if p.isdigit() and int(p) != os.getpid() and mark in open("/proc/{}/environ".format(p), "rb").read().split(b"\0"): os.kill(int(p), signal.SIGKILL); left.append(p)
+            except OSError: pass
+        if not left: return
+        time.sleep(0.05)
 
 
 class Box:
@@ -39,7 +53,7 @@ class Box:
         self.git(d, "init", "-q", "-b", "main"); self.git(d, "add", "-A"); self.git(d, "commit", "-qm", "init"); return d
     def git(self, d, *a):
         return subprocess.run(["git", "-C", d] + list(a), env=self.env, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode()
-    def close(self): shutil.rmtree(self.dir, ignore_errors=True)
+    def close(self): stop_left(self.data); shutil.rmtree(self.dir, ignore_errors=True)
 
 
 def eq(a, b, what=""): assert a == b, "{}: {!r} != {!r}".format(what, a, b)

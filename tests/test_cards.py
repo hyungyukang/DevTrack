@@ -5,6 +5,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.abspath(os.pat
 sys.path.insert(0, REPO)
 from devtrack import cards
 from devtrack.store import Store
+from util import stop_left
 
 class Box:
     def __init__(self, title="카드 시험 작업", repo=False, **env):
@@ -67,7 +68,7 @@ class Box:
             if f.startswith("C") and f.endswith(".json"):
                 try: os.killpg(json.load(open(os.path.join(self.log, f)))["pid"], signal.SIGKILL)
                 except (OSError, ValueError): pass
-        shutil.rmtree(self.dir, ignore_errors=True)
+        stop_left(self.env["DEVTRACK_DATA"]); shutil.rmtree(self.dir, ignore_errors=True)
 def eq(a, b, what=""): assert a == b, "{}: {!r} != {!r}".format(what, a, b)
 def alive(pid):
     try: return open("/proc/{}/stat".format(pid)).read().rsplit(")", 1)[1].split()[0] != "Z"
