@@ -13,3 +13,11 @@ class DevTrackError(Exception):
     def __init__(self, message="", en=None):
         Exception.__init__(self, message)
         self.en = en
+
+
+class TaskMissing(DevTrackError):
+    """그런 작업이 없다. deleted: 사용자가 지운 것이 확실한지(삭제 기록이 있음) — 아니면 기록 폴더가 잠깐 안 보이는 것일 수 있으므로,
+    도는 명령 · AI 를 멈추는 쪽은 deleted 일 때만 '지워졌다' 고 판단한다."""
+    def __init__(self, message, en=None, deleted=False):
+        DevTrackError.__init__(self, message, en=en)
+        self.deleted = deleted

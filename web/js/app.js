@@ -35,6 +35,8 @@ const state = {
   index: null,
   loadError: null,
   tasks: new Map(),
+  stale: new Set(), // 기록이 바뀌어 다음에 쓸 때 다시 받을 작업 — 받을 때까지는 전 것을 둔다 (글을 쓰는 중에 지우면 보내기 · 취소 버튼이 작업을 못 찾았다)
+  used: new Set(), // 지금 화면을 그리며 쓴 작업 — 그 가운데 stale 이 남았으면 (받지 못함) 다음 폴링에 다시 그린다
   knownPending: null,
   lastEventTs: 0,
   details: new Map(),
@@ -47,6 +49,10 @@ const state = {
   pendingRender: false, // 입력 중이라 미뤄 둔 화면 갱신 — 입력이 끝나면 저절로 반영
   writes: 0, // 보내는 중인 쓰기 요청 수 (그동안은 화면을 다시 그리지 않음)
   pointerDown: false, // 마우스 · 터치를 누르고 있는 중 (그동안 다시 그리면 누르던 버튼의 클릭이 사라짐)
+  drafts: new Map(), // 입력 칸에 써 둔 보내기 전의 글 (칸의 id → 글) — 다른 탭 · 화면에 다녀와도 남게
+  markup: '', // 마지막으로 그린 화면 (시각 글자는 뺀 것) — 저절로 다시 그릴 때 같으면 그대로 둔다
+  pressed: null, // 마우스 · 터치를 누르기 시작한 곳
+  ghFolders: new Map(), // 보내기 창의 파일 올리기 폴더 (창 제목 → 폴더) — 창을 닫았다 열어도 이미 올린 파일을 잃지 않게
   openCards: new Set(), // 결과 보고를 펼친 카드 ('작업/카드@끝난 때')
   noteText: new Map(), // 인계 메모 본문 ('작업 ID@판' → 글)
   noteEdit: null, // 고치는 중인 인계 메모 { tid, text } — 다시 그려도 쓰던 글이 남게
@@ -58,8 +64,12 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 
 // ====================================================================== 데이터
-async function getJSON(path) {
-  const r = await fetch(`${path}${path.includes('?') ? '&' : '?'}_=${Date.now()}`, { cache: 'no-store' });
+async function getJSON(path, { revalidate = false } = {}) {
+  // 응답이 오지 않는 요청 하나가 폴링을 영영 막지 않게 시간을 정한다
+  const signal = AbortSignal.timeout?.(120000);
+  // revalidate: 웹 서버에 바뀌었는지만 묻는다 (안 바뀌었으면 304 — 큰 index.json 을 10초마다 새로 받지 않게)
+  const r = revalidate ? await fetch(path, { cache: 'no-cache', signal })
+    : await fetch(`${path}${path.includes('?') ? '&' : '?'}_=${Date.now()}`, { cache: 'no-store', signal });
   if (!r.ok) throw Object.assign(new Error(`${r.status} ${r.statusText || ''} — ${path}`), { status: r.status });
   return r.json();
 }
@@ -75,11 +85,27 @@ async function detectMode() {
   return 'static';
 }
 
-async function loadTask(id) {
+const loads = new Map(); // 작업 id → 지금 받는 중인 약속 (겹쳐 그려도 같은 응답을 함께 기다리고, 늦게 온 예전 응답은 버린다)
+
+/** 작업 상세. 받지 못하면 전 것을 주고 stale 로 남겨 둔다 — 보는 화면이 쓴 작업(state.used)이면 다음 폴링이 다시 받아 그린다 */
+function loadTask(id) {
+  state.used.add(id);
+  if (state.tasks.has(id) && !state.stale.has(id)) return loads.get(id) || Promise.resolve(state.tasks.get(id));
+  state.stale.delete(id); // 받는 사이에 또 바뀌면 poll 이 다시 표시한다
+  const p = fetchTask(id, () => loads.get(id) === p).finally(() => { if (loads.get(id) === p) loads.delete(id); });
+  loads.set(id, p);
+  return p;
+}
+
+async function fetchTask(id, isLast) {
+  let t; let err;
+  try { t = await getJSON(`data/tasks/${encodeURIComponent(id)}/task.json`); } catch (e) { err = e; }
+  if (!isLast()) return loads.get(id) || state.tasks.get(id) || t; // 그사이 더 새로 받기 시작한 것이 있다
+  if (!err) { state.tasks.set(id, t); return t; }
+  if (err.status === 404) state.tasks.delete(id);
+  else state.stale.add(id);
   if (state.tasks.has(id)) return state.tasks.get(id);
-  const t = await getJSON(`data/tasks/${encodeURIComponent(id)}/task.json`);
-  state.tasks.set(id, t);
-  return t;
+  throw err;
 }
 
 async function api(path, body) {
@@ -140,6 +166,7 @@ async function render({ keepScroll = false, auto = false } = {}) {
   saveDetails(main);
   const y = window.scrollY;
   updateChrome(route);
+  state.used = new Set();
   let view;
   try {
     if (!state.index && route.name !== 'guide') view = state.loadError ? viewLoadError(state.loadError) : html`<div class="empty">${L('불러오는 중…')}</div>`;
@@ -150,30 +177,73 @@ async function render({ keepScroll = false, auto = false } = {}) {
   }
   if (seq !== renderSeq) return;
   if (auto && isBusy()) { deferRender(); return; }
-  const drafts = sameView ? saveDrafts(main) : null;
-  main.innerHTML = String(view);
-  restoreDetails(main);
-  if (drafts) restoreDrafts(main, drafts);
-  hydrate(main);
+  const text = String(view);
+  // '3분 전' 같은 글자만 다르면 같은 화면이다 (그 글자는 30초마다 따로 고친다)
+  const markup = text.replace(/(<time\b[^>]*>)[^<]*/g, '$1');
+  const same = auto && sameView && markup === state.markup && !main.querySelector('.av-error');
   state.pendingRender = false;
   $('#update-pill').classList.remove('show');
+  // 다른 작업의 기록 때문에 다시 그리는 것이면 읽던 PDF · 리포트를 처음부터 다시 부르지 않는다
+  if (same) return;
+  state.markup = markup;
+  saveDrafts(main);
+  main.innerHTML = text;
+  restoreDetails(main);
+  restoreDrafts(main);
+  const mounted = hydrate(main);
   window.scrollTo(0, keepScroll ? y : 0);
   syncScrollFab();
+  if (keepScroll && y) {
+    const at = window.scrollY;
+    Promise.allSettled(mounted).then(() => { // 리포트 · diff 가 늦게 채워져 화면이 짧았으면, 그사이 움직이지 않았을 때만 읽던 곳으로
+      if (seq === renderSeq && window.scrollY === at && at !== y) window.scrollTo(0, y);
+    });
+  }
 }
 
-/** 같은 화면을 다시 그릴 때 입력 칸에 써 둔 글(보내기 전 메시지 · 코멘트)을 그대로 둔다 */
+/** 입력 칸에 써 둔 글(보내기 전 메시지 · 코멘트)을 적어 두었다가, 다시 그리거나 다른 탭에 다녀와도 그대로 둔다. 비운 칸은 잊는다 */
 function saveDrafts(root) {
-  const drafts = new Map();
   $$('textarea[id], input[id]', root).forEach((el) => {
-    if (el.id !== 'task-search' && !['checkbox', 'radio', 'hidden'].includes(el.type) && el.value) drafts.set(el.id, el.value);
+    if (el.id === 'task-search' || el.dataset.noteEdit != null || ['checkbox', 'radio', 'hidden'].includes(el.type)) return;
+    if (el.value) state.drafts.set(el.id, el.value); else state.drafts.delete(el.id);
   });
-  return drafts;
 }
-function restoreDrafts(root, drafts) {
-  drafts.forEach((v, id) => {
+function restoreDrafts(root) {
+  state.drafts.forEach((v, id) => {
     const el = document.getElementById(id);
     if (el && root.contains(el) && !el.value) el.value = v;
   });
+}
+
+// 새 작업 지시에 쓰던 글 — 새로 고침 · 다른 화면 · 휴대폰이 탭을 내린 뒤에도 남게 이 탭의 저장소(sessionStorage)에 둔다
+const NEW_DRAFT = 'devtrack.newDraft';
+function saveNewDraft(form) {
+  const fields = Array.from(form.elements).filter((el) => el.name && !['file', 'submit', 'button', 'hidden'].includes(el.type));
+  const wrote = fields.some((el) => el.matches('textarea, input[type="text"]') && el.value.trim() && !ALL_TEMPLATES.includes(el.value) && el.value !== el.defaultValue);
+  try {
+    if (!wrote) return sessionStorage.removeItem(NEW_DRAFT);
+    sessionStorage.setItem(NEW_DRAFT, JSON.stringify(fields.map((el) => [el.name, ['checkbox', 'radio'].includes(el.type) ? el.checked : el.value, el.type === 'radio' ? el.value : null])));
+  } catch { /* 저장소 사용 불가 */ }
+}
+function clearNewDraft() { try { sessionStorage.removeItem(NEW_DRAFT); } catch { /* 저장소 사용 불가 */ } }
+function restoreNewDraft(form) {
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem(NEW_DRAFT) || 'null'); } catch { /* 깨진 값 */ }
+  if (!Array.isArray(saved)) return;
+  // 고른 값에 따라 다른 칸의 목록이 달라지므로(담당 AI → 모델) 두 번: 넣고, 화면을 맞춘 뒤, 다시 넣는다
+  for (let i = 0; i < 2; i++) {
+    for (const [name, value, own] of saved) {
+      const el = Array.from(form.elements).find((x) => x.name === name && (own == null || x.value === own));
+      if (!el) continue;
+      if (typeof value === 'boolean') el.checked = value;
+      else if (el.tagName !== 'SELECT' || Array.from(el.options).some((o) => o.value === value)) el.value = value;
+    }
+    form.querySelectorAll('select').forEach((el) => { if (!el.matches('[data-rel-add]')) el.dispatchEvent(new Event('change', { bubbles: true })); });
+    syncRelated(form);
+  }
+  form.dataset.dirty = '1';
+  const note = $('[data-draft-note]', form);
+  if (note) note.hidden = false;
 }
 
 /** 입력 중이라 지금은 다시 그리지 않음 — '새 업데이트 보기' 를 띄우고, 입력이 끝나면 저절로 반영 */
@@ -188,7 +258,9 @@ function applyPending() {
   if (state.pendingRender && !isBusy()) render({ keepScroll: true, auto: true });
 }
 
+/** 그린 화면을 살아 움직이게 → 아직 채우는 중인 것들(결과물 · 메모)의 Promise 목록 */
 function hydrate(root) {
+  const mounted = [];
   enhance(root);
   $$('[data-av]', root).forEach((el) => {
     const d = el.closest('details');
@@ -196,7 +268,7 @@ function hydrate(root) {
       d.addEventListener('toggle', () => d.open && mountArtifact(el));
       return;
     }
-    mountArtifact(el);
+    mounted.push(mountArtifact(el));
   });
   const search = $('#task-search', root);
   if (search) {
@@ -207,17 +279,18 @@ function hydrate(root) {
   const form = $('#new-task-form', root);
   if (form) {
     form.addEventListener('submit', submitNewTask);
+    restoreNewDraft(form);
     // 고르기만 한 항목(유형 · 담당 AI …)도 다시 그리면 사라지므로, 손대기 시작하면 저절로 다시 그리지 않는다
-    const touch = () => { form.dataset.dirty = '1'; };
+    const touch = () => { form.dataset.dirty = '1'; saveNewDraft(form); };
     form.addEventListener('input', touch);
     form.addEventListener('change', touch);
   }
-  $$('[data-note]', root).forEach(loadNote);
-  $$('[data-card-result]', root).forEach(loadCardResult);
+  mounted.push(...$$('[data-note]', root).map(loadNote), ...$$('[data-card-result]', root).map(loadCardResult));
   const noteTa = $('textarea[data-note-edit]', root);
   if (noteTa) noteTa.addEventListener('input', () => { if (state.noteEdit) state.noteEdit.text = noteTa.value; });
   const guide = $('.guide-body', root);
   if (guide) setupGuide(guide, $('.guide-toc', root));
+  return mounted;
 }
 
 function mountArtifact(el) {
@@ -232,7 +305,7 @@ function mountArtifact(el) {
   const stem = (n) => (n || '').replace(/\.[^.]+$/, '');
   const previewPdf = art.kind === 'pptx'
     ? [...(task.artifacts || [])].reverse().find((a) => a.kind === 'pdf' && a.path && stem(a.filename) === stem(art.filename)) : null;
-  renderArtifactInto(el, tid, art, {
+  return renderArtifactInto(el, tid, art, {
     previewPdf,
     resolveImage: (p) => resolveFigure(tid, p),
     resolveFile: (p, o) => resolveFile(tid, p, o),
@@ -297,7 +370,7 @@ function isBusy() {
   if (state.pointerDown || state.writes > 0) return true;
   const main = $('#main');
   const a = document.activeElement;
-  if (a && main.contains(a) && /^(TEXTAREA|INPUT|SELECT)$/.test(a.tagName) && a.id !== 'task-search') return true;
+  if (a && main.contains(a) && /^(TEXTAREA|INPUT|SELECT)$/.test(a.tagName)) return true;
   if ($('.choice-box[data-dirty]', main)) return true;
   return newTaskTouched();
 }
@@ -585,11 +658,25 @@ function listenersSummary() {
 }
 
 // ====================================================================== 폴링 / 알림
-async function poll({ force = false } = {}) {
+let polling = null;
+let pollAgain = null;
+/** 한 번에 하나만 — 늦게 온 예전 응답이 새 기록을 덮거나 같은 알림이 두 번 뜨지 않게. force 는 도는 것이 끝난 뒤 한 번 더 */
+function poll({ force = false } = {}) {
+  if (polling) {
+    if (!force) return polling;
+    pollAgain ||= polling.then(() => { pollAgain = null; return poll({ force: true }); });
+    return pollAgain;
+  }
+  polling = pollOnce(force).finally(() => { polling = null; });
+  return polling;
+}
+
+async function pollOnce(force) {
   if (isLocked()) return;
   const btn = $('#refresh-btn');
   try {
-    const [idx, listenersChanged] = await Promise.all([getJSON('data/index.json'), refreshListeners()]);
+    // 로컬 서버는 바뀐 때를 초 단위로만 알려 주므로(1초 안에 두 번 바뀌면 놓침) 늘 새로 받는다
+    const [idx, listenersChanged] = await Promise.all([getJSON('data/index.json', { revalidate: state.mode !== 'live' }), refreshListeners()]);
     const prev = state.index;
     const changed = new Set();
     if (prev) {
@@ -597,7 +684,7 @@ async function poll({ force = false } = {}) {
       for (const t of idx.tasks) if (before.get(t.id) !== t.updated_at) changed.add(t.id);
       for (const id of before.keys()) if (!idx.tasks.some((t) => t.id === id)) changed.add(id);
     }
-    changed.forEach((id) => state.tasks.delete(id));
+    changed.forEach((id) => state.stale.add(id));
     state.index = idx;
     setModelCatalog(idx.models);
     const hadError = !!state.loadError;
@@ -605,7 +692,9 @@ async function poll({ force = false } = {}) {
     processNotifications(idx);
     const dataChanged = !prev || idx.generated_at !== prev.generated_at;
     // 미뤄 둔 갱신(state.pendingRender)도 여기서 다시 시도 — state.index 는 이미 새것이라 dataChanged 로는 다시 잡히지 않는다
-    if (force || hadError || state.pendingRender || (dataChanged && isRelevant(changed, prev, idx))) {
+    // 지난번에 작업을 받지 못해 옛 내용(또는 오류)을 보이는 화면도 — 색인의 변경은 이미 썼으므로 여기서 보지 않으면 다음 변경까지 그대로다
+    const behind = parseRoute().name !== 'new' && [...state.used].some((id) => state.stale.has(id));
+    if (force || hadError || state.pendingRender || behind || (dataChanged && isRelevant(changed, prev, idx))) {
       if (!force && prev && isBusy()) deferRender();
       else await render({ keepScroll: !!prev, auto: !force && !!prev });
     } else if (state.liveShown !== liveKey() && parseRoute().name === 'dashboard' && !isBusy()) {
@@ -1087,7 +1176,7 @@ const VISUAL_REQUEST = {
 };
 
 function fillVisualRequest(task) {
-  const ta = document.getElementById(`fb-${task}`);
+  const ta = document.getElementById(feedbackId(task));
   if (!ta) return;
   const req = VISUAL_REQUEST[getLang() === 'en' ? 'en' : 'ko'];
   if (!ta.value.includes('/visualize-doc')) ta.value = ta.value.trim() ? `${ta.value.trim()}\n\n${req}` : req;
@@ -1095,13 +1184,16 @@ function fillVisualRequest(task) {
   ta.setSelectionRange(ta.value.length, ta.value.length);
 }
 
+/** 메시지 칸의 id — 써 둔 글(state.drafts)의 이름이기도 하므로, 결과물마다 · 작업 메시지마다 달라야 다른 칸에 나타나지 않는다 */
+const feedbackId = (task, artifact) => `fb-${task}${artifact ? `-${artifact}` : ''}`;
+
 function feedbackBox(t, title = L('{ai}에게 메시지', { ai: aiName(t) }), { artifact = null } = {}) {
   const ai = aiName(t);
   return html`<section class="card feedback-card">
     <div class="card-head"><h2>${icon('message')} ${title}</h2></div>
     <div class="card-body">
       ${artifact ? html`${artifactThread(t, artifact)}<p class="fb-note">${L('보낸 내용은 결과물 {id} 에 대한 메시지로 {ai}에게 전달됩니다. 고친 결과물은 이 화면에 새 버전으로 올라옵니다.', { id: artifact.id, ai })}</p>` : ''}
-      <textarea id="fb-${t.id}" placeholder="${artifact ? L('이 결과물에서 고칠 부분이나 추가로 할 일을 적어 주세요 (markdown 지원)') : L('추가 지시, 질문, 수정 요청 등을 입력하세요 (markdown 지원)')}"></textarea>
+      <textarea id="${feedbackId(t.id, artifact?.id)}" placeholder="${artifact ? L('이 결과물에서 고칠 부분이나 추가로 할 일을 적어 주세요 (markdown 지원)') : L('추가 지시, 질문, 수정 요청 등을 입력하세요 (markdown 지원)')}"></textarea>
       <div class="actions">
         <span class="hint">${feedbackHint(t)}</span>
         ${!artifact && VISUAL_TYPES.includes(t.type) ? html`<button class="btn" data-action="visual-request" data-task="${t.id}" title="${L('문서를 요약하고 도식으로 그려 달라는 메시지를 채웁니다 — 보내기 전에 고칠 수 있습니다')}">${icon('image')} ${L('시각화 요청')}</button>` : ''}
@@ -1151,6 +1243,8 @@ function syncFreshPick(on) {
   }
 }
 
+const aheadCount = (act) => act.ahead_count ?? act.ahead.length; // 이름은 앞의 몇 개만 적혀 있다
+
 function commitBox(act) {
   const st = act.stat || {};
   const repo = repoLabel({ url: act.remote_url, path: act.repo });
@@ -1164,12 +1258,14 @@ function commitBox(act) {
       <dt>${L('저장소')}</dt><dd class="mono">${repo?.href ? html`<a href="${repo.href}" target="_blank" rel="noopener">${repo.text}</a>` : repo?.text || act.repo}</dd>
       ${act.remote_url ? html`<dt>${L('경로')}</dt><dd class="mono">${act.repo}</dd>` : ''}
       ${act.files?.length ? html`<dt>${L('대상 파일')}</dt><dd class="mono">${act.files.join(', ')}</dd>` : ''}
-      ${act.excluded?.length ? html`<dt>${L('뺀 빌드 결과물')}</dt><dd>${excludedText(act.excluded)}</dd>` : ''}
+      ${act.excluded?.length ? html`<dt>${L('뺀 파일')}</dt><dd>${excludedText(act.excluded)}</dd>` : ''}
+      ${act.ahead?.length ? html`<dt>${L('함께 푸시될 앞선 커밋')}</dt><dd>${act.ahead_unknown ? html`${L('원격 저장소의 상태를 몰라 모두 셌습니다 (이미 올라간 것도 있을 수 있음)')}<br>` : ''}${act.ahead.slice(0, 8).map((c, i) => html`${i ? ' · ' : ''}<span class="mono">${c.commit.slice(0, 8)}</span> ${c.subject}`)}${aheadCount(act) > 8 ? ` · ${L('외 {n}개', { n: (aheadCount(act) - 8).toLocaleString() })}` : ''}</dd>` : ''}
+      ${act.merge?.length ? html`<dt>${L('합치는 커밋')}</dt><dd class="mono">${act.merge.map((c) => c.slice(0, 8)).join(' · ')}</dd>` : ''}
     </dl>
   </div>`;
 }
 
-/** diff · 커밋에서 뺀 빌드 결과물: 'build/ (CMake 빌드 폴더) 1,234개 · *.o (컴파일 결과물) 3개' */
+/** diff · 커밋에서 뺀 파일(빌드 결과물 · 비밀이 든 것 같은 파일): 'build/ (CMake 빌드 폴더) 1,234개 · *.o (컴파일 결과물) 3개' */
 function excludedText(list, limit = 6) {
   const parts = list.slice(0, limit).map((e) => `${e.path} (${L(e.reason)})${e.count > 1 ? ' ' + L('{n}개', { n: e.count.toLocaleString() }) : ''}`);
   if (list.length > limit) parts.push(L('외 {n}곳', { n: list.length - limit }));
@@ -1331,7 +1427,7 @@ function syncChoiceCount(box) {
   if (el) el.textContent = L('{n}/{total}개 선택', { n, total: all.length });
 }
 
-function approvalCard(t, ap, { showTask = false, skip = [] } = {}) {
+function approvalCard(t, ap, { showTask = false, skip = [], open = true } = {}) {
   const kind = pick(APPROVAL_KIND, ap.kind, 'general');
   const st = pick(APPROVAL_STATUS, ap.status, 'pending');
   const linked = (ap.artifacts || []).filter((id) => !skip.includes(id))
@@ -1350,13 +1446,13 @@ function approvalCard(t, ap, { showTask = false, skip = [] } = {}) {
       ${approvalReview(ap.review)}
       ${ap.action ? commitBox(ap.action) : ''}
       ${linked.length ? html`<div class="ap-linked">${linked.map((a, i) => html`
-        <details data-key="ap:${t.id}:${ap.id}:${a.id}" ${ap.status === 'pending' && i === 0 ? raw('open') : ''}>
+        <details data-key="ap:${t.id}:${ap.id}:${a.id}" ${open && ap.status === 'pending' && i === 0 ? raw('open') : ''}>
           <summary><span class="s-title">${icon(pick(ART_KIND, a.kind, 'file').icon)} ${a.title} <span class="muted">${pick(ART_KIND, a.kind, 'file').label}</span></span>
             <a class="btn btn-ghost btn-sm" href="#/artifact/${t.id}/${a.id}">${icon('external')} ${L('크게 보기')}</a>${icon('chev', 'chev')}</summary>
           <div data-av="${t.id}/${a.id}"></div>
         </details>`)}</div>` : ''}
     </div>
-    ${ap.status === 'pending' ? decisionForm(t, ap) : decisionResult(ap)}
+    ${ap.status === 'pending' ? decisionForm(t, ap) : decisionResult(ap, t.id)}
   </article>`;
 }
 
@@ -1374,12 +1470,12 @@ function decisionForm(t, ap) {
   </div>`;
 }
 
-function decisionResult(ap) {
+function decisionResult(ap, tid) {
   const st = pick(APPROVAL_STATUS, ap.status, 'pending');
   let applied = '';
   if (ap.applied) {
     const a = ap.applied;
-    applied = html`<div class="applied">${icon('git')} ${L('커밋')} ${commitLink(ap.action?.remote_url, a.commit)} · ${a.pushed ? L('푸시 완료') : a.push_error ? html`<span class="del">${L('푸시 실패')}</span>` : L('푸시 안 함')} · ${ago(a.at)}</div>`;
+    applied = html`<div class="applied">${icon('git')} ${L('커밋')} ${commitLink(ap.action?.remote_url, a.commit)} · ${a.pushed ? L('푸시 완료') : a.push_error ? html`<span class="del">${L('푸시 실패')}</span>` : L('푸시 안 함')} · ${ago(a.at)}${a.forced ? html` · <span class="del">${L('승인한 변경과 다른 내용이 커밋됨')}</span>${a.diff && tid ? html` <a href="#/artifact/${tid}/${a.diff}">${L('실제 변경 보기')}</a>` : ''}` : ''}</div>`;
   } else if (ap.status === 'approved' && ap.action) {
     applied = html`<div class="applied">${icon('clock')} ${L('에이전트가 커밋/푸시를 실행하기를 기다리는 중')}</div>`;
   }
@@ -1651,7 +1747,7 @@ function viewTasks({ q }) {
       <div class="chips">
         ${chip('all', L('전체'), idx.tasks.length)}
         ${chip('active', L('활성'), count((t) => ACTIVE.includes(t.status)))}
-        ${['in_progress', 'awaiting_approval', 'changes_requested', 'blocked', 'queued', 'done'].map((s) => chip(s, STATUS[s].label, count((t) => t.status === s)))}
+        ${['in_progress', 'awaiting_approval', 'changes_requested', 'blocked', 'queued', 'done', 'cancelled'].map((s) => chip(s, STATUS[s].label, count((t) => t.status === s)))}
       </div>
     </div>
     <div class="toolbar">
@@ -1665,7 +1761,7 @@ function viewTasks({ q }) {
     ${tasks.length ? html`<div class="table-wrap"><table class="data">
       <thead><tr><th>${L('작업')}</th><th>${L('유형')}</th><th>${L('상태')}</th><th>${L('진행률')}</th><th>${L('담당 AI')}</th><th>${L('확인 필요')}</th><th>${L('업데이트')}</th></tr></thead>
       <tbody>${tasks.map((t) => html`<tr data-href="#/task/${t.id}" data-search="${[t.id, t.title, agentLabel(t), TYPES[t.type]?.label, t.current_step, (t.tags || []).join(' ')].filter(Boolean).join(' ').toLowerCase()}">
-        <td><div class="t-title"><span class="muted mono" style="font-weight:500;margin-right:6px">${t.id}</span>${t.title}</div><div class="t-step">${taskNow(t).text}</div></td>
+        <td><div class="t-title"><a href="#/task/${t.id}"><span class="muted mono" style="font-weight:500;margin-right:6px">${t.id}</span>${t.title}</a></div><div class="t-step">${taskNow(t).text}</div></td>
         <td class="t-type">${typeBadge(t.type)}</td>
         <td>${statusBadge(t.status)}</td>
         <td><div class="t-prog">${progressBar(t)}<span>${t.progress || 0}%</span></div></td>
@@ -1848,7 +1944,7 @@ function reviewLoopPanel(t) {
         <span class="rl-links">${doc ? docRoundLinks(h)
     : html`${h.diff ? html`<a href="#/artifact/${h.task}/${h.diff}">${L('변경 내용')}</a>` : ''}${h.since ? html` · <a href="#/artifact/${h.task}/${h.since}">${L('지난 리뷰 이후')}</a>` : ''}`}</span>
         ${h.summary ? html`<div class="rl-sum">${h.summary}</div>` : ''}
-        ${h.excluded?.length ? html`<div class="rl-ex muted">${L('빌드 결과물 제외')}: ${excludedText(h.excluded, 3)}</div>` : ''}
+        ${h.excluded?.length ? html`<div class="rl-ex muted">${L('뺀 파일')}: ${excludedText(h.excluded, 3)}</div>` : ''}
       </li>`)}</ol>` : ''}
       <p class="rl-next muted">${next}</p>
     </div>
@@ -2157,7 +2253,8 @@ function noteCard(t, { fold = false } = {}) {
   const live = state.mode === 'live';
   const editing = live && state.noteEdit?.tid === t.id;
   const meta = n ? `${authorName(n.by)} · ${fmtAbs(n.updated_at)} · ${L('{n}자', { n: (n.chars || 0).toLocaleString() })}` : '';
-  const key = n ? `${t.id}@${n.version || 1}` : '';
+  const ver = noteVer(n);
+  const key = n ? `${t.id}@${ver}` : '';
   const cached = n ? state.noteText.get(key) : null;
   let body;
   if (editing) {
@@ -2166,7 +2263,7 @@ function noteCard(t, { fold = false } = {}) {
         <button class="btn" data-action="note-cancel" data-task="${t.id}">${L('취소§편집')}</button>
         <button class="btn btn-primary" data-action="note-save" data-task="${t.id}">${icon('check')} ${L('저장')}</button></div>`;
   } else if (n) {
-    body = html`<div class="markdown-body compact" data-note="${t.id}" data-ver="${n.version || 1}">${cached != null ? raw(renderMarkdown(cached, { breaks: false })) : L('불러오는 중…')}</div>
+    body = html`<div class="markdown-body compact" data-note="${t.id}" data-ver="${ver}">${cached != null ? raw(renderMarkdown(cached, { breaks: false })) : L('불러오는 중…')}</div>
       ${live ? '' : html`<p class="note-hint">${L('틀린 내용은 아래 메시지로 AI 에게 고쳐 달라고 하세요.')}</p>`}`;
   } else if (bare) {
     body = '';
@@ -2231,10 +2328,12 @@ async function actFresh(el, on) {
   }
 }
 
+/** 메모의 판 — 지웠다 다시 쓰면 판 번호가 1부터라, 고친 때를 함께 본다 (예전 메모가 보이지 않게) */
+const noteVer = (n) => (n ? `${n.version || 1}-${n.updated_at || ''}` : '');
 async function noteText(tid, ver) {
   const key = `${tid}@${ver}`;
   if (!state.noteText.has(key)) {
-    const r = await fetch(`data/tasks/${encodeURIComponent(tid)}/notes.md?v=${ver}`);
+    const r = await fetch(`data/tasks/${encodeURIComponent(tid)}/notes.md?v=${encodeURIComponent(ver)}`);
     if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
     state.noteText.set(key, await r.text());
   }
@@ -2257,7 +2356,7 @@ async function actNote(el, what) {
   if (what === 'edit') {
     const n = state.tasks.get(tid)?.note;
     let text = '';
-    try { text = n ? await noteText(tid, n.version || 1) : ''; } catch { /* 빈 칸에서 시작 */ }
+    try { text = n ? await noteText(tid, noteVer(n)) : ''; } catch { /* 빈 칸에서 시작 */ }
     state.noteEdit = { tid, text };
     await render({ keepScroll: true });
     document.getElementById(`note-edit-${tid}`)?.focus();
@@ -2326,7 +2425,7 @@ async function viewApprovals() {
     ${pend.length ? pend.map((n) => {
       const t = state.tasks.get(n.task_id);
       const ap = t?.approvals.find((a) => a.id === n.approval_id);
-      return ap ? approvalCard(t, ap, { showTask: true }) : '';
+      return ap ? approvalCard(t, ap, { showTask: true, open: pend.length <= 3 }) : ''; // 많으면 접어 둔다 — 모두 펼치면 화면이 수십만 요소가 된다
     }) : html`<div class="card empty">${icon('check-circle')}<p>${L('결정을 기다리는 요청이 없습니다')}</p></div>`}
     <h2 class="section-title" style="margin-top:28px">${L('처리된 요청')} <span class="muted">${history.length}</span></h2>
     ${history.length ? html`<div class="card">${history.map((a) => {
@@ -2468,8 +2567,25 @@ function sectionAttention(ids) {
     <div class="attn-list">${pend.map(attnApproval)}</div></section>`;
 }
 
+/** 작업들의 커밋 (새것부터). 최근 활동은 마지막 300개뿐이라(바쁘면 반나절), 그보다 오래된 커밋은 승인 기록에서 찾는다 */
+function commitsOf(ids) {
+  const recent = state.index.activity.filter((e) => e.kind === 'commit' && ids.has(e.task_id));
+  const seen = new Set(recent.map((e) => e.meta?.commit));
+  const tasks = new Map(state.index.tasks.map((t) => [t.id, t]));
+  const older = (state.index.approvals || []).filter((a) => a.commit && ids.has(a.task_id) && !seen.has(a.commit)).map((a) => ({
+    kind: 'commit', ts: a.decided_at, author: tasks.get(a.task_id)?.agent, message: a.title, ref: a.id,
+    task_id: a.task_id, task_title: a.task_title, meta: { commit: a.commit, remote_url: tasks.get(a.task_id)?.repo?.url },
+  }));
+  return [...recent, ...older].sort((a, b) => tsNum(b.ts) - tsNum(a.ts));
+}
+
 function sectionFeed(ids, n = 14) {
-  const items = state.index.activity.filter((e) => ids.has(e.task_id)).slice(0, n);
+  const recent = state.index.activity.filter((e) => ids.has(e.task_id));
+  // 최근 활동(마지막 300개)에서 밀려난 작업은 그 작업의 마지막 기록이라도
+  const shown = new Set(recent.map((e) => e.task_id));
+  const older = state.index.tasks.filter((t) => ids.has(t.id) && !shown.has(t.id))
+    .map((t) => { const e = t.last_activity || t.last_log; return e && { ...e, task_id: t.id, task_title: t.title }; }).filter(Boolean);
+  const items = [...recent, ...older.sort((a, b) => tsNum(b.ts) - tsNum(a.ts))].slice(0, n);
   return html`<section class="card">
     <div class="card-head"><h2>${icon('activity')} ${L('최근 진행')}</h2><a href="#/activity">${L('전체 기록')}</a></div>
     ${items.length ? html`<ul class="feed">${items.map(feedItem)}</ul>` : html`<div class="empty">${L('아직 기록이 없습니다')}</div>`}
@@ -3143,7 +3259,7 @@ function viewCode({ q }) {
   const arts = topArts(idx.artifacts.filter((a) => ids.has(a.task_id)));
   const changes = arts.filter((a) => CODE_ART_KINDS.includes(a.kind));
   const others = arts.filter((a) => !CODE_ART_KINDS.includes(a.kind));
-  const commits = idx.activity.filter((e) => e.kind === 'commit' && ids.has(e.task_id));
+  const commits = commitsOf(ids);
   const none = (msg) => html`<div class="card empty inline" style="padding:16px 18px">${msg}</div>`;
   return html`
     ${sectionHead(L('코드 개발'), L('코드 작성 · 수정 작업의 진행 과정, 커밋 승인과 반영된 커밋, 코드 · 변경사항'), '#/new?type=code')}
@@ -3274,6 +3390,7 @@ function viewNewTask({ q = {} } = {}) {
     <div class="page-head"><div><h1>${L('새 작업 지시')}</h1><p class="sub">${L('AI 에이전트에게 맡길 작업을 적어주세요. 에이전트는 진행 상황을 기록하고, 확인이 필요하면 알림으로 요청합니다.')}</p></div></div>
     ${state.mode !== 'live' ? html`<div class="alert alert-info">${icon('info')}<div class="alert-body"><b>${L('정적 모드')}</b><p>${L('등록을 누르면 담당 AI 세션에 붙여넣을 지시문이 만들어집니다.')}</p></div></div>` : ''}
     <form id="new-task-form" class="card card-pad" style="max-width:820px" autocomplete="off">
+      <p class="form-note" data-draft-note hidden>${icon('edit')} ${L('쓰던 지시를 되살렸습니다')} <button type="button" class="btn btn-ghost btn-sm" data-action="draft-clear">${L('지우고 새로 쓰기')}</button></p>
       <label class="field"><span>${L('작업 제목')} *</span><input type="text" name="title" required maxlength="200" value="${q.title || ''}" placeholder="${L('예: 논문 4장 실험 결과 그림 정리 및 LaTeX 표 작성')}"></label>
       <div class="field-row">
         <label class="field"><span>${L('작업 유형')}</span><select name="type">${Object.entries(TYPES).map(([k, v]) => html`<option value="${k}" ${k === type ? raw('selected') : ''}>${v.label}</option>`)}</select><small data-type-skill ${TYPE_SKILL[type] ? '' : raw('hidden')}>${typeSkillNote(type)}</small></label>
@@ -3654,6 +3771,7 @@ async function submitNewTask(ev) {
     btn.disabled = true;
     try {
       const r = await api('api/tasks', data);
+      clearNewDraft();
       form.reset();
       setAgentField(form, data.agent);
       form.elements.type.value = data.type;
@@ -3767,7 +3885,11 @@ function ghIssueBlock({ title, body, ai, files = false }) {
   const label = ghAgentLabel(ai) || ''; // 담당 AI 라벨 (claude · codex — mailbox 설정 때 만든 라벨) — 담당 미정이면 없음
   const site = location.origin + location.pathname.replace(/index\.html$/, '');
   const mb = state.index?.mailbox || {};
-  const folder = files && mb.files !== false ? ghFolderId() : '';
+  let folder = '';
+  if (files && mb.files !== false) { // 보내기 전에는 같은 폴더 — 창을 다시 열어도 이미 올린 파일이 이 지시에 붙는다
+    folder = state.ghFolders.get(title) || ghFolderId();
+    state.ghFolders.set(title, folder);
+  }
   const upload = folder ? `https://github.com/${repo}/upload/${encodeURIComponent(mb.branch || 'main')}/${folder}` : '';
   const marks = `\n\n<!-- devtrack-site: ${site} -->${folder ? `\n<!-- devtrack-files: ${folder} -->` : ''}`;
   return html`<div class="gh-send">
@@ -4183,7 +4305,7 @@ async function actDeleteTask(btn) {
 async function actComment(btn) {
   const task = btn.dataset.task;
   const fid = btn.dataset.artifact || ''; // 결과물 화면에서 보낸 메시지면 그 결과물
-  const ta = document.getElementById(`fb-${task}`);
+  const ta = document.getElementById(feedbackId(task, fid));
   const message = ta?.value.trim();
   if (!message) { ta?.focus(); return; }
   const t = state.tasks.get(task);
@@ -4279,6 +4401,7 @@ async function onAction(el, ev) {
       }
       if (IS_ANDROID && !web) location.href = ghAppUrl(url); // GitHub 앱으로 (없으면 같은 주소의 웹)
       else window.open(url, '_blank', 'noopener');
+      state.ghFolders.delete(title);
       return;
     }
     case 'copy': {
@@ -4325,6 +4448,7 @@ async function onAction(el, ev) {
       return render({ keepScroll: true });
     }
     case 'refresh': return poll({ force: true });
+    case 'draft-clear': clearNewDraft(); return render({ keepScroll: true });
     case 'apply-update': return render({ keepScroll: true });
     case 'bell': {
       const dd = $('#notif-dd');
@@ -4346,7 +4470,7 @@ async function onAction(el, ev) {
     }
     case 'menu': document.body.classList.toggle('nav-open'); return;
     case 'modal-close': closeModal(); return;
-    case 'modal-close-back': if (ev.target === el) closeModal(); return;
+    case 'modal-close-back': if (ev.target === el && state.pressed === el) closeModal(); return; // 창 안에서 글을 끌어 고르다 바깥에서 놓은 것은 닫지 않는다
     default:
   }
 }
@@ -4403,7 +4527,6 @@ function bindEvents() {
     const key = [r.name, ...r.rest].join('/');
     render({ keepScroll: key === state.routeKey });
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
   let tocTick = false;
   window.addEventListener('scroll', () => {
     if (tocTick || !$('.guide-toc')) return;
@@ -4442,7 +4565,7 @@ async function init() {
   // 입력 칸에서 나오거나 누르기를 마치면, 입력 중이라 미뤄 둔 갱신을 반영 (클릭이 끝날 틈을 둔다)
   const later = () => setTimeout(applyPending, 600);
   $('#main').addEventListener('focusout', later);
-  window.addEventListener('pointerdown', () => { state.pointerDown = true; }, true);
+  window.addEventListener('pointerdown', (ev) => { state.pointerDown = true; state.pressed = ev.target; }, true);
   for (const type of ['pointerup', 'pointercancel']) {
     window.addEventListener(type, () => { state.pointerDown = false; later(); }, true);
   }

@@ -6,10 +6,10 @@
 1. 의미 있는 작업은 DevTrack 작업(T-xxxx)으로 기록한다. 간단한 질문 · 설명은 기록하지 않는다.
 2. 커밋 · 푸시는 승인 후에만 한다: `devtrack request <T> "…" --commit -m "…"` → 승인 → `devtrack apply <T> <A>`. 채팅에서 직접 지시하면 따른다.
 3. 입력 확인: 작업을 시작할 때 `devtrack inbox`. 그 뒤로는 devtrack 명령 출력에 `📬 DevTrack 새 입력` 줄이 보일 때만 inbox (단계마다 따로 부르지 않는다).
-   새 작업 · 메시지는 묻지 않고 처리한다 — 메시지는 지금 단계 뒤, 새 작업은 지금 작업이 끝나거나 승인 대기가 되면. 답은 그 작업에 남기고 `devtrack inbox --task <T> --ack`.
+   새 작업 · 메시지는 묻지 않고 처리한다 — 메시지는 지금 단계 뒤, 새 작업은 지금 작업이 끝나거나 승인 대기가 되면. 답은 그 작업에 남기고 `devtrack inbox --task <T> --ack` (이 대화가 읽은 것만 표시된다 — 그사이 온 것이 있으면 `📬` 로 알려 주니 읽고 처리한다).
 4. `[AI 메시지]` 는 다른 AI 의 요청이다. 처리하되 승인이 필요한 일은 여전히 사용자 승인.
 5. 작업 지시의 언어로 기록한다 (`show` 의 `언어`, 영어 작업이면 `→ 작업 언어: 영어`).
-6. 취소 · 삭제 · 완료 처리 알림이나 `⛔ DevTrack` 이 오면 그 작업은 즉시 멈추고 `devtrack inbox --task <T> --ack` 만 한다.
+6. 취소 · 삭제 · 완료 처리 알림이나 `⛔ DevTrack` 이 오면 그 작업은 즉시 멈추고 `devtrack inbox --task <T> --ack` 만 한다. 취소된 작업은 사용자가 재개(`resume`)하기 전에는 기록할 수 없다.
 7. 담당이 다른 AI 이거나 모델이 다른 작업(`[다른 모델 지정]`), 다른 대화의 전용 작업(`[전용 대화]` · `[전용 대화 대기]`)은 처리하지 않는다.
    사용자가 "T-… 전용으로 진행해줘" 라고 하면 `devtrack start <T> --dedicated` — 이 대화는 그 작업만 하고, inbox 도 그 작업만 보여 준다.
 8. 몇 분 넘게 걸릴 명령(빌드 · 시뮬레이션 · 학습)은 `devtrack run <T> -- 명령` 으로 실행한다 (Claude Code 는 백그라운드로 실행해 두고 기다림).
@@ -32,7 +32,7 @@ devtrack artifact $TID out.png -n "결과 그림"     # 결과물 (리뷰 리포
 devtrack artifact $TID report.md --with fig1.png data.csv run.py   # 리포트 + 연관 결과물 한 묶음 (목록엔 리포트만)
 devtrack note $TID - < notes.md                  # 인계 메모: 결론 · 숫자 · 파일 · 명령 · 주의점 (틀: --template)
 AID=$(devtrack request $TID "커밋" --commit -m "메시지")   # 결정 전에 변경을 더하면 devtrack withdraw 후 다시
-devtrack apply $TID $AID                         # 승인되면
+devtrack apply $TID $AID                         # 승인되면 (push 만 실패했으면 같은 명령을 다시). 메시지 변경은 승인 코멘트에 '커밋 메시지: …' 로 적힌 그대로만: -m "…"
 devtrack done $TID -m "요약"
 ```
 - 사용자가 채팅으로 `[DevTrack 결정]` · `[DevTrack 메시지]` · `[DevTrack 새 작업 지시]` · `[DevTrack 작업 완료]` · `[DevTrack 작업 취소]` · `[DevTrack 작업 재개]` · `[DevTrack 작업 삭제]` 를 보내면
@@ -63,5 +63,7 @@ devtrack done $TID -m "요약"
 | 분석 · 시뮬레이션 등 유형별 요령 | `types` |
 | inbox · `start` · `show` 에 `감독 모드` 가 보임 (`/orchestrate` 스킬도 이 규칙을 읽음) | `orchestrate` |
 | 오래 걸리는 실행이 멈춤 의심 · 실패, Slurm 작업 따라가기, `[실행 알림]` | `runs` |
+
+실행기가 꺼짐 · 웹이 예전 화면 · 우편함이 안 됨처럼 DevTrack 자체가 이상하면 `devtrack doctor` (읽기만) 로 보고 사용자에게 알린다.
 
 DevTrack 명령도 필요한 때 안내를 출력한다 (inbox 의 `→ …` 줄, `start` 의 관련 작업 메모, 리뷰 요청 · 판정 메시지의 다음 할 일). 그 안내를 따른다.

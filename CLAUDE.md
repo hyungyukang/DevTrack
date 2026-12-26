@@ -13,7 +13,10 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   정적 웹 서버는 Cache-Control 을 못 정하는 곳이 많아(OLCF users.nccs.gov 는 `.htaccess` 의 `Header` · `Expires` 가 500 오류) `publish` 가
   index.html 의 화면 파일 주소에 내용 해시(`?v=`)와 js 모듈용 import map 을 넣는다(`store.write_versioned_index`). web/js 에 모듈을 더해도 저절로 들어간다.
 - **보안** — 화면에 넣는 모든 동적 값은 `html`` ` 템플릿(자동 이스케이프)으로, markdown 은 `renderMarkdown()`(DOMPurify)으로만 넣는다. HTML 결과물은 sandbox iframe.
-- **커밋은 승인 후에만** — `apply_approval` 의 fingerprint 검사, 브랜치 검사를 약화시키지 말 것.
+- **커밋은 승인 후에만** — `apply_approval` 의 fingerprint 검사, 브랜치 검사, 앞선 커밋(`action.ahead`) 검사를 약화시키지 말 것.
+- **시험** — 고친 뒤 `python3 tests/run.py` 가 모두 통과해야 한다 (실제 AI · GitHub · 기록은 건드리지 않음, 1–2분). 버그를 고치면 고치기 전 코드에서 실패하는 시험을 더한다.
+- **켜 둔 실행기가 이 폴더의 코드를 쓴다** — `devtrack watch` 여러 개가 `~/devtrack` 을 바로 import 하므로 반쯤 고친 코드를 두지 말 것. 큰 변경은 git worktree 에서
+  고치고 시험한 뒤 옮긴다. 쉬는 실행기는 코드가 바뀌면 스스로 다시 켜진다 (`runner.Reload` — 새 코드로 `watch --help` 가 되는지 먼저 봄, `--no-reload`).
 - **삭제는 확인 후에만** — `devtrack delete` 의 ID 재입력 확인, 서버 `api/tasks/<T>/delete` 의 `confirm` 검사를 약화시키지 말 것. 지운 ID 는 `.deleted.json` 으로 재사용을 막는다.
 - UI 문구는 한국어. 화면 틀 문구(메뉴 · 머리말 · 버튼 · 라벨 · 안내)는 `L('한국어')` 로 감싸고 `web/js/i18n.js` 의 EN 표에 영어를 넣는다
   (영어 화면 전환). 같은 한국어가 자리마다 다른 영어가 되면 `L('취소§상태')` 처럼 `§` 뒤에 쓰임새를 붙인다.
@@ -42,6 +45,9 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   끝 · 실패 · 멈춤 · 중지 · 감시 끊김(`check_lost`)은 기록의 `meta.run_event` + `ack: False` → inbox `run` 항목([실행 알림], `inbox --wait` · watch 를 깨움).
   `devtrack run`(기다림) · `runs --wait` 는 알린 것을 `ack_run_events`. 기록 문구는 `runs.TEXT` 에 작업 언어로 직접 쓴다 (EN_LOG 가 아님).
   `--pid` · `--slurm`(squeue · sacct · scontrol · scancel) 은 따라가기만 — 작업 취소엔 따라가기만 멈추고 명시적 중지에만 멈춤.
+  실행기는 `detach`(두 번 fork)로 띄운 쪽의 자손에서도 떼어 낸다 — 새 세션만으로는 Claude Code 가 백그라운드 명령을 멈출 때 함께 죽었다. Codex 샌드박스 안에서는 떼어 낼 수 없어 `--no-wait` 를 거절한다.
+  PID 는 시작한 때(`started` · `pid_started`)와 함께 견준다 — 살아 있는지는 `same_process`, 신호는 `signal_same` 으로만(번호를 다른 프로그램이 다시 쓴 것을 멈추지 않게. `--pid` 는 등록할 때의 시작 시각을 적음). 시작 · 끝 기록은 `SAVE_HOURS` 동안 되풀이하고, 실행기가 죽은 것은 `_CardsWatch` 가 부르는 `watch_lost` 가 찾아
+  알린다 — 다른 컴퓨터의 실행기는 `silence`(확인 간격의 3배, 적어도 `SILENT_MIN`)로만 판단하고, 다시 소식이 오면 '실행 중' 으로 되돌린다. Slurm 은 배열이면 가장 나쁜 상태, 끝내 알 수 없으면 '실행 결과를 모름'(lost)
   cli `_parse` 가 `run` 의 `--` 뒤를 명령으로 떼어 낸다. 웹 `runsCard` · `runsBadge`, 서버 `api/tasks/<T>/runs/<R>/stop`
 - `devtrack/store.py` 데이터 모델과 모든 쓰기 (잠금 + 원자적 쓰기, 저장 시 `index.json` 재생성, `DEVTRACK_PUBLISH_DIR` 동기화 —
   기록 폴더가 곧 공개 폴더의 `data/` 이면(`publish_is_root`, 심볼릭 링크 · 다른 경로 이름도 `same_dir` 로 판단) 복사 · 정리를 건너뜀)
@@ -53,9 +59,33 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
 - 오류 문구: `DevTrackError(한국어, en=영어)` — `str(e)` 는 한국어(CLI · AI 용), `e.en` 은 영어 작업의 우편함 답글(`mailbox._err`)과
   영어 웹 화면(서버 `_error` 의 `error_en` → app.js `api()`)이 쓴다. 우편함 · 서버 API 에서 닿는 Store · models 오류에는 `en=` 을 함께 적을 것
   (새 오류를 더하거나 문구를 고칠 때 두 쪽 모두)
+- 기록이 없음 · 잠깐 못 읽음: `TaskMissing`(`devtrack/__init__.py`, store · runs · cards 가 씀)의 `deleted` 가 참일 때만 '지워짐' 이다. NFS 가 잠깐 답하지 않은 것(OSError · 삭제 기록 없음)을
+  지워진 것으로 보고 도는 명령 · 일꾼 · AI 를 멈추지 말 것 (예전에는 그렇게 죽었다)
+- 저장 실패: 결과물 파일은 `_put_file` · `_new_version` 으로만 놓는다 — 임시 파일에 다 쓴 뒤 이름을 바꾸고, `edit()` 이 저장하지 못하면 `_undo` 로 되돌린다. 기록(task.json)이 저장된 **뒤의** 일(색인 · 공개 사본 ·
+  원고 폴더, `_after_save`)이 실패해도 오류로 올리지 않는다 — 부른 쪽이 실패로 알고 같은 것을 다시 기록하면 둘이 된다 (할당량이 찬 2026-12-21 에 겪음)
+- `store.memo`: 명령 하나가 도는 동안만 쓰는 기억 (`cli.main` 이 짧은 명령에만 준다 — `_my_dedication` 이 작업 전부를 여러 번 읽지 않게). 전용 대화를 바꾸는 명령은 비울 것
+- 커밋 승인 (`Store.request_approval` · `apply_approval`, `gitops.py`): 지문은 `action.fp` = 2 (임시 index 로 HEAD 와 작업 폴더를 한 번에 비교 — 스테이징했는지와 무관. `fp` 가 없는 예전 요청만 `old_fingerprint`).
+  `.env` · 키 파일처럼 비밀일 수 있는 새 파일은 diff 에서 빼고(`excluded`) `--files` 로 이름을 적어야 넣는다. push 하면 함께 올라갈 앞선 커밋은 `gitops.unpushed` 로 찾아
+  이름은 앞 50개만 `action.ahead` 에, 전체 수는 `ahead_count` 에 적고, 견주는 것은 목록이 아니라 `ahead_from`(요청 때의 `tips` · `base`)에서 닿는 커밋 전부다(`_check_ahead` — 예전 요청만 `ahead` 목록으로). 원격을 가져온 적이 없으면 `ahead_unknown`.
+  이 검사는 커밋하기 전에(끊겼다 이어 할 때도) 하고, push 는 브랜치가 아니라 그 커밋 ID 까지만 올린다. 병합 도중이면 `action.merge` 에 합치는 커밋을 적고 부모까지 견준다.
+  커밋은 `git commit` 으로 만들고 틀리면 되돌리는 것이 **아니라**, 먼저 만들어 보고 맞을 때만 놓는다 — 되돌리기는 그 사이 다른 브랜치로 바뀌었으면 남의 커밋을 지우고, 사용자의 스테이징을 잃게 했다.
+  `gitops.make_commit`(승인받은 트리로, 따로 만든 index 에서 훅을 부르고 `commit-tree` — 훅이 파일이나 제목 · 본문을 바꿨으면 거절, 꼬리말을 더한 것만 됨 `keeps_message`) → `land`(git 과 같은 `index.lock` 을 쥐고 브랜치 · 부모를 다시 본 뒤
+  이름을 밝힌 그 브랜치를 앞 커밋일 때만 `update-ref`, index 는 병합이어도 커밋한 파일만 갱신). 브랜치를 옮긴 뒤 index 를 바꾸지 못하고 끊기면 `.git/devtrack-index-<커밋>`(옮기기 직전의 index)이 남고, `settle` 이 push 전에 그때와 같은 파일만 마저 고친다.
+  병합 · cherry-pick 중에는 풀지 않은 충돌이나 빠진 병합 변경이 있으면 요청할 때와 커밋할 때 거절한다(`check_merge` — 빠지면 합치는 쪽의 변경이 조용히 되돌려진다). `HEAD` 로 옮기거나 사용자의 index 를 먼저 건드리지 말 것. 그 사이의 중지 신호는 끝난 뒤에 따르고(`_undisturbed`), 잠금은 우리가 쥔 것만 지운다. 하위 모듈은 가리키는 커밋만 견준다(`--submodule=short`, 안이 더러운 것은 뺌).
+  적용은 커밋을 만듦 → 그 ID 를 `applying`(부모들 · 브랜치와 함께)에 저장 → 놓기 → push → 기록 순서이고, 도중에 끊겨도 `apply` 를 다시 부르면 그 ID 가 브랜치에 놓였는지(`landed`)만 보고 마무리한다 — 제목 · 내용이 같은 남의 커밋을 우리 것으로 짐작하지 말 것.
+  push 는 늘 `<커밋 ID>:refs/heads/<브랜치>` 로만(`gitops.push` — 브랜치 이름으로 올리면 그 사이 쌓인 커밋까지 올라간다), 실패했으면 다시 부를 때 올리기만 한다(`_push_again`). 기록에는 훅까지 거친 실제 메시지를 적고, `--force` 로 다른 것이 커밋되면 무엇이 커밋됐는지 남긴다.
+  메시지를 바꾸는 `apply -m` 은 사용자가 결정 코멘트에 `커밋 메시지: …` · `제목: …` · 메시지는 `` `…` `` 처럼 밝혀 적은 글 **전체**와 같을 때만 된다 (`_approved_message` · `_named_messages` — 코멘트에 들어 있기만 한 토막은 거절. 승인받은 본문 · 꼬리말을 그대로 붙이는 것은 됨)
+- 설치 점검: `devtrack/doctor.py` (`devtrack doctor`) — 읽기만 하고 고치는 명령을 알려 준다. 항목은 `(상태, 제목, 설명, 고치는 방법)`, ✗ 가 있으면 종료 코드 1. 저장소 밖에 새 설정(훅 · 스킬 · 토큰)을 더하면 여기 점검도 더할 것
 - `devtrack/cli.py` argparse CLI, `devtrack/server.py` 로컬 서버(정적 + POST API), `devtrack/gitops.py` diff/commit/push, `devtrack/demo.py` 예시 데이터
 - 담당 AI: 작업의 `agent` (`누구나` = 미정). `Store.inbox(agent=, task=)` 는 그 AI 의 입력만, `update_task(claim=)` 는 시작할 때 담당 확인.
   `devtrack watch` (cli.py) 는 Codex 등 대기 모드가 없는 AI 의 실행기 — 입력마다 `codex exec`/명령을 작업별로 실행
+- 실행기의 부품은 `devtrack/runner.py`: `Talk`(AI 한 번 띄우기 — 명령 · 대화 ID · 결과 읽기), `Unfinished`(끝내지 못한 실행, `.agent/watch-unfinished-<AI>.json`), `Reload`, `PidFile`, `stop_on_signals`.
+  실패한 실행은 `RETRY_AFTER`(1 · 5 · 15분) 뒤 다시 하고, 다 실패하면 입력을 남긴 채 멈추고 사용자에게 알린다 (모델이 없는 것처럼 다시 해도 같은 실패는 바로, `NO_RETRY`). 끊긴 실행은 다시 켤 때 이어 하며,
+  그때 앞 실행이 이미 받은 입력(시작한 새 작업 · ack 한 메시지)도 `Unfinished.items` 가 다시 넣는다. 끝냈는데 ack 를 저장하지 못한 것은 다시 실행하지 않고 표시만 다시 한다(`late`).
+  기록 파일을 잠깐 못 읽은 것(OSError)을 '없음' 으로 보고 덮어쓰지 말 것 — `_all` 은 오류를 올리고, 없는 파일(`_absent`)만 빈 것으로 보며, 깨진 파일은 `.bad` 로 옮긴다. 못 읽어서 못 이어 한 것은 다음 차례에 되살린다(`_revive`).
+  작업을 못 읽은 것(`TaskMissing.deleted` 가 거짓)도 끝난 것으로 보지 않는다
+- 처리 표시(`inbox --ack`): 이 대화가 읽었거나(`_session_seen`) 실행기가 지시문에 넣어 준(`$DEVTRACK_GIVEN` = `inbox_key` 들) 입력만 표시하고, 일하는 사이에 온 것은 남겨 `📬` 로 알린다. 세션 ID 를 주지 않는 AI ·
+  터미널의 사람은 예전처럼 보여 준 것 모두. 취소 · 삭제 · 완료 처리 알림(`NOTICE_TYPES`)은 늘 표시된다. 취소된 작업은 ack 뒤에도 `resume` 전까지 기록 명령을 거절한다(`_guard_task`)
 - 전용 대화 (오래 걸리는 작업): 작업의 `dedicated` — `{"wanted"}` (사용자가 정함, 맡은 대화 없음) · `{"key", "agent"}` (그 대화가 맡음,
   key = 대화 ID 의 해시 `store.session_key` — 웹에 공개되므로 ID 그대로 두지 않음). 완료되면 끝 (`store.dedication`). `Store.set_dedicated` ·
   `session_dedication`(한 대화 한 작업) · `set_agent`(담당 바꾸기 — 묶임은 풀어 wanted 로). cli: `_inbox_scope` 가 묶인 대화는 그 작업만,
@@ -75,7 +105,7 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   `[DevTrack 작업 재개]`) — 상태를 '대기'로, `t["resumed"]`, inbox 새 작업 항목의 `resumed` → `[재개]`. 키가 `task:<T>:resumed:<시각>` 이라
   예전에 본 새 작업과 달라 watch · `inbox --wait` 가 깨어난다 (웹 `seenKey` 도 같은 모양). 우편함은 취소로 닫은 대화 이슈(`closed_for`)를 재개하면 다시 연다
 - 취소 · 완료 처리 전달: 작업 기록 명령(`TASK_WORK_CMDS`)이 `.agent/sessions/<세션>.json` 에 세션 ↔ 작업을 적고 (`CLAUDE_CODE_SESSION_ID` ·
-  `CODEX_THREAD_ID`), `devtrack hook`(PreToolUse)이 그 세션 작업의 미확인 취소 · 삭제 · 사용자 완료 처리(`Store.stop_notice`)를 보면 도구 실행을 막는다.
+  `CODEX_THREAD_ID` — 명령이 된 뒤에, `LONG_CMDS` 만 먼저), `devtrack hook`(PreToolUse)이 그 세션 작업의 미확인 취소 · 삭제 · 사용자 완료 처리(`Store.stop_notice`)를 보면 도구 실행을 막는다.
   훅은 어떤 오류에도 통과(fail-open)해야 한다 — 종료 코드 2 는 AI 의 모든 도구 실행을 막으므로 훅에는 항상 0 으로 끝나는
   `bin/devtrack-hook` 을 건다. 확인 전 기록 명령은 `_guard_task` 가 거절
 - 기다리는 AI 표시: `inbox --wait` · `watch` 가 `_Listening` 으로 `.agent/listeners/<kind>-<agent>-<pid>.json` 을 남기고(30초 갱신),
@@ -234,10 +264,14 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   삭제는 거절, 새 작업 이슈 = 그 작업의 대화(댓글 → 메시지 · `승인 A-1` …, 승인 요청 🔔, 끝나면 닫음). 우리 답글은 `BOT_MARK` 로 건너뜀(토큰이 사용자 것).
   설정은 기록 폴더 `.mailbox.json`(저장소 · 계정), 토큰은 `~/.config/devtrack/github-token`(0600) · `$DEVTRACK_GITHUB_TOKEN` — 기록 폴더에 두지 말 것.
   웹의 붙여 넣기 메시지 형식을 바꾸면 `mailbox._paste` 도 함께 고칠 것.
+  지시 하나는 한 번만 기록한다(`_record`): 이미 기록했는지 확인 → 작업에 기록 → 처리했다고 저장(`_save`) → 답글. 지시마다 고유 이름(`mail` — `저장소/issue/N` · `저장소/comment/ID`, 폴더의 파일은 하나하나 `저장소/file/<경로>@<sha>#<몇 번째>`)을
+  기록과 **같은 저장**에 적고, 기록하기 전에 **언제나** 그 이름이 있는지 본다(`Store.mail_done` · `mailed_files`, 잠금 안에서 한 번 더 — `MailRecorded`). '하던 것' 표시를 따로 두지 말 것(다른 지시가 먼저 처리되면 덮였다), 글이 같은지로 짐작하지 말 것(같은 글을 두 번 보내면 하나가 사라졌다).
+  폴더의 파일을 본 표시(`seen`)는 작업에 저장한 **뒤에만** 고친다. 작업을 잠깐 못 읽은 것은 `_unread` 로 가려 다음 확인에서 다시 한다(`UNREAD_WAIT`). 기록하는 방식이 바뀌면 `PROTOCOL` 을 올릴 것 — 예전 판의 실행기가 하나라도 켜져 있으면 새 판은 나서지 않고(`_left_to_older` — 오래 확인하지 않아도 대신하지 말 것, 돌아와 두 번 기록한다) 다 꺼지면 이어받는다. 새 작업은 읽지 못한 작업이 하나라도 있으면 만들지 않고 미룬다(`MailUnsure` · 상태 `waiting`, `UNREAD_WAIT` 뒤에는 망가진 것으로 보고 만듦). 순서를 바꾸거나 저장을 끝으로 미루지 말 것
+  (할당량이 찬 2026-12-21 에 같은 메시지가 30초마다 다시 기록됐다). 보내지 못한 답글 · 닫기는 `unsent` 에 두고 `RESEND_FOR` 동안 다시, 못 받은 파일은 `FOLDER_TRIES` 번. 글 하나의 뜻밖의 오류가 우편함 전체를 멈추지 않는다
   보낸 파일: GitHub 끌어다 놓기 첨부(user-attachments)는 비공개 저장소에서 토큰으로 못 받는다(직접 · `body_html` 모두 404 · 서명 없음 확인).
   그래서 정적 웹 새 작업 · 메시지 창의 **파일 올리기**(`ghFolderId` → `https://github.com/<저장소>/upload/<브랜치>/inbox/<날짜>-<무작위>`)로 우편함 저장소에
   올리고 이슈 본문에 `<!-- devtrack-files: 폴더 -->`(`FOLDER_RE`, 웹 `data-marks`)를 남긴다. `fetch_folder`(Contents API 목록 · raw)가 받아
-  `Store.add_sent_files`(분류 `source`, `sent`, 같은 이름은 새 버전)로 올린다. 상태 `folders` 가 새 작업 폴더(표시 없으면 `inbox/issue-<번호>`)는 작업이 끝날 때까지,
+  `create_task(sent=)` · `add_user_comment(sent=)` 가 기록과 한 저장에서(`Store._take_sent` — 분류 `source`, `sent`, 같은 이름은 새 버전) 올린다. 상태 `folders` 가 새 작업 폴더(표시 없으면 `inbox/issue-<번호>`)는 작업이 끝날 때까지,
   메시지 폴더는 `FOLDER_WAIT` 동안 지켜보고(`_watch_folders` — 브랜치 머리 `branch_head` 가 바뀔 때만 폴더를 봄), 새 파일은 그 작업에 메시지(`meta.attachments`)로.
   글 속 저장소 파일 링크(`…/blob/<브랜치>/<경로>` · raw)도 `fetch_files` 가 받아 `📎 F-n` 으로 바꾼다 (새 작업은 같은 저장에서 지시를 고침 — `sent_files`).
   inbox 항목의 `attachments` · cli `_sent_lines` 가 파일 경로와 `devtrack text` 를 보여 준다. 토큰 권한 Contents: Read (`can_read_files`, 설정 `files` · `branch`,
@@ -288,14 +322,20 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   diff · 리뷰는 바뀐 소스만, 리포트는 저장소 밖(`mktemp -d`)에 써서 결과물로(리포트는 PDF 도), 결과는 한국어. 스킬 안의 devtrack 명령을 바꾸면 임시 데이터로 돌려 볼 것
 - 자동 갱신: `poll`(10초 · 탭으로 돌아올 때)이 바뀐 화면을 `render({auto})` 로 다시 그린다. 입력 중(`isBusy` — 입력 칸 포커스 · 누르는 중 ·
   `api` 쓰기 중 · 승인 선택지 · 새 작업 폼)이면 `deferRender` 로 미루고 입력 칸에서 나오면 `applyPending`. 써 두기만 한 글은 같은 화면이면
-  `saveDrafts` 로 남기므로, 보낸 뒤에는 칸을 비우고 다시 그릴 것. 결과물 주소는 `artifactUrl` 이 `?v=<버전>` 을 붙인다 (새 버전도 같은 파일 이름)
+  `saveDrafts` 로 남기고 탭을 옮겨도 `state.drafts`(새 작업 폼은 sessionStorage)에 남으므로, 보낸 뒤에는 칸을 비우고 다시 그릴 것. 결과물 주소는 `artifactUrl` 이 `?v=<버전>` 을 붙인다 (새 버전도 같은 파일 이름)
+  폴링은 한 번에 하나(`poll` → `pollOnce`)이고 정적 웹의 `index.json` 은 `cache: 'no-cache'` 로 다시 확인만 한다(`?_=` 를 붙이면 매번 통째로 받는다). 바뀐 작업은 `state.tasks` 에서 지우지 않고 `state.stale` 에 적어
+  `loadTask` 가 다시 받는다(실패하면 표시를 남겨 다음 폴링에서 다시 — 화면이 쓰는 작업은 `state.used`, 겹친 요청은 `loads` 로 하나만). 초안 칸의 이름은 작업 · 결과물마다 다르게(`feedbackId`) — 지우면 글을 쓰는 동안 버튼이 말없이 안 들었다. 새로 만든 마크업이 지금과 같으면(<time> 글자는 무시) DOM 을 바꾸지 않는다 (읽던 자리 · iframe 유지)
 - `web/js/app.js` 라우팅 · 폴링(10초) · 알림 · 모든 화면, `web/js/viewers.js` 결과물 뷰어, `web/js/latex.js` LaTeX → 문서 미리보기, `web/js/util.js` 템플릿/아이콘/라벨,
   `web/js/i18n.js` 화면 틀 한/영 전환(`L()`, 라벨 표는 `translated()`, `index.html` 은 `data-i18n`)
 
 ## 확인 방법
 ```bash
+python3 tests/run.py                  # 시험 전부 (1–2분). 묶음만: tests/run.py cards watch · 시나리오만: python3 tests/test_cards.py ok worktree
 bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serve   # http://localhost:8765
 ```
+- 시험 묶음(`tests/test_<이름>.py`): `store` 저장 · 결과물 · 실패 되돌리기, `approve` 승인 · 커밋 · 리뷰 반복, `watch` 실행기 · 재시도 · 한도 · 새 대화, `runs` 실행 감시 · Slurm, `cards` · `verify` · `orch` 카드 · 검증 · 감독,
+  `mailbox` 가짜 GitHub, `server` 로컬 서버 · 비밀번호, `cmd` 명령 · inbox · 작업 언어, `web` 가짜 DOM 으로 app.js (node 가 없으면 건너뜀), `doctor` 점검, `ask` · `muse` · `route` · `budget` · `record` · `strengths` · `dual`.
+  시험마다 임시 폴더와 가짜 AI(`fake_*.py`)를 쓰고, 부른 쪽의 `DEVTRACK_*` · `CLAUDE*` 환경은 `tests/isolate.py` 가 떼어 낸다(새 시험 파일도 가장 먼저 `import isolate` — 빠뜨리면 실제 기록에 시험 작업이 섞인다). 아래 목록은 손으로 볼 것과 시험을 더할 때 볼 경우들이다.
 - Python 코드를 바꾸면 실행 중인 `serve` 를 재시작해야 반영된다 (웹 파일은 새로고침만).
 - 화면 변경 후: 주요 경로(`#/`, `#/tasks`, `#/task/T-0006/approvals`, `#/code`, `#/reviews`, `#/task/T-0004`, `#/papers`, `#/docreview`, `#/analysis`, `#/brainstorm`, `#/artifacts`, `#/activity`, `#/new`, `#/guide`)를 라이트/다크, 390px 폭에서 확인하고 콘솔 오류가 없는지 본다.
   화면은 처음 열면 영어다 (`i18n.js` — 고른 적이 없으면 en). 문구를 바꿨으면 영어 화면과 한국어 화면(상단 `한`)을 모두 보고,

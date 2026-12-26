@@ -107,6 +107,7 @@ as is or upload it to Overleaf, and it moves with the records to another compute
 | `devtrack publish` | Publishes the dashboard and the data to a static directory (e.g. a web server's public folder) |
 | `devtrack password` | Puts a password on the web. Only browsers that entered it can read the records (Apache `.htaccess` and `devtrack serve` enforce it) |
 | `devtrack mailbox` | Uses the issues of a private GitHub repository as a mailbox: instructions, messages and approvals sent from the static web as issues are recorded by the waiting `watch` · wait mode. Links to files uploaded to that repository come along as the task's sent files |
+| `devtrack doctor` | Checks the setup and what is running (storage, permissions, published pages, runners, mailbox, hooks, skills). Read-only; it tells you how to fix each item |
 | `devtrack config` | Shows or sets the records folder and the publish folder. `devtrack config data <dir>` keeps every terminal and program writing to the same place |
 | `devtrack pptx` | Builds an editable PowerPoint (slides or a poster) from a JSON spec with the standard library, checks text overflow, and renders a preview PDF/PNG — used by `/make-slides` and `/make-poster` |
 | `devtrack doc` · `devtrack svgcheck` | Path of the document a task is about · check an SVG diagram (unsafe code, overflowing or overlapping text) with a PNG preview — used by `/visualize-doc` |
@@ -211,7 +212,7 @@ devtrack inbox                              # new instructions · messages · de
 | `new` / `start` / `done` | Create a task / start a queued task / finish it (`--by-user`: record that the user moved an unfinished task to done, the same as **Mark as done** on the web) |
 | `cancel` / `delete` | Cancel a task (records are kept, pending approval requests are withdrawn) / delete a task (cannot be undone; confirm by typing the task ID again — also possible on the web) |
 | `resume` | Restart a cancelled task — it goes back to queued and the assigned AI carries on from the earlier records (also **Resume task** on the web) |
-| `step` / `status` / `log` | Current step / change status · progress / add a log entry |
+| `step` / `status` / `log` | Current step / change status · progress (`status --repo` sets the repository, `--lang` the task language) / add a log entry |
 | `plan` / `check` | Set the plan / mark a step done |
 | `link` | Link tasks (e.g. data analysis → paper). `new --related T-ID` links them when the task is created |
 | `assign` | Change the assigned AI (any name, e.g. `Claude-long`) or make a task dedicated: `devtrack assign T-0090 Claude-long --dedicated --by-user` (also from the assigned AI on the task page) |
@@ -237,7 +238,7 @@ devtrack inbox                              # new instructions · messages · de
 | `run` / `runs` | Run a long command (build, simulation, training) in the background: checks progress every `--every` minutes and logs it, opens a "may be stuck" issue after `--stall` minutes with no new output, CPU use or file changes, and tells the AI when it ends or stalls. `--slurm JOBID` · `--pid` follow a job or process that is already running / list runs, `--log` last output, `--wait`, `--stop` (also a **Stop** button on the web) |
 | `rules` | Agent rules: the short rules (`docs/AGENT_QUICK.md`), or with a topic just that section of `docs/AGENT_PROTOCOL.md` |
 | `decide` / `comment` | Record a user decision (`--select R1 R3`) · message (`--artifact F-ID` for a message about one artifact; in static mode the agent records them for the user) |
-| `inbox` | User input to handle, for tasks assigned to me only (`--ack` marks it handled; `--wait` waits until new input arrives, so an agent that runs it in the background reacts to web instructions right away; `--all-agents` for all AIs; `--task` for one task; `--any-model` also for tasks set to another model) |
+| `inbox` | User input to handle, for tasks assigned to me only (`--ack` marks what this conversation has read as handled; `--wait` waits until new input arrives, so an agent that runs it in the background reacts to web instructions right away; `--all-agents` for all AIs; `--task` for one task; `--any-model` also for tasks set to another model) |
 | `hook` | PreToolUse hook for Claude Code · Codex: if the user marked the session's task as done, cancelled or deleted it, the next tool call is blocked so the agent stops. Always hook up `bin/devtrack-hook`, which always exits 0 (setup: Guide 5-4 and step 11 ⑤) |
 | `watch` | AI runner: runs the AI for each input sent to it from the web (`--claude` = `claude -p`, `--codex` = `codex exec`, `--muse` = `muse exec`, or `-- command`). With `--claude` · `--codex` · `--muse`, each task runs with its own model and effort, and the same task continues the same conversation. For AIs without a wait mode, such as Codex, and for keeping each task on its model. `--fresh T` starts that task's next input in a new conversation that reads the handoff note (saves tokens on long tasks; if the note is out of date, the old conversation updates it first). If a `--claude` run ends on a usage limit, it waits until the reset time and continues the same conversation by itself (`--no-limit-wait` turns this off) |
 | `show` / `list` | Task details / task list |
@@ -254,7 +255,11 @@ Task and item IDs can be shortened: `devtrack step 3 "..."` = `T-0003`, `resolve
 
 - `request --commit` stores a fingerprint of the changes at that moment. `apply` computes it again and **refuses to run if it differs from the approved diff** (`--force` overrides this).
 - It also refuses requests that are not approved, that were already applied, or that were approved for a different branch than the current one.
-- If the commit succeeds but the push fails, this is recorded and shown as an error on the web.
+- If the commit succeeds but the push fails, this is recorded and shown as an error on the web. Running the same `apply` again only repeats the push.
+- Other commits that a push would publish are listed in the request, and the commit does not run if another one is added after approval.
+- If a git hook changes the files or the title/body of the message, nothing is committed or pushed. Hooks that only add trailers (such as `Change-Id`) are fine.
+- New files that may hold passwords or keys (`.env`, `*.pem` and so on) are left out of the diff and the commit unless they are named explicitly.
+- `apply -m` can change the commit message only to one the user wrote in the approval comment as `Commit message: …`, exactly as written.
 
 ## Data layout
 
@@ -271,7 +276,8 @@ The web only reads these files, so it works on static hosting too. Only the CLI 
 
 ## Development
 
+- Tests: `python3 tests/run.py` (1–2 minutes, standard library only; real AIs, GitHub and your records are not touched). To pick suites: `python3 tests/run.py watch cards`
 - Frontend: `web/js/app.js` (views · routing · polling), `web/js/viewers.js` (artifact viewers), `web/js/latex.js` (LaTeX → document preview), `web/js/util.js`, `web/js/i18n.js` (English/Korean page frame), `web/css/app.css`
-- Backend: `devtrack/store.py` (data), `devtrack/cli.py`, `devtrack/server.py`, `devtrack/gitops.py`, `devtrack/demo.py`, `devtrack/latex.py`, `devtrack/pdf.py` (Markdown → PDF), `devtrack/docx.py` (Word → Markdown), `devtrack/models.py` (model and effort per task), `devtrack/manuscript.py` (manuscript snapshots and figures for journal reviews)
+- Backend: `devtrack/store.py` (data), `devtrack/cli.py`, `devtrack/runner.py` (parts of `watch`), `devtrack/runs.py` (long runs), `devtrack/doctor.py` (checks), `devtrack/server.py`, `devtrack/gitops.py`, `devtrack/demo.py`, `devtrack/latex.py`, `devtrack/pdf.py` (Markdown → PDF), `devtrack/docx.py` (Word → Markdown), `devtrack/models.py` (model and effort per task), `devtrack/manuscript.py` (manuscript snapshots and figures for journal reviews)
 - External libraries are vendored in `web/vendor/` at fixed versions (marked 12.0.2, DOMPurify 3.1.6, highlight.js 11.9.0, KaTeX 0.16.11)
 - Documentation comes in pairs — keep them in step: `README.md` / `README.ko.md` and `web/guide.en.md` / `web/guide.md`

@@ -56,6 +56,7 @@ Add the path to your shell startup file so that you — **and Claude** — can r
 echo 'export PATH="$HOME/devtrack/bin:$PATH"' >> ~/.zshrc     # for bash, use ~/.bashrc
 source ~/.zshrc
 devtrack --version                                           # → devtrack 0.1.0
+devtrack doctor                                              # check the setup and what is running (read-only; it tells you how to fix things)
 ```
 
 Records are saved in `~/devtrack/data/` by default. To keep them elsewhere, run `devtrack config data ~/devtrack-data` once.
@@ -322,7 +323,10 @@ devtrack watch --muse        # Muse: runs muse exec --model … (11-3)
   The handoff note is brought up to date automatically, as above.
 - The runner's Claude has no chat window to ask for permissions, so it runs in the `auto` permission mode. To change it, put the option after `--`
   (`devtrack watch --claude -- --permission-mode <mode>`).
-- **If Claude hits a usage limit, the runner continues by itself.** When a run ends because of the 5-hour or weekly usage limit, the runner waits
+- **If a run fails, the runner tries again by itself** — after 1, 5 and 15 minutes, in the same conversation. If it still fails, it stops and records the reason in the task log
+  (the input stays; a new message or restarting the runner picks it up again). Work cut off because the computer or the runner went down also continues when you start the runner again.
+- **After a DevTrack update, runners that are on restart themselves with the new code** (after finishing what they are doing; `--no-reload` turns this off). Runners started before this feature existed need one manual restart — `devtrack doctor` tells you which. If there are several, stop them all before starting them again: while a runner with the old code is on, it stays in charge of the GitHub mailbox.
+- **If Claude or Codex hits a usage limit, the runner continues by itself.** When a run ends because of the 5-hour or weekly usage limit, the runner waits
   until the reset time in the limit message (`resets 3am (America/New_York)`), then runs the same conversation again with an input that says to
   continue the interrupted work. The task log shows `토큰 한도에 걸렸습니다 — 12-08 03:02 쯤 같은 대화로 자동으로 이어 갑니다` (the usage limit was hit; it continues around that time).
   If it cannot read the reset time, it tries again every 30 minutes; if the limit has not cleared after 8 days, it leaves the input unprocessed as before.
@@ -508,6 +512,8 @@ devtrack runs                                  # every active run (runs T-0012 R
 - Inside a Slurm batch script, use `--fg` to watch in the same process: `devtrack run T-0012 --fg -- srun ./model`.
 - Runs that only follow a process or job (`--pid`, `--slurm`) are left alone when the task is cancelled; DevTrack just stops following them. Only **Stop** ends them (`scancel` for Slurm).
 - When you look from another computer or on the static site, a run whose **last check** is much older than its interval is marked "checks have stopped" (the computer that ran it went down or the runner ended).
+  `watch` and waiting mode notice this too and tell the AI with a `[실행 알림]`, so it does not wait forever for a run that died with a reboot.
+- When Slurm does not report a result, the run is not recorded as a success but as **result unknown**. Check the output file to decide.
 - The last few output lines appear on the web, so take care with commands that print secrets.
 
 ### 7-2. Splitting work across other AIs (card board, `devtrack delegate`)
@@ -561,7 +567,10 @@ When Claude reaches a point that needs your check, it shows up in the **Approval
 3. For requests where you pick from a list (e.g. "pick the items to comment on"), only the checked items go ahead.
 
 Safeguard: a commit request **does not run if the actual change differs even slightly from the diff you approved.** If the code changes after your approval, Claude posts a new request.
-The commit holds only the files in the diff. Build outputs (CMake build folders, `.o` files, executables and so on) are left out even when they are not in `.gitignore`, and the request lists them under **Build outputs left out** ([6-2](#/guide/s6-2)).
+The commit holds only the files in the diff. Build outputs (CMake build folders, `.o` files, executables and so on) and new files that may hold passwords or keys (`.env`, `*.pem` and so on) are left out even when they are not in `.gitignore`, and the request lists them under **Files left out** ([6-2](#/guide/s6-2)).
+If there are other commits you have not pushed yet, a push would publish them too, so the request shows how many there are and lists them (the latest 50). If another commit is added after your approval, the commit does not run.
+If a git hook in the repository changes the files or the title/body of the message, nothing is committed or pushed (hooks that only add trailers at the end, such as `Change-Id`, are fine). Other files you had staged stay staged. During a merge, a commit can be requested only after every conflict is resolved and all merged files are included.
+To change the commit message, write `Commit message: your message` in your comment when you approve. The AI can only change it to a message marked this way, exactly as written.
 
 If you want to tell Claude something during the work, write it in the **Message to Claude** box (named after the assigned AI) on the **Progress log** tab of the task detail page and send it. Claude picks it up at its next step.
 After writing, **⌘ + Enter** (Mac) or **Ctrl + Enter** (Windows, Linux) sends it right away.
@@ -837,6 +846,8 @@ Put the following in `~/.claude/settings.json` (if the file already exists, add 
 - **⚠️ Run Claude in a shell where Python 3.7 or later is active (where the `module load` from 10-1 has been done).** Before starting Claude, check that `python3 --version` is 3.7 or later.
   If the hook runs with Python older than 3.7, it **does nothing** and lets the call through, so that it never blocks Claude.
   Then cancelling a task on the web does not stop Claude right away.
+  If you also use a Claude that starts without `module load`, as in VS Code, put the folder of the newer Python in front of the hook's `"command"` (the same goes for Codex's `hooks.json`):
+  `"PATH=\"/opt/cray/pe/python/default/bin:$PATH\" /ccs/home/me/devtrack/bin/devtrack-hook"` — find the folder with `dirname $(which python3)` in a shell where `module load` has been done.
 - If doing this by hand is tedious, you can leave it to Claude on the HPC system — **"Read sections 5-1, 5-4 and 10-3 of `~/devtrack/web/guide.md` and set up DevTrack for this HPC environment"**.
   After the settings change, restart Claude so they take effect.
 
@@ -892,7 +903,7 @@ The Claude waiting in tmux (10-4) picks them up within a few seconds and works o
 
 > **⚠️ Turn it on only while you use the web, and turn it off right after.**
 > A login node is a computer shared by many people, so while the server runs, **other users on the same node** can connect to it too.
-> The DevTrack server has no login (authentication) yet, so someone else could view the records or click approve, commit or delete.
+> Without a web password, someone else could view the records or click approve, commit or delete, so set one first with `devtrack password` (10-7).
 > Do not leave the server running inside tmux.
 
 **① Make Claude wait** — as in 10-4, tell Claude inside tmux "wait for web instructions". Once you do, it keeps waiting.
@@ -1278,7 +1289,7 @@ devtrack watch --muse
   **confirmation request** (also for later messages on a finished task), with the changes attached as a diff. Muse does not commit, so have Claude or Codex apply the change or do it yourself. Files that someone else
   changed during the run may be included.
 - It runs with the task's model and effort, and later messages on the same task continue the same conversation. A model that is not in Muse's list is not run.
-- If a run fails or the runner stops, the input stays, and the runner picks it up when you start it again. Files left by the failed run are added then too.
+- If a run fails, it is tried again after 1, 5 and 15 minutes, like other runners. If the runner was off, it picks the work up when you start it again. Files left by the failed run are added then too.
   If a run started on another computer (login node) and it is not known whether it ended, the runner waits instead of running the input twice. Start the
   runner on that computer, or, once you have checked that it ended, run `devtrack watch --forget-run <task>` and start the runner again.
 - The token equivalent uses Codex's ratios as a **provisional value**, because Muse's price ratios are not known.
@@ -1288,6 +1299,7 @@ devtrack watch --muse
 
 **I gave an instruction on the web, but nothing happens.**
 First look at the notice at the top of the task page (step 6): it tells you whether the assigned AI is waiting, or whether it needs to be woken up and how.
+`devtrack doctor` in a terminal shows runners that are off or on old code, tasks that stopped after repeated failures, and mailbox errors in one place.
 Claude moves only when it is addressed in a conversation. Check that waiting mode ("wait for web instructions") is on and that its VS Code window or terminal is open.
 If it runs in a terminal, also check that it is not waiting at a permission prompt ([Option C](#/guide/s6)).
 Otherwise, say "check devtrack inbox and go ahead" in the Claude chat. For Codex, check that `devtrack watch --codex` is running.
@@ -1307,6 +1319,7 @@ This is static mode ("Static · read-only" at the top right). Paste the message 
 **I updated DevTrack or a skill, but it behaves as before.**
 A Claude conversation that was already open (including one in waiting mode) may still remember the old instructions.
 After updating with `git pull`, **open a new** Claude conversation and, if needed, say "wait for web instructions" again.
+Running `devtrack watch` runners restart themselves, but restart `devtrack serve` yourself, and run `devtrack publish` again for the static web. `devtrack doctor` tells you what you missed.
 
 **`devtrack: command not found`**
 Check the PATH setting from step 3, then reopen the terminal and VS Code.
@@ -1349,7 +1362,7 @@ Set the folder in the settings file with `devtrack config data <records folder>`
 Yes. When a task is created, the language of its title and instruction becomes the task language, and the AI writes steps, logs, issues, artifacts,
 reports and approval requests in it. The records DevTrack writes by itself ("Status: …", "Artifact added: …") are in English for an English task too.
 With the English UI (**EN** at the top), the templates that New task, New slides and so on fill in are English as well. In the terminal, set it with
-`devtrack new … --lang en`.
+`devtrack new … --lang en`. To change the language of an existing task: `devtrack status T-0012 --lang en` (or `ko`).
 
 **Where are the records, and how do I back them up?**
 Everything is in the records folder (see `devtrack config`; default `~/devtrack/data/`). Copying this folder is a backup.
@@ -1381,12 +1394,13 @@ Commands you use yourself:
 | Command | What it does |
 |---|---|
 | `devtrack serve --open` | Open the web dashboard (local) |
+| `devtrack doctor` | Check the setup and what is running: storage, folder permissions, the published pages, runners, mailbox, hooks, skills. Read-only; it shows how to fix each item |
 | `devtrack config` | Show the records folder and the publish folder. Set them with `config data <folder>` · `config publish <folder>`, remove a setting with `--unset` (step 3, 10-1) |
 | `devtrack publish` | Publish as a static website (e.g. the HPC system's public web folder) |
 | `devtrack password` | Set or change the web password (`--status` to check, `--off` to remove, 10-7) |
 | `devtrack note T-0001` | Show a task's handoff note (the AI writes it with `devtrack note T-0001 -`, `--template` for the outline) — other tasks read it first with `devtrack show T-0001 --brief` |
 | `devtrack mailbox <owner>/<repo>` | Turn on the mailbox that receives the static web's 'Send as a GitHub issue' (status without arguments, `--check` to check now, `--off` to turn off, 10-8) |
-| `devtrack list` · `devtrack show T-0001` | View the task list · a task's details in the terminal |
+| `devtrack list` · `devtrack show T-0001` | View the task list · a task's details in the terminal (`show` shortens long notes and artifact lists — `--full` shows everything, `-n 30` sets the number of log lines) |
 | `devtrack group T-0001` | Show artifact groups — `group T-0001 F-3 F-4 F-5` puts F-4 · F-5 under F-3, `--release F-4` takes one out, `--auto` groups earlier artifacts under their reports (`--all --auto` for every task, `--redo` regroups automatic groups, step 7) |
 | `devtrack paper T-0005` | Rebuild a paper task's manuscript folder (`tasks/T-0005/paper`) and check for missing figures (9. Paper writing) |
 | `devtrack doc T-0010` | Path of the document a task is about (manuscript under review, manuscript folder, original under review, in that order; `--all` lists every candidate) |

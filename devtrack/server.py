@@ -23,10 +23,12 @@ API
 """
 
 import http.server
+import ipaddress
 import json
 import os
 import posixpath
 import re
+import socket
 import socketserver
 import sys
 import threading
@@ -48,6 +50,19 @@ TEXT_TYPES = {
 }
 
 MAX_BODY = 1 << 20
+LOCAL_NAMES = ("localhost", "127.0.0.1", "::1")
+
+
+def clean_path(raw):
+    """요청 주소 → 정리한 경로 (퍼센트 풀기 · ./ · ../ 정리). 어디에서든 이것으로만 판단한다 — 비밀번호 검사와 파일 찾기가
+    서로 다른 경로를 보면 `/./data/…` · `/%64ata/…` 로 비밀번호를 지나친다."""
+    p = posixpath.normpath("/" + urllib.parse.unquote(urllib.parse.urlsplit(raw).path).lstrip("/"))
+    return p
+
+
+def host_name(value):
+    """Host 머리말 · 주소의 호스트 부분 (포트 · [] 를 떼고 소문자로)."""
+    return (urllib.parse.urlsplit("//" + (value or "").strip()).hostname or "").lower()
 
 
 class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -63,7 +78,13 @@ def _error(e):
     return out
 
 
-def make_handler(store, web_root, verbose=False):
+NOT_HERE = {"error": "이 서버의 화면에서 온 요청이 아니라 받지 않습니다 — serve 가 알려 준 주소로 여세요",
+            "error_en": "Refused: the request did not come from this server's own page — open the address printed by serve"}
+
+
+def make_handler(store, web_root, verbose=False, host="127.0.0.1"):
+    names = {host_name(host)} - {""}
+    wide = host in ("", "0.0.0.0", "::")  # 모든 주소로 열었으면 이 컴퓨터의 IP · 이름도
     data_root = store.root
     write_lock = threading.Lock()
 
@@ -75,8 +96,7 @@ def make_handler(store, web_root, verbose=False):
 
         # ------------------------------------------------------------ 정적 파일
         def translate_path(self, path):
-            p = urllib.parse.urlsplit(path).path
-            p = posixpath.normpath(urllib.parse.unquote(p))
+            p = clean_path(path)
             if p == "/data" or p.startswith("/data/"):
                 base, rel = data_root, p[len("/data"):]
             else:
@@ -92,8 +112,32 @@ def make_handler(store, web_root, verbose=False):
                 return False  # 망가진 설정 — 풀린 채로 두지 않고 막는다 (devtrack password 로 다시 정하면 열림)
             return not auth or access.cookie_ok(self.headers.get("Cookie"), auth)
 
+        def _host_ok(self):
+            """이 서버를 부르는 이름인가 — 이 컴퓨터(로컬 주소 · ssh 터널, 포트는 무엇이든)나 --host 로 연 이름 · IP 주소만.
+            다른 사이트가 자기 도메인을 이 컴퓨터 주소로 돌려 놓고(DNS rebinding) 기록을 읽거나 지시하는 것을 막는다."""
+            name = host_name(self.headers.get("Host"))
+            if name in LOCAL_NAMES or name in names:
+                return True
+            if not wide:
+                return False
+            try:
+                ipaddress.ip_address(name)
+                return True
+            except ValueError:
+                return name.split(".")[0] == socket.gethostname().split(".")[0].lower()
+
+        def _own_page(self):
+            """쓰기 요청이 이 화면에서 왔는가. 다른 사이트의 페이지는 브라우저가 Origin 을 붙이고, JSON 으로는 허락 없이 보내지 못한다."""
+            origin = self.headers.get("Origin")
+            if origin and urllib.parse.urlsplit(origin).netloc.lower() != (self.headers.get("Host") or "").strip().lower():
+                return False
+            return (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() == "application/json"
+
         def send_head(self):  # GET · HEAD 의 정적 파일 — data/ 는 비밀번호를 넣은 브라우저만
-            p = urllib.parse.urlsplit(self.path).path
+            p = clean_path(self.path)
+            if not self._host_ok():
+                self.send_error(403, "Unknown host")
+                return None
             if (p == "/data" or p.startswith("/data/")) and not self._authorized():
                 self.send_error(403, "Password required")
                 return None
@@ -111,12 +155,16 @@ def make_handler(store, web_root, verbose=False):
             return super().guess_type(path)
 
         def end_headers(self):
-            if self.path.startswith(("/data/", "/api/")):
+            p = clean_path(getattr(self, "path", "/"))  # 요청 줄이 깨졌으면 path 가 없다
+            if p.startswith(("/data/", "/api/")):
                 self.send_header("Cache-Control", "no-store")
             else:  # 웹 화면 파일: 매번 변경 여부를 확인 (업데이트 후 예전 화면이 남지 않게, 바뀌지 않았으면 304)
                 self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Content-Type-Options", "nosniff")
-            if re.search(r"/cards/[^/]+/files/", urllib.parse.unquote(self.path)):  # 카드의 일꾼이 만든 파일 — 언제나 내려받기
+            if p.startswith("/data/") and p.lower().endswith((".html", ".htm", ".svg", ".xhtml", ".xml")):
+                # 결과물 HTML · SVG 를 새 탭에서 열어도 이 화면 · 쓰기 API 와 다른 출처로 — 결과물 속 스크립트가 승인 · 지시를 못 하게
+                self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads")
+            if re.search(r"/cards/[^/]+/files/", p):  # 카드의 일꾼이 만든 파일 — 언제나 내려받기
                 self.send_header("Content-Disposition", "attachment")
             super().end_headers()
 
@@ -126,7 +174,9 @@ def make_handler(store, web_root, verbose=False):
 
         # ------------------------------------------------------------ API
         def do_GET(self):
-            path = urllib.parse.urlsplit(self.path).path
+            path = clean_path(self.path)
+            if not self._host_ok():
+                return self._json(NOT_HERE, 403)
             if path == "/auth.json":
                 try:
                     auth = store.auth()
@@ -149,7 +199,9 @@ def make_handler(store, web_root, verbose=False):
             return super().do_GET()
 
         def do_POST(self):
-            path = urllib.parse.urlsplit(self.path).path.rstrip("/")
+            path = clean_path(self.path)
+            if not self._host_ok() or not self._own_page():
+                return self._json(NOT_HERE, 403)
             if not self._authorized():
                 return self._json({"error": "비밀번호가 필요합니다 — 화면을 새로고침해 비밀번호를 넣으세요",
                                    "error_en": "A password is needed — reload the page and enter it"}, 403)
@@ -256,8 +308,12 @@ def make_handler(store, web_root, verbose=False):
                 return self._json({"error": "not found"}, 404)
             except DevTrackError as e:
                 return self._json(_error(e), 400)
-            except ValueError:
+            except (ValueError, TypeError, AttributeError) as e:  # JSON 이 아니거나, 글이 올 자리에 다른 것이 옴
+                sys.stderr.write("[devtrack] 잘못된 요청 {}: {}: {}\n".format(path, type(e).__name__, e))
                 return self._json({"error": "잘못된 요청 본문 (JSON)", "error_en": "Invalid request body (JSON)"}, 400)
+            except OSError as e:  # 디스크 · 할당량이 가득 참 등 — 응답 없이 끊으면 화면은 까닭을 모른다
+                return self._json({"error": "기록을 저장하지 못했습니다: {}".format(e.strerror or e),
+                                   "error_en": "Could not save the record: {}".format(e.strerror or e)}, 500)
 
         def _body(self):
             n = int(self.headers.get("Content-Length") or 0)
@@ -286,7 +342,7 @@ def _need(field):
 
 def serve(store, web_root, host="127.0.0.1", port=8765, open_browser=False, verbose=False):
     store.ensure()
-    httpd = _Server((host, port), make_handler(store, web_root, verbose=verbose))
+    httpd = _Server((host, port), make_handler(store, web_root, verbose=verbose, host=host))
     url = "http://{}:{}/".format("localhost" if host in ("127.0.0.1", "0.0.0.0", "") else host, port)
     sys.stderr.write("DevTrack 서버 실행 중: {}\n  데이터: {}\n  종료: Ctrl+C\n".format(url, store.root))
     try:
@@ -296,8 +352,11 @@ def serve(store, web_root, host="127.0.0.1", port=8765, open_browser=False, verb
         sys.stderr.write("  ⚠ {} — 고칠 때까지 기록을 열지 않습니다.\n".format(e))
     if locked:
         sys.stderr.write("  웹 비밀번호: 켜짐 (devtrack password)\n")
-    elif host not in ("127.0.0.1", "localhost", "::1"):
+    elif host not in LOCAL_NAMES:
         sys.stderr.write("  ⚠ 웹 비밀번호가 없으므로 신뢰할 수 있는 네트워크에서만 외부 바인딩하세요 (devtrack password).\n")
+    else:
+        sys.stderr.write("  ⚠ 웹 비밀번호 없음 — 여럿이 쓰는 컴퓨터(로그인 노드)면 다른 사용자도 이 포트로 기록을 보고 지시할 수 있습니다 "
+                         "(정하기: devtrack password).\n")
     if open_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:

@@ -542,7 +542,8 @@ def _recorded(mode, rows, since=None):
                                     first=ts, last=ts, tasks=1, model=model, effort=effort)
         for k in ("calls", "weighted", "input", "cache_write", "cache_read", "output"):
             rec[k] += u.get(k) or 0
-        rec["max_ctx"] = max(rec["max_ctx"], u.get("ctx") or 0)
+        if mode != "card":  # 카드의 ctx 는 대화 하나의 입력을 모두 더한 것 — 한 번에 읽은 크기가 아니다 (0 = 모름)
+            rec["max_ctx"] = max(rec["max_ctx"], u.get("ctx") or 0)
         rec["last"] = ts
     for rec in found.values():
         rec["weighted"] = round(rec["weighted"])

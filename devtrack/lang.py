@@ -14,18 +14,24 @@ _HANGUL = re.compile("[ᄀ-ᇿ㄰-㆏가-힣]")
 _EN_WORD = re.compile(r"^[(\"'“‘\[]*[A-Za-z]+(?:'[A-Za-z]+)?[)\"'”’\],.;:!?]*$")
 
 
+_QUOTED = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`|\"[^\"\n]*\"|“[^”\n]*”|「[^」\n]*」|^\s*>.*$", re.S | re.M)
+
+
 def detect(text):
     """글의 언어 — 낱말로 센다: 한글이 든 낱말 vs 영어 낱말 (파일 이름 · 코드 · 숫자 · T-0005 같은 것은 세지 않음).
-    한국어 낱말이 영어 낱말의 절반을 넘으면 'ko', 아니면 'en' (낱말이 없으면 'ko')."""
-    ko = en = 0
-    for tok in (text or "").split():
-        if _HANGUL.search(tok):
-            ko += 1
-        elif _EN_WORD.match(tok):
-            en += 1
-    if not ko and not en:
-        return "ko"
-    return "ko" if ko * 2 > en else "en"
+    따옴표 · 코드 밖에 한글 낱말이 둘 이상이면 'ko' — 한국어로 부탁하면서 영어 이름을 많이 쓰거나 영어 글을 붙여 넣는 일이 흔하다
+    ('Omega PR 741 리뷰해주세요' 가 영어로 잡혀 기록 전체가 영어가 됐다). 아니면 한국어 낱말이 영어 낱말의 절반을 넘으면 'ko'
+    (낱말이 없으면 'ko')."""
+    for part in (_QUOTED.sub(" ", text or ""), text or ""):  # 따옴표 · 코드 밖을 보고, 거기 낱말이 없으면 전체로
+        ko = en = 0
+        for tok in part.split():
+            if _HANGUL.search(tok):
+                ko += 1
+            elif _EN_WORD.match(tok):
+                en += 1
+        if ko or en:
+            return "ko" if ko >= 2 or ko * 2 > en else "en"
+    return "ko"
 
 
 def task_lang(t):
@@ -68,7 +74,51 @@ def _st(s):
     return _STATUS.get(s, s)
 
 
+def _again(v):
+    """실행기가 실패한 뒤 어떻게 하는지 (runner.Unfinished.after) → 영어"""
+    for rx, en in ((r"다시 해도 같으므로 멈춥니다\..*", "stopped, since trying again would fail the same way. Fix it, then send a message or restart the runner to continue"),
+                   (r"실행기를 다시 켜면 이어서 합니다", "it continues when the runner is started again"),
+                   (r"(\S+?)(분|초) 뒤 이어서 다시 합니다 \((\d+/\d+)\)", "trying again in {0} {1} ({2})"),
+                   (r"(\d+)번 다시 해도 안 되어 멈춥니다\..*", "stopped after {0} more attempts. Send a message or restart the runner to continue")):
+        m = re.match(rx + "$", v)
+        if m:
+            return en.format(*[{"분": "min", "초": "s"}.get(x, x) for x in m.groups()])
+    return v
+
+
+def _why(v):
+    """'종료 코드 1' · '띄우지 못함' 처럼 실행이 실패한 까닭 → 영어"""
+    v = v.replace("종료 코드 ", "exit code ")
+    return {"띄우지 못함": "could not be started", "실패": "failed"}.get(v, v)
+
+
 EN_LOG = [
+    (r"대상 저장소: (.*)", "Repository: {}"),
+    (r"작업 언어: (.*)", lambda g: "Task language: {}".format({"한국어": "Korean", "영어": "English"}.get(g[0], g[0]))),
+    (r"(\S+) 실행 요약", lambda g: "{} run summary".format(g[0])),
+    (r"(\S+) 실행이 실패했습니다 \((.*?)\) — (.*)", lambda g: "{} run failed ({}) — {}".format(g[0], _why(g[1]), _again(g[2]))),
+    (r"(\S+) 실행이 끝났지만 작업이 아직 '대기' 상태입니다 — 시작하지 못한 것 같습니다",
+     lambda g: "The {} run ended but the task is still queued — it does not seem to have started".format(g[0])),
+    (r"작업이 (취소되어|완료로 처리되어) (\S+) 실행을 중단했습니다",
+     lambda g: "Stopped the {} run: the task was {}".format(g[1], "cancelled" if g[0] == "취소되어" else "marked done")),
+    (r"실행기가 꺼져 (\S+) 실행을 멈췄습니다 — 다시 켜면 이어서 합니다",
+     lambda g: "The runner was turned off, so the {} run stopped — it continues when the runner is started again".format(g[0])),
+    (r"이전 (\S+) 대화를 이어 가지 못해 새 대화로 실행합니다", lambda g: "Could not continue the previous {} conversation — running in a new one".format(g[0])),
+    (r"(\S+) 이\(가\) 토큰 한도에 걸렸습니다 — (.+) 쯤 (같은 대화로|다시 실행해) 자동으로 이어 갑니다",
+     lambda g: "{} hit its token limit — continuing by itself around {} ({})".format(
+         g[0], g[1], "same conversation" if g[2] == "같은 대화로" else "running again")),
+    (r"토큰 한도 리셋 시각이 지나 (\S+) 실행을 (같은 대화로|다시) 이어 갑니다",
+     lambda g: "The token limit has reset — continuing the {} run{}".format(g[0], " in the same conversation" if g[1] == "같은 대화로" else "")),
+    (r"토큰 한도가 (\d+)일 넘게 풀리지 않아 자동 재개를 멈춥니다",
+     lambda g: "The token limit has not reset for over {} days — no longer continuing by itself".format(g[0])),
+    (r"결과물로 올리지 못한 파일 (\d+)개", lambda g: "Files that could not be added as artifacts: {}".format(g[0])),
+    (r"끝났는지 모르던 Muse 실행\((.*)\)을 놓아 줌 — 다음에 실행기를 켜면 새로 실행합니다",
+     lambda g: "Let go of the Muse run on {} whose end was unknown — it runs afresh when the runner is started".format(g[0])),
+    (r"작업 폴더가 바뀌어 지난 실행이 남긴 파일은 올리지 않습니다",
+     lambda g: "The working folder changed, so files left by the last run are not added"),
+    (r"결과물 폴더가 없어졌거나 링크로 바뀌어 결과물을 올리지 않았습니다",
+     lambda g: "The output folder is gone or became a link, so no artifacts were added"),
+    (r"리뷰 리포트 PDF 변환 실패", lambda g: "Could not make a PDF of the review report"),
     (r"사용자가 새 작업을 지시했습니다", lambda g: "The user created this task"),
     (r"(.+) 이\(가\) (.+) 에게 맡긴 작업입니다", lambda g: "{} handed this task to {}".format(g[0], g[1])),
     (r"작업을 시작했습니다", lambda g: "Started the task"),
@@ -152,13 +202,16 @@ EN_LOG = [
     (r"승인 요청: (.*)", lambda g: "Approval requested: {}".format(g[0])),
     (r"(승인|거절|수정 요청): (.*?)(?: \(선택: (.*)\))?",
      lambda g: "{}: {}{}".format(_DECISION[g[0]], g[1], " (selected: {})".format(g[2]) if g[2] else "")),
+    (r"승인한 변경과 다른 내용을 커밋함 \(--force\) — 실제 변경 (F-\d+)",
+     lambda g: "Committed something other than the approved changes (--force) — what was committed: {}".format(g[0])),
     (r"커밋 완료, 푸시 실패: (.*) \((\w+)\)", lambda g: "Committed, push failed: {} ({})".format(g[0], g[1])),
     (r"커밋( 및 푸시)? 완료: (.*) \((\w+)\)",
      lambda g: "Committed{}: {} ({})".format(" and pushed" if g[0] else "", g[1], g[2])),
 ]
 _EN_LOG = [(re.compile("^" + p + "$", re.S), f) for p, f in EN_LOG]
 _EN_DETAIL = [("- 정의되지 않은 인용: ", "- Undefined citations: "), ("- 정의되지 않은 참조: ", "- Undefined references: "),
-              ("빌드 결과물 제외: ", "Build outputs left out: ")]
+              ("메모에서 빠진 것: ", "Missing from the note: "), ("종료 코드 ", "exit code "), ("예전 폴더: ", "Old folder: "),
+              ("diff 에서 뺀 파일: ", "Left out of the diff: "), ("빌드 결과물 제외: ", "Build outputs left out: ")]
 
 
 def en_log(message):

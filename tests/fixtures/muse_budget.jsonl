@@ -1,0 +1,2 @@
+{"payload_type": "run.usage", "payload": {"models": [{"model": "muse-spark-1.3", "input_tokens": 31795, "cached_tokens": 0, "output_tokens": 146, "reasoning_tokens": 72, "calls": 1}], "calls": 1, "allowance": {"tier": null, "window": {"used_percent": 1, "resets_at_ms": 1797988790000}, "weekly": {"used_percent": 19, "resets_at_ms": 1798416000000}, "as_of_ms": 1797970794215, "source": "stream"}}}
+{"payload_type": "run.terminal.failed", "payload": {"terminal": "failed", "text": "", "reason": "model did not reach a terminal state within 1 step(s)"}}

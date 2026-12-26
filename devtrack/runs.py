@@ -15,8 +15,10 @@ inbox --wait · watch 를 깨우고, devtrack run 을 기다리던 AI 에게는 
 실행 기록은 작업의 runs 목록 (Store.add_run · run_update), 기록 문구는 작업 언어로 여기서 쓴다 (TEXT).
 """
 
+import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -25,7 +27,7 @@ import subprocess
 import sys
 import time
 
-from . import DevTrackError, lang as _lang
+from . import DevTrackError, TaskMissing, aicli, lang as _lang
 
 ACTIVE = ("starting", "running", "stalled")
 FINAL = ("done", "failed", "stopped", "lost")
@@ -37,8 +39,11 @@ TAIL_LINES = 20        # 실행 기록에 남기는 마지막 출력 줄 수 (�
 LINE_MAX = 300
 RUNNER = "DevTrack"    # 실행기가 남기는 기록의 작성자
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "devtrack")
-SLURM_FAIL = ("FAILED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE")
+SLURM_GOING = ("PENDING", "RUNNING", "COMPLETING", "CONFIGURING", "REQUEUED", "RESIZING", "SUSPENDED", "SIGNALING", "STAGE_OUT", "STOPPED")
 STOP_GRACE = 10        # 초: SIGTERM 뒤 SIGKILL 까지
+SAVE_HOURS = 12        # 끝을 기록하지 못하면(용량 초과 · 파일시스템 장애) 이만큼 되풀이한다
+SILENT_MIN = 15 * 60   # 초: 다른 컴퓨터의 실행기는 적어도 이만큼 소식이 없어야 끊긴 것으로 본다
+BIG_LOG = 200 << 20    # 기록 폴더(용량 제한이 있는 곳일 수 있음)에 둔 출력이 이보다 커지면 한 번 알린다
 
 TEXT = {
     "ko": {
@@ -63,8 +68,11 @@ TEXT = {
         "lost": "실행 감시 끊김 {label}: 실행기(PID {runner})가 없어졌습니다 — {state}",
         "lost_alive": "프로세스 {pid} 는 아직 실행 중 (진행 기록은 멈춤)", "lost_gone": "프로세스도 끝남 (결과는 로그로 확인)",
         "lost_unknown": "결과는 로그로 확인",
+        "silent": "실행 감시 끊김 {label}: {host} 의 실행기가 {dur} 동안 소식이 없습니다 — 그 컴퓨터가 꺼졌거나 다시 켜졌을 수 있습니다 (결과는 로그로 확인)",
+        "slurm_lost": "실행 결과를 모름 {label}: Slurm 작업 {job} 이(가) 대기열에서 빠졌지만 sacct 에서 끝난 상태를 찾지 못했습니다 — sacct -j {job} 로 확인",
+        "big_log": "실행 출력이 {size} 를 넘었습니다 {label}: {path} — 기록 폴더의 용량을 씁니다. 다음부터는 --log 로 다른 곳에 두세요",
         "exit": "종료 코드 {code}", "signal": "신호 {sig} 로 끝남", "exit_unknown": "끝남 (종료 코드는 알 수 없음)",
-        "slurm_end": "Slurm {state}{code}", "slurm_unknown": "Slurm 대기열에서 빠짐 (결과는 sacct 로 확인)",
+        "slurm_end": "Slurm {state}{code}",
         "lines": " · 출력 {n}줄",
         "why_user": "{who} 의 중지 요청", "why_cancel": "작업이 취소됨", "why_completed": "사용자가 작업을 완료로 처리함",
         "why_signal": "실행기가 중단됨", "why_slurm": "Slurm 에서 취소됨",
@@ -94,8 +102,11 @@ TEXT = {
         "lost": "Lost track of run {label}: the runner (PID {runner}) is gone — {state}",
         "lost_alive": "process {pid} is still running (progress is no longer recorded)",
         "lost_gone": "the process has ended too (check the log)", "lost_unknown": "check the log",
+        "silent": "Lost track of run {label}: no word from its runner on {host} for {dur} — that computer may be down or was restarted (check the log)",
+        "slurm_lost": "Result unknown {label}: Slurm job {job} left the queue but sacct shows no final state — check with sacct -j {job}",
+        "big_log": "Run output is over {size} {label}: {path} — it uses the records folder's quota. Next time put it elsewhere with --log",
         "exit": "exit code {code}", "signal": "ended by signal {sig}", "exit_unknown": "ended (exit code unknown)",
-        "slurm_end": "Slurm {state}{code}", "slurm_unknown": "left the Slurm queue (check sacct)",
+        "slurm_end": "Slurm {state}{code}",
         "lines": " · {n} output lines",
         "why_user": "stop requested by {who}", "why_cancel": "the task was cancelled",
         "why_completed": "the user marked the task done", "why_signal": "the runner was interrupted",
@@ -163,7 +174,28 @@ def pid_alive(pid):
     except (ProcessLookupError, ValueError, TypeError):
         return False
     except OSError:
+        pass
+    try:  # 끝났지만 부모가 아직 거두지 않은 것(좀비)은 번호만 남아 있다 — 살아 있다고 보면 끝없이 기다린다
+        with open("/proc/{}/stat".format(int(pid)), encoding="utf-8", errors="replace") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+    except (OSError, IndexError):
         return True
+
+
+def same_process(pid, started):
+    """그때 그 프로세스가 아직 살아 있는가. started: 번호와 함께 적어 둔 시작 시각(_started) — 다르면 번호를 다른 프로그램이 다시 쓴 것이다.
+    적지 못했으면(리눅스가 아님 · 예전 기록) 번호만 본다."""
+    return bool(pid) and pid_alive(pid) and (not started or started == _started(pid))
+
+
+def signal_same(pid, started, sig, group=False):
+    """그때 그 프로세스일 때만 신호를 보낸다 → 보냈는지. 신호마다 바로 앞에서 다시 본다 — 기다리는 사이에 끝나고 번호가 다시 쓰였을 수 있다."""
+    if not same_process(pid, started):
+        return False
+    try:
+        (os.killpg if group else os.kill)(int(pid), sig)
+    except OSError:
+        return False
     return True
 
 
@@ -342,7 +374,7 @@ def _cmd(argv, timeout=30):
 
 
 def slurm_state(job):
-    """{"state", "reason", "nodes", "name"} — 대기열에 없으면 None, squeue 를 쓰지 못하면 'unknown'."""
+    """{"state", "reason", "nodes", "name"} — 대기열에 없으면 None, squeue 를 쓰지 못하면 'unknown'. 작업 배열이면 도는 것을 먼저."""
     r = _cmd(["squeue", "-h", "-j", str(job), "-o", "%T|%r|%N|%j"])
     if r is None:
         return "unknown"
@@ -351,21 +383,24 @@ def slurm_state(job):
     lines = [x for x in (r.stdout or "").splitlines() if x.strip()]
     if not lines:
         return None
-    f = (lines[0].split("|") + ["", "", "", ""])[:4]
+    line = next((x for x in lines if x.startswith("RUNNING|")), lines[0])
+    f = (line.split("|") + ["", "", "", ""])[:4]
     return {"state": f[0].strip(), "reason": f[1].strip(), "nodes": f[2].strip(), "name": f[3].strip()}
 
 
 def slurm_final(job):
-    """(상태, 종료 코드) — sacct 를 쓰지 못하면 (None, None)."""
+    """(끝난 상태, 종료 코드) — sacct 를 쓰지 못하거나 아직 끝난 상태가 아니면(대기열에서 막 빠지면 sacct 는 잠깐 RUNNING) (None, None).
+    작업 배열처럼 여러 줄이면 가장 나쁜 것: 실패 > 취소 > 끝남."""
     r = _cmd(["sacct", "-n", "-X", "-P", "-j", str(job), "-o", "State,ExitCode"])
     if r is None or r.returncode != 0:
         return None, None
+    rows = []
     for line in (r.stdout or "").splitlines():
         f = line.strip().split("|")
-        if f and f[0].strip():
-            code = f[1].split(":")[0] if len(f) > 1 and f[1] else None
-            return f[0].split()[0], code
-    return None, None
+        if f[0].strip():
+            rows.append((f[0].split()[0].rstrip("+"), f[1].split(":")[0] if len(f) > 1 and f[1] else None))
+    rows.sort(key=lambda x: 0 if x[0] in SLURM_GOING else 3 if x[0] == "COMPLETED" else 2 if x[0].startswith("CANCEL") else 1)
+    return rows[0] if rows and rows[0][0] not in SLURM_GOING else (None, None)
 
 
 def slurm_stdout(job):
@@ -411,11 +446,12 @@ def prepare(command=None, pid=None, job=None, name=None, every=None, stall=None,
             info.update(mode="process", argv=list(command), command=" ".join(shlex.quote(c) for c in command))
         info["name"] = name or short(info["command"], 40)
     elif pid:
-        if not pid_alive(pid):
-            raise DevTrackError("PID {} 프로세스가 없습니다 (이 컴퓨터에서 따라갈 수 있는 프로세스만)".format(pid))
+        born = _started(pid)  # 이름을 묻기 전에 — 이 뒤로는 번호가 아니라 이 프로세스를 따라간다
         r = _cmd(["ps", "-o", "command=", "-p", str(pid)])
+        if not same_process(pid, born):
+            raise DevTrackError("PID {} 프로세스가 없습니다 (이 컴퓨터에서 따라갈 수 있는 프로세스만)".format(pid))
         cmdline = (r.stdout or "").strip() if r is not None and r.returncode == 0 else ""
-        info.update(mode="pid", pid=int(pid), command=cmdline or "PID {}".format(pid))
+        info.update(mode="pid", pid=int(pid), pid_started=born, command=cmdline or "PID {}".format(pid))
         info["name"] = name or short(os.path.basename(cmdline.split()[0]) if cmdline else "PID {}".format(pid), 40)
     else:
         if not shutil.which("squeue"):
@@ -447,32 +483,59 @@ def start_message(run, en):
         label=label(run), what=what, every=fmt_dur(run["every"], en), stall=fmt_dur(run["stall"], en))
 
 
+def _run_dir(store, tid):
+    """실행 출력을 두는 폴더 — 기록 폴더가 웹에 공개되는 곳이어도 출력은 이 계정만 읽게 한다 (0700)."""
+    base = os.path.join(store.root, ".agent", "runs")
+    os.makedirs(os.path.join(base, tid), exist_ok=True)
+    try:
+        if os.stat(base).st_mode & 0o077:
+            os.chmod(base, 0o700)
+    except OSError:
+        pass
+    return os.path.join(base, tid)
+
+
+def detach():
+    """실행기를 띄운 쪽의 자식에서 떼어 낸다 (fork 하고 부모는 끝냄 → init 이 거둠). 새 세션만으로는 모자란다: Claude Code 는
+    백그라운드 명령을 멈출 때 자손 프로세스를 따라가며 모두 끝내, 기다리던 devtrack run 과 함께 실행까지 죽었다."""
+    if os.environ.pop(DETACH_ENV, None) and hasattr(os, "fork") and os.fork():
+        os._exit(0)
+
+
 def spawn(store, tid, rid, wait_start=20):
-    """실행기를 떼어 내어(새 세션) 띄운다 — 띄운 쪽(AI 의 셸 · 대화)이 끝나도 실행과 확인은 계속된다."""
+    """실행기를 떼어 내어(새 세션 · detach) 띄운다 — 띄운 쪽(AI 의 셸 · 대화)이 끝나거나 멈춰도 실행과 확인은 계속된다."""
     t = store.load(tid)
     run = find_run(t, rid)
-    run_dir = os.path.join(store.root, ".agent", "runs", t["id"])
-    os.makedirs(run_dir, exist_ok=True)
+    run_dir = _run_dir(store, t["id"])
     runner_log = os.path.join(run_dir, rid + ".runner.log")
     env = dict(os.environ, DEVTRACK_DATA=store.root)
+    env[DETACH_ENV] = "1"
     if store.publish_dir:
         env["DEVTRACK_PUBLISH_DIR"] = store.publish_dir
-    with open(runner_log, "ab") as out:
-        p = subprocess.Popen([sys.executable, BIN, "run", t["id"], "--runner", rid], stdin=subprocess.DEVNULL,
-                             stdout=out, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True,
-                             cwd=run.get("cwd") or store.root, env=env)
-    deadline = time.time() + wait_start
-    while time.time() < deadline:
-        run = find_run(store.load(tid), rid)
-        if run["status"] != "starting":
-            return run
-        if p.poll() is not None:
-            break
-        time.sleep(0.1)
-    if p.poll() is not None:
-        run = find_run(store.load(tid), rid)
-        if run["status"] != "starting":
-            return run
+    seen, held = os.pipe()  # 떼어 낸 실행기는 자식이 아니라 끝난 것을 알 수 없다 — 실행기가 끝나면 이 파이프가 닫힌다
+    try:
+        try:
+            with open(runner_log, "ab") as out:
+                p = subprocess.Popen([sys.executable, BIN, "run", t["id"], "--runner", rid], stdin=subprocess.DEVNULL,
+                                     stdout=out, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True,
+                                     pass_fds=(held,), cwd=run.get("cwd") or store.root, env=env)
+        finally:
+            os.close(held)
+        deadline, gone = time.time() + wait_start, False
+        while time.time() < deadline and not gone:
+            gone = bool(select.select([seen], [], [], 0.1)[0])  # 먼저 본다 — 끝을 본 뒤에 읽어야 마지막 기록을 놓치지 않는다
+            try:
+                run = find_run(store.load(tid), rid)
+            except (OSError, ValueError):
+                continue
+            if run["status"] != "starting":
+                break
+    finally:
+        os.close(seen)
+    p.wait()  # 갈라진 부모는 바로 끝난다
+    if run["status"] != "starting":
+        return run
+    if gone:
         tail = read_tail(runner_log, 6)[0]
         en = _lang.task_lang(t) == "en"
         store.run_update(tid, rid, fields={"status": "failed", "ended_at": _now()},
@@ -485,6 +548,11 @@ def spawn(store, tid, rid, wait_start=20):
 def _now():
     from .store import now
     return now()
+
+
+def _started(pid):
+    from .store import _pid_started
+    return _pid_started(pid)
 
 
 def who_name(who, en=False):
@@ -525,6 +593,7 @@ class Monitor(object):
         self.growth = None
         self.watch = [[p, path_stamp(p)] for p in r.get("watch") or []]
         self.pid, self.child = r.get("pid"), None
+        self.born = r.get("pid_started")  # 따라가는 프로세스가 시작한 때 (등록할 때 적음) — 번호가 같아도 이것이 다르면 다른 프로그램이다
         self.stop_reason, self.stop_by, self.signal = None, None, None
         self.t0 = time.time()
         self.last_activity = self.last_output = self.t0
@@ -533,6 +602,7 @@ class Monitor(object):
         self.out_since_check = False
         self.last_check = self.t0
         self.stalled_since = None
+        self.gone_since, self.big = None, False
         self.slurm = r.get("slurm") if isinstance(r.get("slurm"), dict) else None
         self.running_since = None if self.mode == "slurm" else self.t0
         self.queued_since = self.t0
@@ -540,10 +610,10 @@ class Monitor(object):
 
     # -------------------------------------------------------------- 시작
     def begin(self):
-        runner = {"pid": os.getpid(), "host": socket.gethostname(), **space_info()}
+        runner = {"pid": os.getpid(), "host": socket.gethostname(), "started": _started(os.getpid()), **space_info()}
         if self.mode == "process":
             if not self.log_path:
-                self.log_path = os.path.join(self.store.root, ".agent", "runs", self.tid, self.rid + ".log")
+                self.log_path = os.path.join(_run_dir(self.store, self.tid), self.rid + ".log")
             env = dict(os.environ, DEVTRACK_TASK=self.tid, DEVTRACK_RUN=self.rid)
             env.setdefault("PYTHONUNBUFFERED", "1")  # 파이썬 프로그램의 출력이 버퍼에 묶여 '멈춤' 으로 보이지 않게
             argv = self.run.get("argv") or [shutil.which("bash") or "/bin/sh", "-c", self.run["shell"]]
@@ -558,21 +628,40 @@ class Monitor(object):
                 if self.run.get("card"):  # 실행 기록보다 먼저 — 맡긴 쪽(cards.launch)이 실행 기록을 보고 카드를 읽는다
                     from . import cards
                     cards.start_failed(self.store, self.tid, self.run, e)
-                self.store.run_update(self.tid, self.rid, fields={"status": "failed", "ended_at": _now(),
-                                                                  "runner": runner},
-                                      log={"message": self.W["start_fail"].format(label=self.label, err=e),
+                self._save(fields={"status": "failed", "ended_at": _now(), "runner": runner},
+                           log={"message": self.W["start_fail"].format(label=self.label, err=e),
                                            "kind": "error", "event": "failed"})
                 return False
             self.pid = self.child.pid
             self.growth = Growth(self.log_path, from_start=True)
-            self.store.run_update(self.tid, self.rid, fields={"status": "running", "pid": self.pid, "runner": runner,
-                                                              "log_file": self.log_path, "checked_at": _now()})
+            self._save(fields={"status": "running", "pid": self.pid, "pid_started": _started(self.pid), "runner": runner,
+                               "log_file": self.log_path, "checked_at": _now()})
         else:
             if self.log_path:
                 self.growth = Growth(self.log_path)
-            self.store.run_update(self.tid, self.rid, fields={"status": "running", "runner": runner,
-                                                              "log_file": self.log_path, "checked_at": _now()})
+            if self.pid and not self.born:  # 예전 devtrack 이 등록한 실행
+                self.born = _started(self.pid)
+            self._save(fields={"status": "running", "runner": runner, "pid_started": self.born,
+                               "log_file": self.log_path, "checked_at": _now()})
         return True
+
+    def _save(self, **kw):
+        """꼭 남겨야 하는 기록(시작 · 끝): 기록 폴더에 쓸 수 없으면(용량 초과 · 공유 파일시스템 장애) 풀릴 때까지 되풀이한다."""
+        delay, until = max(0.2, self.poll), time.time() + SAVE_HOURS * 3600
+        while True:
+            try:
+                return self.store.run_update(self.tid, self.rid, **kw)
+            except TaskMissing as e:
+                if e.deleted:
+                    return None
+                err = e
+            except (OSError, ValueError) as e:
+                err = e
+            if time.time() >= until:
+                raise err
+            sys.stderr.write("[devtrack run] 기록 실패 ({:.0f}초 뒤 다시): {}\n".format(delay, err))
+            time.sleep(delay)
+            delay = min(60.0, delay * 2)
 
     # -------------------------------------------------------------- 상태 보기
     def _ended(self, sample, now_t):
@@ -580,7 +669,7 @@ class Monitor(object):
             rc = self.child.poll()
             return None if rc is None else {"rc": rc}
         if self.mode == "pid":
-            return None if pid_alive(self.pid) else {"rc": None}
+            return None if same_process(self.pid, self.born) else {"rc": None}
         if not sample:
             return None
         st = slurm_state(self.run["job"])
@@ -588,11 +677,14 @@ class Monitor(object):
             return None
         if st is None:
             state, code = slurm_final(self.run["job"])
-            return {"slurm": state, "code": code}
-        self.slurm = st
+            self.gone_since = self.gone_since or now_t  # sacct 는 조금 늦게 알 수 있다 — 결과가 나올 때까지 몇 분 더 묻는다
+            return {"slurm": state, "code": code} if state or now_t - self.gone_since >= 60 * self.poll else None
+        self.slurm, self.gone_since = st, None
         if st["state"] == "RUNNING" and self.running_since is None:
             self.running_since = now_t
             self.last_activity = now_t
+        elif st["state"] == "PENDING" and self.running_since is not None:  # 다시 대기열로 (requeue) — 움직임이 없는 것이 당연하다
+            self.running_since, self.queued_since = None, now_t
         return None
 
     def _activity(self, now_t, sample):
@@ -622,15 +714,15 @@ class Monitor(object):
                 self.cpu = c
 
     def _check_stop(self):
+        """멈춰야 하는가. 기록을 잠깐 읽지 못한 것(NFS 장애)을 '지워짐' 으로 보고 도는 명령을 죽이지 않는다 — 다음 차례에 다시 본다."""
         try:
             t = self.store.load(self.tid)
-        except DevTrackError:
-            self.stop_reason = "deleted"
-            return
-        try:
             r = find_run(t, self.rid)
-        except DevTrackError:
-            self.stop_reason = "deleted"
+        except TaskMissing as e:
+            if e.deleted:
+                self.stop_reason = "deleted"
+            return
+        except (DevTrackError, OSError, ValueError):
             return
         req = r.get("stop_requested")
         if req:
@@ -651,25 +743,13 @@ class Monitor(object):
 
     def _stop(self):
         if self.mode == "process":  # DevTrack 이 시작한 명령: 어떤 이유든 멈춘다
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(self.child.pid, sig)
-                except OSError:
-                    pass
-                try:
-                    self.child.wait(timeout=STOP_GRACE)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
+            aicli.terminate(self.child, STOP_GRACE, leftovers=True)  # 대표가 먼저 끝나도 SIGTERM 을 무시하는 자식까지
             return {"rc": self.child.wait(), "stopped": True}
         follow_only = self.stop_reason != "user"  # 따라가기만 한 실행은 명시적인 중지 요청에만 멈춘다
         if self.mode == "pid" and not follow_only:
             for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.kill(self.pid, sig)
-                except OSError:
-                    pass
-                if self._wait_gone(lambda: pid_alive(self.pid)):
+                signal_same(self.pid, self.born, sig)
+                if self._wait_gone(lambda: same_process(self.pid, self.born)):
                     break
         if self.mode == "slurm" and not follow_only:
             _cmd(["scancel", str(self.run["job"])])
@@ -707,18 +787,13 @@ class Monitor(object):
         elif "slurm" in end:
             state, c = end.get("slurm"), end.get("code")
             code = int(c) if c and c.lstrip("-").isdigit() else None
-            if state:
-                self.slurm = dict(self.slurm or {}, state=state, reason="")
-            if state is None:
-                status, how = "done", W["slurm_unknown"]
-            else:
-                how = W["slurm_end"].format(state=state, code=" ({})".format(W["exit"].format(code=code))
-                                            if code is not None else "")
-                status = ("failed" if state in SLURM_FAIL else "stopped" if state.startswith("CANCEL")
-                          else "done" if state == "COMPLETED" else "failed")
-            kind, event = {"done": ("success", "done"), "failed": ("error", "failed"),
+            self.slurm = dict(self.slurm or {}, state=state or "?", reason="")
+            how = W["slurm_end"].format(state=state, code=" ({})".format(W["exit"].format(code=code)) if code is not None else "")
+            status = ("lost" if state is None else "done" if state == "COMPLETED" else "stopped" if state.startswith("CANCEL") else "failed")
+            kind, event = {"done": ("success", "done"), "failed": ("error", "failed"), "lost": ("warning", "lost"),
                            "stopped": ("warning", "stopped")}[status]
-            msg = (W["stopped"].format(label=self.label, why=W["why_slurm"], dur=fmt_dur(dur, en)) if status == "stopped"
+            msg = (W["slurm_lost"].format(label=self.label, job=self.run["job"]) if status == "lost"
+                   else W["stopped"].format(label=self.label, why=W["why_slurm"], dur=fmt_dur(dur, en)) if status == "stopped"
                    else W[status].format(label=self.label, how=how, dur=fmt_dur(dur, en), lines=lines_txt))
         else:
             rc = end.get("rc")
@@ -736,9 +811,7 @@ class Monitor(object):
         detail = self._detail(tail, 8)
         fields = {"status": status, "ended_at": _now(), "checked_at": _now(), "exit_code": code, "duration": round(dur),
                   "tail": tail, "lines": lines, "eta": None, "progress": self.progress, "slurm": self.slurm}
-        self.store.run_update(self.tid, self.rid, fields=fields,
-                              log={"message": msg, "kind": kind, "detail": detail, "event": event},
-                              resolve_issue=msg)
+        self._save(fields=fields, log={"message": msg, "kind": kind, "detail": detail, "event": event}, resolve_issue=msg)
         if self.run.get("card"):
             from . import cards
             cards.sweep(self.store, self.tid)  # 일꾼이 등록하지 못하고 죽었으면 바로 다시 시도한다
@@ -759,7 +832,6 @@ class Monitor(object):
         if self.growth is None and not self.watch and not self.cpu_known:
             return  # 볼 것이 없음
         if self.stalled_since is None and now_t - self.last_activity >= self.stall:
-            self.stalled_since = now_t
             tail, _ = self._tail()
             what = [self.W[k] for k, on in (("w_out", self.growth is not None), ("w_cpu", self.cpu_known),
                                             ("w_files", bool(self.watch))) if on]
@@ -770,11 +842,12 @@ class Monitor(object):
             self.store.run_update(self.tid, self.rid, fields={"status": "stalled", "stalled_at": _now(), "tail": tail},
                                   issue={"title": title, "detail": self._detail(tail, 8), "severity": "medium",
                                          "event": "stalled"}, bump="stalls")
+            self.stalled_since = now_t  # 저장한 뒤에 — 저장하지 못했으면 다음 차례에 다시 알린다
             return
         if self.stalled_since is not None and self.last_activity > self.stalled_since:
-            self.stalled_since = None
             self.store.run_update(self.tid, self.rid, fields={"status": "running"},
                                   resolve_issue=self.W["resume"].format(label=self.label))
+            self.stalled_since = None
 
     def _report(self, now_t):
         W, en = self.W, self.en
@@ -818,7 +891,9 @@ class Monitor(object):
         msg = W["check"].format(label=self.label, elapsed=fmt_dur(now_t - self.t0, en), parts=" · ".join(parts) or "—")
         fields = {"checked_at": _now(), "tail": tail, "lines": self.growth.lines if self.growth is not None else None,
                   "progress": self.progress, "eta": round(self.eta) if self.eta else None, "cpu_cores": cores,
-                  "slurm": self.slurm}
+                  "slurm": self.slurm, "status": "running" if self.stalled_since is None else "stalled",
+                  "ended_at": None}  # 소식이 끊겨 '감시 끊김' 이 됐던 실행도 실행기가 살아 있으면 되돌아온다
+        self._warn_big()
         self.store.run_update(self.tid, self.rid, fields=fields,
                               log={"message": msg, "kind": "run", "detail": "\n".join(tail[-3:]) or None},
                               bump="checks")
@@ -827,6 +902,15 @@ class Monitor(object):
         self.cpu_used_at_check = self.cpu_used
         self.files_since = 0
         self.out_since_check = False
+
+    def _warn_big(self):
+        """기록 폴더에 둔 출력이 아주 커지면 한 번 알린다 (용량이 차면 DevTrack 전체가 기록하지 못한다)."""
+        root = os.path.join(self.store.root, "")
+        if self.big or not self.log_path or not self.log_path.startswith(root) or self.growth.offset < BIG_LOG:
+            return
+        self.store.run_update(self.tid, self.rid, log={"message": self.W["big_log"].format(
+            size="{} MB".format(BIG_LOG >> 20), label=self.label, path=self.log_path), "kind": "warning"})
+        self.big = True
 
     # -------------------------------------------------------------- 루프
     def _on_signal(self, signum, frame):
@@ -863,14 +947,14 @@ class Monitor(object):
                 self._stall_check(now_t)
                 if now_t - self.last_check >= self.every:
                     self._report(now_t)
-            except OSError as e:
+            except (OSError, ValueError, DevTrackError) as e:
                 sys.stderr.write("[devtrack run] 기록 실패 (다음 확인 때 다시): {}\n".format(e))
                 self.last_check = now_t
             time.sleep(self.poll)
 
 
 def monitor(store, tid, rid):
-    """실행기 본체. 예상하지 못한 오류로 감시가 끝나면 '감시 끊김' 으로 남긴다 (명령은 그대로 — 결과는 로그로)."""
+    """실행기 본체 (떼어 낸 실행기 또는 --fg). 예상하지 못한 오류로 감시가 끝나면 '감시 끊김' 으로 남긴다 (명령은 그대로 — 결과는 로그로)."""
     import traceback
     try:
         return Monitor(store, tid, rid).loop()
@@ -891,6 +975,7 @@ def monitor(store, tid, rid):
 
 
 # ---------------------------------------------------------------------------- 기다리기 · 중지 · 끊긴 감시
+DETACH_ENV = "DEVTRACK_DETACH"  # spawn 이 띄운 실행기에게: 띄운 쪽에서 떨어져 나가라 (detach)
 INIT_SPACE = "pid:[4026531836]"  # 컴퓨터 전체의 프로세스 번호 공간 (리눅스 커널의 고정값) — 여기서는 모든 샌드박스의 프로세스가 보인다
 PIDNS_ENV = "DEVTRACK_PIDNS"  # devtrack watch 가 띄운 AI 에게 알려 주는, 실행기의 프로세스 번호 공간
 
@@ -931,7 +1016,7 @@ def proc_alive(rec):
         return _in_space(rec["ns"], int(rec["pid"])) if pid_space() in (INIT_SPACE, rec.get("outer")) else None
     if not rec.get("ns") and sandboxed():
         return None
-    return pid_alive(rec["pid"])
+    return same_process(rec["pid"], rec.get("started"))
 
 
 def _in_space(ns, pid):
@@ -951,14 +1036,59 @@ def _in_space(ns, pid):
     return False
 
 
+def silence(run):
+    """실행기가 마지막으로 기록한 뒤 지난 초 — 확인 간격의 세 배(적어도 SILENT_MIN)를 넘겼을 때만, 아니면 0.
+    다른 컴퓨터의 실행기는 살아 있는지 볼 수 없어 이것으로 판단한다. 카드의 실행은 확인 기록을 남기지 않으므로 보지 않는다 (실행권으로 판단)."""
+    if run.get("card") or not run.get("checked_at"):
+        return 0
+    gap = run_age({"started_at": run["checked_at"]})
+    return gap if gap > max(3 * float(run.get("every") or 0), SILENT_MIN) else 0
+
+
+def watch_lost(store):
+    """기다리는 프로세스(watch · inbox --wait)가 이따금 부른다: 도는 실행이 있는 작업만 (index.json) 실행기가 살아 있는지 본다 →
+    끊긴 것은 [실행 알림] 으로 담당 AI 를 깨운다. 그러지 않으면 컴퓨터가 다시 켜져 죽은 실행을 아무도 모른 채 기다렸다."""
+    if sandboxed():
+        return 0
+    try:
+        with open(store.index_path, encoding="utf-8") as fh:
+            tids = [x["id"] for x in json.load(fh).get("tasks") or [] if x.get("runs_active")]
+    except (OSError, ValueError):
+        return 0
+    n = 0
+    for x in tids:
+        try:
+            n += check_lost(store, x)
+        except (DevTrackError, OSError, ValueError):
+            continue
+    return n
+
+
 def check_lost(store, tid=None):
-    """이 컴퓨터에서 실행기가 없어진 실행을 '감시 끊김' 으로 (실행기가 죽었거나 컴퓨터가 다시 켜짐). 고친 수."""
+    """실행기가 없어진 실행을 '감시 끊김' 으로 (실행기가 죽었거나 컴퓨터가 다시 켜짐). 다른 컴퓨터의 실행기는 소식이 오래 없으면. 고친 수."""
     host, n = socket.gethostname(), 0
     tasks = [store.load(tid)] if tid else store.all_tasks()
     for t in tasks:
         for r in t.get("runs") or []:
             rn = r.get("runner") or {}
-            if r.get("status") not in ACTIVE or rn.get("host") != host or not rn.get("pid") or proc_alive(rn) is not False:
+            if r.get("status") not in ACTIVE:
+                continue
+            if not rn.get("pid"):  # 실행기를 띄우다 끊겨 시작하지 못한 것 (카드는 샌드박스 밖의 실행기가 나중에 띄운다)
+                if not r.get("card") and run_age(r) > SILENT_MIN:
+                    store.run_update(t["id"], r["id"], fields={"status": "failed", "ended_at": _now()}, log={
+                        "message": texts(_lang.task_lang(t) == "en")["start_fail"].format(label=label(r), err="the runner did not start"),
+                        "kind": "error", "event": "failed"})
+                    n += 1
+                continue
+            if rn.get("host") != host:
+                if silence(r) and silence(find_run(store.load(t["id"]), r["id"])):
+                    en = _lang.task_lang(t) == "en"
+                    msg = texts(en)["silent"].format(label=label(r), host=rn.get("host"), dur=fmt_dur(silence(r), en))
+                    store.run_update(t["id"], r["id"], fields={"status": "lost", "ended_at": _now()},
+                                     log={"message": msg, "kind": "warning", "event": "lost"}, resolve_issue=msg)
+                    n += 1
+                continue
+            if proc_alive(rn) is not False:
                 continue
             # 실행기가 막 끝을 기록하고 끝났을 수 있으니 다시 읽어 본다
             fresh = find_run(store.load(t["id"]), r["id"])
@@ -968,7 +1098,7 @@ def check_lost(store, tid=None):
             W = texts(en)
             pid = r.get("pid")
             if r.get("mode") in ("process", "pid") and pid:
-                state = W["lost_alive" if not foreign(rn) and pid_alive(pid) else "lost_gone"].format(pid=pid)
+                state = W["lost_alive" if not foreign(rn) and same_process(pid, r.get("pid_started")) else "lost_gone"].format(pid=pid)
             else:
                 state = W["lost_unknown"]
             store.run_update(t["id"], r["id"], fields={"status": "lost", "ended_at": _now()},
@@ -992,7 +1122,10 @@ def wait(store, tid, rid, timeout=None, out=print):
     while run.get("status") not in FINAL and run.get("stalls", 0) <= stalls0:
         if time.time() - last_lost >= 30:
             last_lost = time.time()
-            check_lost(store, tid)
+            try:
+                check_lost(store, tid)
+            except (DevTrackError, OSError, ValueError):
+                pass  # 기록을 잠깐 읽지 못함 — 아래에서 다시
         if timeout and time.time() - t0 >= timeout:
             out("{} 은(는) 아직 {} — 기다리기만 그만둡니다 (실행은 계속). 다시: devtrack runs {} {} --wait".format(
                 label(run), RUN_STATES.get(run.get("status"), run.get("status")), tid, rid))
@@ -1000,10 +1133,13 @@ def wait(store, tid, rid, timeout=None, out=print):
         time.sleep(step)
         try:
             run = find_run(store.load(tid), rid)
-        except DevTrackError as e:
-            out(str(e))
-            return 1
-    store.ack_run_events(tid, rid)
+        except TaskMissing as e:
+            if e.deleted:
+                out(str(e))
+                return 1
+        except (OSError, ValueError):
+            pass
+    _ack(store, tid, rid)
     for line in summary_lines(tid, run):
         out(line)
     st = run.get("status")
@@ -1050,48 +1186,59 @@ def summary_lines(tid, run, tail=10):
     return out
 
 
+def _ack(store, tid, rid):
+    try:
+        store.ack_run_events(tid, rid)
+    except OSError as e:  # 결과를 보여 주는 일이 먼저 — 처리 표시를 못 하면 inbox 에 한 번 더 뜰 뿐이다
+        sys.stderr.write("[devtrack] 실행 알림의 처리 표시를 하지 못했습니다: {}\n".format(e))
+
+
+def _until_over(store, tid, rid, run, secs):
+    """실행이 끝난 것으로 적힐 때까지 secs 초까지 기다린다 → 마지막으로 본 기록."""
+    end = time.time() + secs
+    while time.time() < end and run.get("status") in ACTIVE:
+        time.sleep(0.3)
+        run = find_run(store.load(tid), rid)
+    return run
+
+
 def stop(store, tid, rid, author, out=print):
     """중지 요청 — 실행기가 멈춘다 (명령은 종료, --pid 는 SIGTERM, --slurm 은 scancel). 실행기가 없으면 여기서 직접."""
     rid = normalize_run_id(rid)
-    run = store.request_run_stop(tid, rid, author=author)
-    tid = store.load(tid)["id"]
+    t = store.load(tid)
+    tid, run = t["id"], find_run(t, rid)
     rn = run.get("runner") or {}
     here = rn.get("host") == socket.gethostname()
+    orphan = (run.get("status") == "lost" and run.get("mode") == "process" and not run.get("card") and here and not foreign(rn)
+              and run.get("pid_started") and run["pid_started"] == _started(run["pid"]))  # 실행기만 죽고 명령은 남은 것 — 멈출 수 있어야 한다
+    if not orphan:
+        run = store.request_run_stop(tid, rid, author=author)
     alive = proc_alive(rn) if here and rn.get("pid") else False
     if alive is None:
         out("{} 의 실행기는 이 샌드박스에서 보이지 않습니다 — 실행기가 다음 확인 때 멈춥니다".format(label(run)))
         return 0
-    if alive:
-        deadline = time.time() + STOP_GRACE + 10
-        while time.time() < deadline:
-            run = find_run(store.load(tid), rid)
-            if run.get("status") not in ACTIVE:
-                break
-            time.sleep(0.3)
-        store.ack_run_events(tid, rid)  # 멈추게 한 쪽이 알고 있으므로 [실행 알림] 은 보내지 않는다
+    away = bool(not here and rn.get("host"))
+    if alive or away and not silence(run):
+        run = _until_over(store, tid, rid, run, STOP_GRACE + 10)
+        if run.get("status") in ACTIVE and away:
+            out("{} 의 실행기는 다른 컴퓨터({})에 있습니다 — 그 실행기가 다음 확인 때 멈춥니다. {}분 넘게 소식이 없으면 '감시 끊김' 으로 닫힙니다".format(
+                label(run), rn["host"], round(max(3 * float(run.get("every") or 0), SILENT_MIN) / 60)))
+            return 0
+        _ack(store, tid, rid)  # 멈추게 한 쪽이 알고 있으므로 [실행 알림] 은 보내지 않는다
         out("{} {} — {}".format(tid, label(run), RUN_STATES.get(run["status"], run["status"])))
         return 0 if run.get("status") not in ACTIVE else 1
-    if not here and rn.get("host"):
-        out("{} 의 실행기는 다른 컴퓨터({})에 있습니다 — 그 실행기가 다음 확인 때 멈춥니다".format(label(run), rn["host"]))
-        return 0
     # 실행기가 없음: 이 컴퓨터의 프로세스면 직접 멈추고 기록
-    pid = None if foreign(rn) else run.get("pid")  # 다른 번호 공간의 명령은 그 공간과 함께 끝났다
-    if run.get("mode") == "process" and pid and pid_alive(pid):
+    pid = None if away or foreign(rn) else run.get("pid")  # 다른 번호 공간의 명령은 그 공간과 함께 끝났다. 다른 컴퓨터의 번호는 여기서 다른 프로그램이다
+    born = run.get("pid_started")  # 다르면 명령은 끝났고 번호를 다른 프로그램이 다시 쓰고 있다
+    if run.get("mode") == "process":
         for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(int(pid), sig)
-            except OSError:
-                pass
-            end = time.time() + STOP_GRACE
-            while time.time() < end and pid_alive(pid):
-                time.sleep(0.2)
-            if not pid_alive(pid):
+            if not signal_same(pid, born, sig, group=True):
                 break
-    elif run.get("mode") == "pid" and pid and pid_alive(pid):
-        try:
-            os.kill(int(pid), signal.SIGTERM)
-        except OSError:
-            pass
+            end = time.time() + STOP_GRACE
+            while time.time() < end and same_process(pid, born):
+                time.sleep(0.2)
+    elif run.get("mode") == "pid":
+        signal_same(pid, born, signal.SIGTERM)
     elif run.get("mode") == "slurm":
         _cmd(["scancel", str(run.get("job"))])
     t = store.load(tid)
@@ -1101,5 +1248,6 @@ def stop(store, tid, rid, author, out=print):
                          who=who_name(author, W is TEXT["en"])),
                                                          dur=fmt_dur(run_age(run), W is TEXT["en"])),
                           "kind": "warning"}, resolve_issue=W["why_user"].format(who=who_name(author, W is TEXT["en"])))
-    out("{} {} — 중지됨 (실행기가 없어 직접 멈춤)".format(tid, label(run)))
+    out(("{} {} — 중지됨으로 닫음 (실행기가 있던 컴퓨터 {} 에서 소식이 없습니다 — 명령이 남아 있으면 그 컴퓨터에서 직접 멈추세요)" if away
+         else "{} {} — 중지됨 (실행기가 없어 직접 멈춤)").format(tid, label(run), rn.get("host")))
     return 0

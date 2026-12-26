@@ -34,7 +34,7 @@ import threading
 import time
 from urllib.parse import unquote
 
-from . import DevTrackError, aicli, gitops, lang as _lang, muse, usage
+from . import DevTrackError, TaskMissing, aicli, gitops, lang as _lang, muse, usage
 
 ACTIVE = ("queued", "running")
 STATES = {"queued": "대기", "running": "실행 중", "done": "완료", "failed": "실패", "over_budget": "예산 초과", "stopped": "중지됨"}
@@ -546,8 +546,10 @@ def renew(store, tid, cid, lid, child=None):
         until = time.time() + lease_seconds()  # 확인하기 전의 시각부터
         try:
             card = find_card(store.load(tid), cid)
-        except DevTrackError:  # 작업이 지워짐
-            return False
+        except TaskMissing as e:
+            if e.deleted:
+                return False
+            raise  # 기록 폴더가 잠깐 안 보이는 것 — 실행권을 잃은 것이 아니다 (부른 쪽이 다음 차례에 다시)
         if card["status"] != "running" or (card.get("lease") or {}).get("id") != lid:
             return False
         old = deadline(store, tid, card)
@@ -606,8 +608,8 @@ def _told_to_stop(store, tid, cid):
     try:
         task = store.load(tid)
         return stop_wanted(task, find_card(task, cid))
-    except DevTrackError:  # 작업이 지워짐
-        return True
+    except TaskMissing as e:
+        return e.deleted  # 잠깐 안 보이는 것이면 도는 일꾼을 멈추지 않는다
 
 
 def _kill_orphan(child, lease):
@@ -694,6 +696,11 @@ def sweep(store, tid=None):
 # ---------------------------------------------------------------- 일꾼 (실행기의 자식 프로세스)
 def attempt_dir(store, tid, cid, n):
     return os.path.join(lease_dir(store, tid), cid, str(n))
+
+
+def places(card):
+    """이 카드의 시도들이 만들어 아직 남아 있는 worktree (DevTrack 은 지우지 않는다 — 합치기 전의 변경이 있을 수 있다)."""
+    return [a["worktree"] for a in card.get("attempts") or [] if a.get("worktree") and os.path.isdir(a["worktree"]["path"])]
 
 
 def worktree_place(repo, tid, cid, n):
@@ -853,7 +860,7 @@ def work(store, tid, cid, lid):
     except Exception as e:  # noqa — 어떤 오류든 카드가 '실행 중' 으로 남지 않게
         out, stage = {"status": "failed", "error": "failed", "message": "{}: {}".format(type(e).__name__, e)}, None
     try:  # 등록할 때까지 갱신을 이어 간다 — 기록 잠금을 오래 기다리는 사이에 기한이 지나지 않게
-        done = None if state["lost"] else store.finish_card(tid, cid, lid, out, stage)
+        done = None if state["lost"] else _hand_in(store, tid, cid, lid, out, stage)
     finally:
         stop_beat.set()
     thread.join(5)
@@ -864,6 +871,26 @@ def work(store, tid, cid, lid):
     if not done:
         return 2
     return 0 if done["status"] in ("done", "over_budget") else 1
+
+
+def _hand_in(store, tid, cid, lid, out, stage):
+    """결과를 등록한다. 기록 폴더에 잠깐 쓸 수 없으면(용량 · 파일시스템) 되풀이한다 — 토큰을 쓴 결과를 버리고 처음부터 다시 하지 않게.
+    그 사이 실행권을 잃으면 finish_card 가 None 을 돌려준다."""
+    delay, until = 1.0, time.time() + 3600
+    while True:
+        try:
+            return store.finish_card(tid, cid, lid, out, stage)
+        except TaskMissing as e:
+            if e.deleted:
+                return None
+            err = e
+        except (OSError, ValueError) as e:
+            err = e
+        if time.time() >= until:
+            raise err
+        sys.stderr.write("[card] 결과를 기록하지 못함 ({:.0f}초 뒤 다시): {}\n".format(delay, err))
+        time.sleep(delay)
+        delay = min(30.0, delay * 2)
 
 
 def _work(store, task, card, cancel, state, lid):
@@ -905,7 +932,11 @@ def _attempt(store, task, card, cancel, state, lid):
     def started(proc):
         from .store import _pid_started
         state["child"] = {"pid": proc.pid, "started": _pid_started(proc.pid)}
-        if not renew(store, tid, cid, lid, state["child"]):
+        try:
+            held = renew(store, tid, cid, lid, state["child"])
+        except (DevTrackError, OSError, ValueError):  # 잠깐 못 읽거나 못 씀 — 갱신하는 쪽(beat)이 다음 차례에
+            return
+        if not held:
             state["lost"] = True
             cancel.set()
     with open(os.path.join(store.task_dir(tid), "cards", cid, "card.md"), encoding="utf-8") as fh:

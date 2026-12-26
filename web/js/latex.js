@@ -4,6 +4,7 @@
 // 표(tabular/booktabs/multicolumn), \cite·\ref·\eqref 번호 연결, thebibliography, verbatim/lstlisting/minted,
 // 정리(theorem류) 환경, \todo, 사용자 정의 매크로(\newcommand) 일부 전개.
 import { esc } from './util.js';
+import { L as tr } from './i18n.js';
 
 const SECTION_TAGS = { part: 'h1', chapter: 'h1', section: 'h2', subsection: 'h3', subsubsection: 'h4' };
 const MATH_ENVS = {
@@ -465,7 +466,7 @@ class Converter {
     }
     if (name === 'input' || name === 'include' || name === 'subfile' || name === 'import') {
       const [p, e] = arg(after);
-      return { nodes: [{ t: 'block', v: `<div class="tex-include">📄 <code>${esc(p)}</code> 포함 — 미리보기에서는 펼치지 않습니다</div>` }], end: e };
+      return { nodes: [{ t: 'block', v: `<div class="tex-include">📄 <code>${esc(p)}</code> ${tr('포함 — 미리보기에서는 펼치지 않습니다')}</div>` }], end: e };
     }
     if (name === 'maketitle') return { nodes: [{ t: 'block', v: this.titleBlock() }], end: next };
     if (name === 'title' || name === 'author' || name === 'date' || name === 'affiliation' || name === 'institute') {
@@ -545,9 +546,9 @@ class Converter {
     if (r && r.kind === 'image') {
       return `<a class="tex-img" href="${esc(r.href || r.url)}" title="${esc(r.title || path)}"><img src="${esc(r.url)}" alt="${esc(path)}" loading="lazy"></a>`;
     }
-    if (r) return `<a class="tex-fig-file" href="${esc(r.href || r.url)}">🖼 ${esc(path)} 열기</a>`;
+    if (r) return `<a class="tex-fig-file" href="${esc(r.href || r.url)}">🖼 ${esc(path)} ${tr('열기')}</a>`;
     this.missingFigs.push(path);
-    return `<span class="tex-fig-missing">🖼 <code>${esc(path)}</code><small>업로드된 그림 없음</small></span>`;
+    return `<span class="tex-fig-missing">🖼 <code>${esc(path)}</code><small>${tr('업로드된 그림 없음')}</small></span>`;
   }
 
   subfigure(content, cap) {
@@ -652,7 +653,7 @@ class Converter {
     if (base === 'minipage') { take(1); return block(`<div class="tex-minipage">${this.blocks(body)}</div>`); }
     if (base === 'multicols') { take(1, false); return block(this.blocks(body)); }
     if (base === 'tikzpicture' || base === 'pgfpicture' || base === 'axis') {
-      return block('<div class="tex-fig-missing">TikZ 그림 — 미리보기에서는 그리지 않습니다</div>');
+      return block(`<div class="tex-fig-missing">${tr('TikZ 그림 — 미리보기에서는 그리지 않습니다')}</div>`);
     }
     // 알 수 없는 환경: 내용만 표시
     take(0);
@@ -737,7 +738,7 @@ class Converter {
     let missing = 0;
     const refsHtml = () => {
       if (!this.cites.length || this.hasBib) return '';
-      return `<section class="tex-refs"><h2 class="tex-h">References</h2><p class="tex-note-inline">BibTeX 항목은 미리보기에서 인용 키로만 표시됩니다.</p><ol>${this.cites.map((k) => `<li id="${slug('cite-' + k)}"><code>${esc(k)}</code></li>`).join('')}</ol></section>`;
+      return `<section class="tex-refs"><h2 class="tex-h">References</h2><p class="tex-note-inline">${tr('BibTeX 항목은 미리보기에서 인용 키로만 표시됩니다.')}</p><ol>${this.cites.map((k) => `<li id="${slug('cite-' + k)}"><code>${esc(k)}</code></li>`).join('')}</ol></section>`;
     };
     let bibPlaced = false;
     html = html.replace(/\u0001(\w+)\|([^\u0001]*)\u0001/g, (_, type, key) => {
@@ -745,7 +746,7 @@ class Converter {
       const L = this.labels[key];
       if (!L || L.kind === 'other' && L.num == null) {
         if (!L) missing++;
-        return L ? `<a class="tex-ref" data-jump="${slug(key)}">↗</a>` : `<span class="tex-ref missing" title="정의되지 않은 참조: ${esc(key)}">??</span>`;
+        return L ? `<a class="tex-ref" data-jump="${slug(key)}">↗</a>` : `<span class="tex-ref missing" title="${tr('정의되지 않은 참조')}: ${esc(key)}">??</span>`;
       }
       const txt = L.kind === 'sec' ? `“${L.title}”` : String(L.num);
       let label = txt;

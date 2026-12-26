@@ -18,11 +18,13 @@
 """
 
 import calendar
+import datetime
 import json
 import os
 import re
 import shlex
 import shutil
+import socket
 import sys
 import tempfile
 import time
@@ -30,8 +32,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import DevTrackError
-from . import lang as _lang
+from . import DevTrackError, TaskMissing
+from . import lang as _lang, models, runs
 
 CONFIG_FILE = ".mailbox.json"
 STATE_FILE = os.path.join(".agent", "mailbox-state.json")
@@ -55,7 +57,11 @@ LIST_LAG = 6 * 3600                      # 초
 GAP_WINDOW = 50                          # 아는 가장 큰 번호 아래로 빠진 번호를 찾아볼 범위
 PROBE_MAX = 10                           # 한 번 확인할 때 가장 큰 번호 다음으로 직접 볼 번호 수
 FOLDER_WAIT = 2 * 3600                   # 메시지 이슈의 파일 폴더를 더 지켜보는 시간 (초) — 이슈를 먼저 보내고 파일을 나중에 올려도 받게
+RETRY = "*"                              # 폴더에서 본 파일 표시 가운데 '받을 것이 남음'
+FOLDER_TRIES = 10                        # 잠깐의 오류로 못 받은 파일을 다시 받아 보는 횟수
 FOLDER_MAX = 20                          # 폴더 하나에서 한 번에 받는 파일 수
+LEASE = 900                              # 초: 확인 중 표시 — 기록 잠금을 기다리는 시간(store._LOCK_SPIN 600초)보다 길게
+RESEND_FOR = 24 * 3600                   # 초: 보내지 못한 답글 · 닫기를 다시 보내 보는 기간
 GH_ATTACH_RE = re.compile(r"^https://github\.com/(?:user-attachments/(?:files|assets)/|[^/]+/[^/]+/(?:files|assets)/\d+/)",
                           re.I)
 
@@ -143,7 +149,8 @@ def load_state(root):
     st.setdefault("comments", [])     # 처리했거나 건너뛴 댓글 ID
     st.setdefault("posted", [])       # devtrack 이 단 댓글 ID
     st.setdefault("ignored", [])      # 다른 사람이 쓴 이슈 번호 (한 번만 알린다)
-    st.setdefault("folders", {})      # "inbox/…": {task, issue, seen: {경로: sha}, until(메시지 이슈) · error}
+    st.setdefault("unsent", [])       # 보내지 못한 답글 · 닫기 [{n, text | close, at}] — 다음 확인 때 다시
+    st.setdefault("folders", {})      # "inbox/…": {task, issue, seen: {경로: sha}, n(보낸 횟수), until(메시지 이슈) · error}
     return st
 
 
@@ -342,7 +349,10 @@ _DEC = "|".join(re.escape(w) for w, _ in DECISION_WORDS)
 DECISION_RE = re.compile(r"^(?:({0})\s+(A-?\d+)|(A-?\d+)\s+({0}))\s*(?:[:：]\s*(.*))?$".format(_DEC), re.I)
 WORD_CMD_RE = re.compile(r"^(완료|done|취소|cancel|재개|resume|삭제|delete|모델|model|새\s*대화|fresh)\s*(?:[:：]\s*(.*))?$",
                          re.I)
-TITLE_TASK_RE = re.compile(r"^\s*\[?\s*(T-?\d{1,6})\s*\]?\s*[:\-—·]?\s*(.*)$", re.I)
+# 작업 번호는 T-41 · T0041 처럼 — 'T2m 편차' · 'T850 온도' 같은 기상 변수로 시작하는 새 작업 제목을 번호로 읽지 않게
+TITLE_TASK_RE = re.compile(r"^\s*\[?\s*(T-\d{1,6}|T\d{4,6})(?![0-9A-Za-z.])\s*\]?\s*[:\-—·]?\s*(.*)$", re.I)
+# 결정처럼 보이는 짧은 글 (번호가 없거나 말이 붙어 결정으로 읽지 않은 것)
+VERDICT_LIKE_RE = re.compile(r"^\s*(?:A-?\d+\s*)?(?:승인|거절|수정\s*요청|approved?|reject(?:ed)?|lgtm)[^\n]{0,20}\s*$", re.I)
 HEADER_RE = re.compile(r"^\s*([^:：\n]{1,24}?)\s*[:：]\s*(.*?)\s*$")
 NEW_ARGS_RE = re.compile(r"\(devtrack new 에 (.+)\)\s*$")
 # 웹 메시지 보내기 창의 '다음 입력은 새 대화로' 체크 → 메시지 끝 문단 (app.js FRESH_TRAILER 와 같은 첫머리)
@@ -376,18 +386,22 @@ HEADER_KEYS = {
 }
 
 
+MESSAGE_KEYS = ("artifact",)  # 메시지에서 쓰는 머리말
+
+
 def _key(k):
     return re.sub(r"\s+", "", k).lower()
 
 
-def split_header(text):
-    """맨 위의 알려진 '키: 값' 줄들 → (dict, 나머지 글). 알 수 없는 줄을 만나면 거기서 멈춘다."""
+def split_header(text, only=None):
+    """맨 위의 알려진 '키: 값' 줄들 → (dict, 나머지 글). 알 수 없는 줄을 만나면 거기서 멈춘다.
+    only: 읽을 키 — 메시지에서는 쓰지 않는 키의 줄('제목: … 로 바꿔 주세요')까지 떼면 내용이 사라진다."""
     lines = (text or "").split("\n")
     head = {}
     i = 0
     while i < len(lines):
         m = HEADER_RE.match(lines[i])
-        if not m or _key(m.group(1)) not in HEADER_KEYS:
+        if not m or _key(m.group(1)) not in HEADER_KEYS or only and HEADER_KEYS[_key(m.group(1))] not in only:
             break
         head[HEADER_KEYS[_key(m.group(1))]] = m.group(2)
         i += 1
@@ -457,6 +471,25 @@ def _new_args(value):
     return out
 
 
+AI_MODEL_RE = re.compile(r"^(claude|opus|sonnet|haiku|fable|gpt|codex|o\d|muse|gemini)", re.I)
+
+
+def _model_name(value):
+    """머리말의 모델 값 → AI 모델 이름, AI 모델로 보이지 않으면 None ('모델: E3SM v3 QU240' 은 기후 모델 이야기다).
+    'Opus 5.6' 처럼 띄어 쓴 이름은 통째로, 뒤에 말이 붙었으면('opus 로') 첫 낱말만."""
+    v = re.sub(r"\s*\(.*?\)\s*$", "", (value or "").strip())
+    if not AI_MODEL_RE.match(v):
+        return None
+    m = re.match(r"^\S+(?:\s+\d+(?:\.\d+)?(?=\s|$))?", v)  # 이름 + 판 번호
+    for cand in (v, m.group(0)):
+        try:
+            if re.match(r"^\S+$", models.normalize_model(cand) or ""):
+                return cand
+        except DevTrackError:
+            pass
+    return v.split()[0]
+
+
 def task_fields(head, task_types):
     """'키: 값' 머리말 → create_task 인자. 웹의 붙여 넣기 메시지(괄호 속 devtrack new 옵션)와 손으로 쓴 값 둘 다."""
     f = {}
@@ -488,8 +521,8 @@ def task_fields(head, task_types):
         f["related"] = re.findall(r"T-?\d{1,6}", head["related"], re.I)
     if "model" in head and "model" not in f:
         v = head["model"].strip()
-        if v and v.lower() not in CLEAR_WORDS:
-            f["model"] = v.split()[0]
+        if v and v.lower() not in CLEAR_WORDS and _model_name(v):
+            f["model"] = _model_name(v)
     if "effort" in head and "effort" not in f and head["effort"].strip():
         f["effort"] = head["effort"].strip().lower()
     if "review" in head and "review" not in f:
@@ -617,14 +650,14 @@ def _command(line, rest, task):
                                   "only on the web (live) or in a terminal (devtrack delete {})".format(task))
         if word in ("모델", "model"):
             head, _ = split_header(rest)
-            model = (head.get("model") or "").strip()
+            model = (m.group(2) or head.get("model") or "").strip()
             effort = (head.get("effort") or "").strip().lower() or None
             if not model and not effort:
                 return dict(kind="refuse", task=task, reason="모델 지정은 본문에 `모델: <이름>` · `강도: <강도>` 를 적어 주세요 "
                                                               "(해제는 `모델: 해제`)",
                             reason_en="To set the model, write `Model: <name>` · `Effort: <level>` in the body "
                                       "(to clear it, `Model: none`)")
-            return dict(kind="model", task=task, model=None if model.lower() in CLEAR_WORDS else model.split()[0] or None,
+            return dict(kind="model", task=task, model=(_model_name(model) or model) if model and model.lower() not in CLEAR_WORDS else None,
                         effort=effort)
         if word == "fresh" or word.startswith("새"):  # 실행기의 다음 입력을 새 대화로 (watch --fresh)
             # 뒤에 글이 있으면 ('새 대화: 3장 써 주세요' · 다음 줄들) 새 대화로 처리할 메시지
@@ -655,7 +688,7 @@ def parse_issue(title, body, labels=(), task_types=None, default_agent="Claude")
         act = _command(rest, body, tid)
         if act:
             return act
-        head, remain = split_header(body)
+        head, remain = split_header(body, MESSAGE_KEYS)
         msg = remain.strip() or re.sub(r"^(메시지|message)\s*[:：]?\s*", "", rest, flags=re.I).strip()
         if not msg:
             return dict(kind="refuse", task=tid, reason="보낼 내용이 없습니다 — 본문에 메시지를 적어 주세요",
@@ -664,6 +697,8 @@ def parse_issue(title, body, labels=(), task_types=None, default_agent="Claude")
                     artifact=_item_id(head["artifact"], "F") if head.get("artifact") else None)
     head, remain = split_header(body)
     f = task_fields(head, task_types)
+    if "model" in head and "model" not in f and head["model"].strip().lower() not in CLEAR_WORDS + ("",):  # AI 모델이 아니면 지시의 일부
+        remain = "{}: {}\n{}".format("Model" if _lang.detect(body) == "en" else "모델", head["model"], remain)
     act = dict(kind="new_task", title=(head.get("title") or title or "").strip(), instruction=remain.strip(), **f)
     return _with_defaults(act, labels, task_types, default_agent)
 
@@ -698,7 +733,7 @@ def parse_comment(body, task, task_types=None):
     act = _command(first, rest, task)
     if act:
         return act
-    head, remain = split_header(body)
+    head, remain = split_header(body, MESSAGE_KEYS)
     return dict(kind="comment", task=task, message=remain.strip() or body,
                 artifact=_item_id(head["artifact"], "F") if head.get("artifact") else None)
 
@@ -806,20 +841,22 @@ def thread_folder(number):
     return "inbox/issue-{}".format(number)
 
 
-def fetch_folder(gh, folder, ref, out_dir, known=None):
-    """폴더에 새로 올라온 파일(처음 보거나 바뀐 것)을 내려받는다 → (받은 것, 못 받은 것, 본 파일 {경로: sha})."""
+def fetch_folder(gh, folder, ref, out_dir, known=None, last=False, n=0):
+    """폴더에 새로 올라온 파일(처음 보거나 바뀐 것)을 내려받는다 → (받은 것, 못 받은 것, 본 파일 {경로: sha}, 남은 것이 있는지).
+    남은 것 = 잠깐의 오류로 못 받았거나 한 번에 받는 수를 넘은 파일 — 본 것으로 적지 않아 다음에 다시 받는다 (last 면 더 기다리지 않고 못 받은 것으로).
+    받은 것의 mail = 이 파일의 이름. n(이 폴더에서 보낸 횟수)이 들어 있어, 보내 놓고 끊긴 파일은 다시 보내지 않고 예전 내용을 다시 올린 것은 새로 보낸다."""
     known = dict(known or {})
-    got, failed = [], []
+    got, failed, more = [], [], False
     for f in sorted(gh.list_dir(folder, ref), key=lambda x: x["path"]):
         if known.get(f["path"]) == f["sha"]:
             continue
+        old = known.get(f["path"])
         known[f["path"]] = f["sha"]
         name = f["name"]
         if name.startswith("."):  # .gitkeep 같은 숨은 파일
             continue
         if len(got) >= FOLDER_MAX:
-            failed.append(_failed(None, f["path"], name, "한 번에 {}개까지 받습니다".format(FOLDER_MAX),
-                                  "Up to {} files at a time".format(FOLDER_MAX)))
+            known[f["path"]], more = old, True
             continue
         if f["size"] > ATTACH_MAX:
             failed.append(_failed(None, f["path"], name, _file_error(GitHubError("", 413)),
@@ -828,6 +865,9 @@ def fetch_folder(gh, folder, ref, out_dir, known=None):
         try:
             data = gh.download_path(f["path"], ref)
         except GitHubError as e:
+            if _transient(e) and not last:
+                known[f["path"]], more = old, True
+                continue
             failed.append(_failed(None, f["path"], name, _file_error(e), _file_error(e, True)))
             continue
         d = os.path.join(out_dir, "d{}".format(len(got) + 1))
@@ -835,8 +875,8 @@ def fetch_folder(gh, folder, ref, out_dir, known=None):
         dest = os.path.join(d, name)
         with open(dest, "wb") as fh:
             fh.write(data)
-        got.append(dict(match=None, url=f["path"], filename=name, path=dest, size=len(data)))
-    return got, failed, known
+        got.append(dict(match=None, url=f["path"], filename=name, path=dest, size=len(data), mail="{}/file/{}@{}#{}".format(gh.repo, f["path"], f["sha"], n)))
+    return got, failed, known, more
 
 
 def link_files(text, tid, got, arts, failed, lang="ko"):
@@ -925,6 +965,13 @@ TEXT = {
     "files_up": ("📎 보낸 파일 {n}개를 결과물로 올렸습니다: {list}", "📎 Added {n} sent file(s) as artifacts: {list}"),
     "file_failed": ("⚠️ 받지 못한 파일 **{name}** — {why}", "⚠️ Could not get **{name}** — {why}"),
     "file_note": ("📎 {name} (받지 못함)", "📎 {name} (not received)"),
+    "recovered": ("✅ **{tid}** 에 기록했습니다 (앞선 확인이 도중에 끊겨 답글이 늦었습니다)",
+                  "✅ Recorded in **{tid}** (this reply is late because the earlier check was interrupted)"),
+    "dead_issue": ("⚠️ 이 이슈는 처리하지 못해 닫힌 이슈라 댓글을 받지 않습니다 — 새 이슈로 보내 주세요",
+                   "⚠️ This issue could not be processed and is closed, so comments here are not taken — please open a new issue"),
+    "decision_hint": ("ℹ️ 결정이 아니라 메시지로 보냈습니다. 결정하려면 `승인 {aid}` · `수정 요청 {aid}: <이유>` · `거절 {aid}: <이유>` 라고만 적어 주세요",
+                      "ℹ️ This was sent as a message, not as a decision. To decide, write only `approve {aid}` · `changes {aid}: <reason>` · "
+                      "`reject {aid}: <reason>`"),
     "sent_files": ("보낸 파일: {list}", "Sent files: {list}"),
     "folder_failed": ("⚠️ 올린 파일을 받지 못했습니다 ({folder}) — {why}", "⚠️ Could not get the uploaded files ({folder}) — {why}"),
     "files_came": ("**{tid}** 에 파일이 왔습니다{link}\n{summary}", "Files arrived for **{tid}**{link}\n{summary}"),
@@ -996,10 +1043,11 @@ def _issue_lang(store, act, title, body):
     return _lang.detect("{} {}".format(title or "", HTML_COMMENT_RE.sub("", body or "")))
 
 
-def apply(store, act, issue_no, user, got=None, failed=None):
+def apply(store, act, issue_no, user, got=None, failed=None, mail=None):
     """할 일을 Store 에 기록한다 (웹의 실시간 모드와 같은 호출). → (작업 ID, 답글 — 작업 언어로).
-    got · failed: fetch_files 의 결과 — 새 작업 · 메시지면 '보낸 파일' 결과물로 올리고 글의 링크를 결과물 번호로 바꾼다."""
-    got, failed = got or [], failed or []
+    got · failed: fetch_files 의 결과 — 새 작업 · 메시지면 '보낸 파일' 결과물로 올리고 글의 링크를 결과물 번호로 바꾼다.
+    mail: 이 지시의 이름 — 기록과 함께 적어, 끊긴 뒤 이미 기록했는지 알게 한다 (_record)."""
+    got, failed, arts = got or [], failed or [], []
     from .store import TASK_TYPES, PRIORITIES
     kind = act.get("kind")
     tid = act.get("task")
@@ -1019,18 +1067,19 @@ def apply(store, act, issue_no, user, got=None, failed=None):
             review = {"reviewer": act["review"], "rounds": int(rounds) if str(rounds or "").isdigit() else None,
                       "model": act.get("review_model"), "effort": act.get("review_effort"),
                       "doc": act.get("review_doc"), "venue": act.get("review_venue")}
+
+        def linked(task, made):
+            arts.extend(made)
+            return link_files(act.get("instruction") or "", task["id"], got, made, failed, lang=_lang.task_lang(task))
         t = store.create_task(act["title"], instruction=act.get("instruction") or "", type=act["type"],
                               agent=act.get("agent") or "Claude", repo=act.get("repo") or None,
                               branch=act.get("branch") or None, priority=act.get("priority") or "normal",
                               status="queued", created_by=user, related=act.get("related") or [],
                               model=act.get("model") or None, effort=act.get("effort") or None, review=review,
                               tags=["issue-{}".format(issue_no)], dedicated=bool(act.get("dedicated")),
-                              orchestrate=bool(act.get("orchestrate")))
+                              orchestrate=bool(act.get("orchestrate")), mail=mail, blind=bool(act.get("blind")),
+                              sent={"files": got, "issue": issue_no, "text": linked} if got or failed else None)
         lg = _lang.task_lang(t)
-        arts = []
-        if got or failed:
-            arts = store.add_sent_files(t["id"], got, issue=issue_no, rewrite=lambda a: link_files(
-                act.get("instruction") or "", t["id"], got, a, failed, lang=lg))
         return t["id"], "\n".join(x for x in [_t(
             lg, "registered", tid=t["id"], agent=t.get("agent") or "-",
             type=t["type"] if lg == "en" else TASK_TYPES.get(t["type"], t["type"]),
@@ -1048,9 +1097,11 @@ def apply(store, act, issue_no, user, got=None, failed=None):
         fresh = bool(act.get("fresh")) and store.load(tid).get("status") not in ("done", "cancelled")
         if fresh:
             store.set_fresh(tid, on=True, author=user)
-        arts = store.add_sent_files(tid, got, issue=issue_no) if got else []
-        message = link_files(act["message"], tid, got, arts, failed, lang=lg) if (got or failed) else act["message"]
-        store.add_user_comment(tid, message, artifact=act.get("artifact"), attachments=[a["id"] for a in arts])
+        def linked(task, made):
+            arts.extend(made)
+            return link_files(act["message"], tid, got, made, failed, lang=lg)
+        store.add_user_comment(tid, act["message"], artifact=act.get("artifact"), mail=mail,
+                               sent={"files": got, "issue": issue_no, "text": linked} if got or failed else None)
         return tid, "\n".join(x for x in [_t(lg, "sent", tid=tid, art=_t(lg, "sent_art", a=act["artifact"])
                                              if act.get("artifact") else ""),
                                           _t(lg, "sent_fresh") if fresh else "",
@@ -1063,7 +1114,7 @@ def apply(store, act, issue_no, user, got=None, failed=None):
             raise DevTrackError("수정 요청에는 무엇을 고칠지 적어 주세요 (`수정 요청 A-1: <이유>`)",
                           en="Say what to change in a change request (`changes A-1: <reason>`)")
         store.decide(tid, act["approval"], act["decision"], comment=act.get("comment") or "", by=user,
-                     selected=act.get("selected"))
+                     selected=act.get("selected"), mail=mail)
         word = DECISION_LABEL[act["decision"]][1 if lg == "en" else 0]
         return tid, _t(lg, "decided", tid=tid, aid=act["approval"], word=word)
     if kind == "complete":
@@ -1135,8 +1186,28 @@ class Poller(object):
         return r
 
 
+def _busy(st, now):
+    """다른 프로세스가 지금 확인하는 중인가. 확인하던 프로세스가 이 컴퓨터에서 죽었으면 기한을 기다리지 않는다."""
+    if now >= st.get("busy_until", 0):
+        return False
+    by = st.get("busy_by")
+    if isinstance(by, dict) and by.get("host") == socket.gethostname() and by.get("pid"):
+        return runs.proc_alive(by) is not False
+    return True
+
+
 def _due(st, every, force, now):
-    return force or (now - st.get("last_poll", 0) >= every - 1 and now >= st.get("busy_until", 0))
+    return (force or now - st.get("last_poll", 0) >= every - 1) and not _busy(st, now)
+
+
+# 우편함의 지시를 기록하는 방법의 판. 1 (기록 없음): 2026-12-25 전의 코드 — 지시의 이름을 작업에 적지도 보지도 않는다. 상태 파일은 함께 쓰므로, 새 코드가 기록하다
+# 끊긴 지시를 예전 코드가 이어받으면 두 번 기록된다. 그래서 한때에 한 판만 확인한다: 예전 판의 실행기 · 대기 대화가 하나라도 켜져 있으면 새 판은 나서지 않고(그쪽이
+# 하던 대로), 모두 꺼지면 이어받는다. 예전 판이 모두 일하는 중이라 한참 확인하지 않아도 대신하지 않는다 — 그쪽이 돌아와 다시 확인하는 것을 막을 수 없다.
+PROTOCOL = 2
+
+
+def _left_to_older(store):
+    return any((x.get("mailbox") or 1) < PROTOCOL for x in store.listeners(seen=False))
 
 
 def _lease(store, every, force):
@@ -1145,7 +1216,8 @@ def _lease(store, every, force):
     예전에는 대기 프로세스마다 30초마다 기록 잠금을 잡았는데, OLCF ~/www(NFS v3)에서는 잠금을 넘겨받는 데 한 번에
     1분 넘게 걸려(2026-12-15: watch 5개가 켜진 채로 76초) 우편함 확인 · 기록이 함께 밀렸다 — 이슈가 기록되기까지 1.5–4분.
     차례로 보일 때만 잠금을 잡고 그 안에서 다시 확인한다."""
-    if not _due(load_state(store.root), every, force, time.time()):
+    st = load_state(store.root)
+    if not _due(st, every, force, time.time()) or _left_to_older(store):
         return False
     with store.locked():
         st = load_state(store.root)
@@ -1153,13 +1225,15 @@ def _lease(store, every, force):
         if not _due(st, every, force, now):
             return False
         st["last_poll"] = now
-        st["busy_until"] = now + 300
+        st["busy_until"] = now + LEASE
+        st["busy_by"] = {"host": socket.gethostname(), "pid": os.getpid(), "ns": runs.pid_space()}
         save_state(store.root, st)
     return True
 
 
 def poll(store, cfg=None, user="user", every=DEFAULT_INTERVAL, force=False, gh=None):
-    """우편함을 한 번 확인한다. → {"done": [한 줄 …], "error": …} · 차례가 아니면 None."""
+    """우편함을 한 번 확인한다. → {"done": [한 줄 …], "error": …} · 차례가 아니면 None (force 는 간격만 건너뛴다 —
+    다른 프로세스가 확인하는 중이면 역시 None. 함께 돌면 같은 지시가 두 번 기록된다)."""
     cfg = cfg or load_config(store.root)
     if not cfg:
         return None
@@ -1171,20 +1245,45 @@ def poll(store, cfg=None, user="user", every=DEFAULT_INTERVAL, force=False, gh=N
     gh = gh or GitHub(token, cfg["github"])
     st = load_state(store.root)
     done = []
+    err = None
     try:
         _poll(store, cfg, st, gh, user, done)
-        st["last_error"] = None
-    except GitHubError as e:
-        st["last_error"] = str(e)
-        st["last_error_at"] = iso_now()
-        return {"error": str(e), "done": done}
+    except Exception as e:  # 디스크가 찼거나 GitHub 이 답하지 않음 등 — 다음 확인에서 이어서
+        err = str(e) if isinstance(e, DevTrackError) else "{}: {}".format(type(e).__name__, e)
     finally:
-        with store.locked():
-            cur = load_state(store.root)
-            st["last_poll"] = cur.get("last_poll", st.get("last_poll"))
-            st["busy_until"] = 0
-            save_state(store.root, st)
-    return {"done": done}
+        _save(store, st, busy=False, error=err or (st["unsent"][-1].get("error") if st["unsent"] else None))
+    return {"error": err, "done": done} if err else {"done": done}
+
+
+def _save(store, st, busy=True, error=False):
+    """지금까지 처리한 것을 바로 적는다 — 도중에 끊겨도 같은 지시를 다시 기록하지 않게. 확인 중 표시(busy)도 늘린다."""
+    with store.locked():
+        st["last_poll"] = load_state(store.root).get("last_poll", st.get("last_poll"))
+        st["busy_until"] = time.time() + LEASE if busy else 0
+        if not busy:
+            st.pop("busy_by", None)
+        if error is not False:
+            st["last_error"] = error
+            if error:
+                st["last_error_at"] = iso_now()
+        save_state(store.root, st)
+
+
+# 지시 하나를 기록하는 순서: 작업에 기록(보낸 파일도 같은 저장에, 지시의 이름과 함께) → 처리했다고 저장 → 답글.
+# 기록과 저장 사이에서 끊기면 다음 확인이 같은 지시를 또 받으므로, 기록하기 전에 언제나 그 이름이 작업에 있는지 본다 — 잠금 안에서도(MailRecorded).
+# 글이나 시각으로 짐작하지 않고(같은 때 웹에서 온 다른 메시지를 이 지시로 알고 버림), 따로 적어 둔 '하던 것' 표시에 기대지도 않는다(다른 지시가 먼저 처리되면 덮임).
+# (예전에는 확인이 끝날 때 한 번만 저장해서, 할당량이 찬 2026-12-21 에 같은 메시지가 30초마다 다시 기록됐다)
+def _record(store, act, mail, run):
+    """act 를 한 번만 기록한다. mail: 이 지시의 이름 (저장소 + 이슈 번호 · 댓글 ID). run() → (작업 ID, 답글, 폴더에서 본 파일).
+    처리했다는 표시와 저장은 부른 쪽이 곧바로 한다."""
+    from .store import MailRecorded
+    tid = act.get("task")
+    if not tid or act.get("kind") == "new_task" or not store.mail_done(tid, mail):
+        try:
+            return run()
+        except MailRecorded as e:
+            tid = e.args[0]
+    return tid, _t(_task_lang(store, tid) or "ko", "recovered", tid=tid), None
 
 
 def _site(cfg, st):
@@ -1197,7 +1296,6 @@ def dedicated_hint(t, thread=True):
     지금 켜 둔 대기 모드 대화 · 기본 실행기는 이 작업을 받지 않으므로 사용자가 따로 열어야 시작된다.
     thread: 이 이슈가 그 작업의 대화 이슈 (새 작업 이슈) — 아니면(담당 지정 같은 한 번짜리 이슈) 댓글 안내를 빼고 말한다."""
     from .store import dedicated_launch, dedicated_runner, dedication
-    from . import models
     d = dedication(t)
     if not d or d.get("key"):
         return ""
@@ -1281,14 +1379,16 @@ def _missed_issues(gh, cfg, st, listed):
 
 
 def _poll(store, cfg, st, gh, user, done):
-    from .store import TASK_TYPES
+    from .store import TASK_TYPES, MailUnsure
     login = cfg.get("login") or ""
+    waiting, hold = st.setdefault("waiting", {}), []  # 읽지 못한 작업이 있어 등록을 미룬 새 이슈 {번호: 처음 미룬 때}
     since_i = st.get("since_issues") or cfg.get("since") or iso_now()
     since_c = st.get("since_comments") or cfg.get("since") or iso_now()
     listed = gh.issues_since(since_i)
     issues = [i for i in listed + _missed_issues(gh, cfg, st, listed) if "pull_request" not in i]
     comments = gh.comments_since(_earlier(since_c, LIST_LAG, cfg.get("since")))
     ignored = set(st["ignored"])
+    _resend(gh, st)
     for it in sorted(issues, key=lambda i: i.get("number", 0)):
         key = str(it["number"])
         st["since_issues"] = max(st.get("since_issues") or "", it.get("updated_at") or "")
@@ -1310,59 +1410,92 @@ def _poll(store, cfg, st, gh, user, done):
         if m:
             st["site"] = m.group(1)
         labels = [(x.get("name") if isinstance(x, dict) else x) for x in it.get("labels") or []]
-        act = parse_issue(it.get("title"), it.get("body"), labels, TASK_TYPES, cfg.get("default_agent") or "Claude")
         fm = FOLDER_RE.search(it.get("body") or "")
         folder = fm.group(1) if fm else None
+        act = {}
         try:
-            tid, msg, seen = _apply_with_files(store, gh, act, it["number"], user, it.get("body"),
-                                               branch=_branch(cfg, st, gh) if folder else None, folder=folder)
+            act = _parsed(lambda: parse_issue(it.get("title"), it.get("body"), labels, TASK_TYPES, cfg.get("default_agent") or "Claude"))
+            act["blind"] = time.time() - waiting.get(key, time.time()) >= UNREAD_WAIT
+            mail = "{}/issue/{}".format(gh.repo, key)
+            tid, msg, seen = _record(store, act, mail, lambda: _apply_with_files(
+                store, gh, act, it["number"], user, it.get("body"), mail, branch=_branch(cfg, st, gh) if folder else None, folder=folder))
+        except MailUnsure as e:
+            if key not in waiting:
+                done.append("#{} 등록을 미룸: 읽지 못한 작업({})이 있어 이미 등록했는지 알 수 없음 — 다음 확인에서 다시".format(it["number"], e))
+            waiting.setdefault(key, time.time())
+            hold.append(it.get("updated_at") or "")
+            continue
         except DevTrackError as e:
+            waiting.pop(key, None)
             st["issues"][key] = {"task": act.get("task"), "kind": "error", "closed": True}
+            _save(store, st)
             lg = _issue_lang(store, act, it.get("title"), it.get("body"))
             _say(gh, st, it["number"], _t(lg, "fail", e=_err(e, lg)))
-            _close(gh, it["number"], "not_planned")
+            _close(gh, st, it["number"], "not_planned")
             done.append("#{} 처리 실패: {}".format(it["number"], e))
             continue
+        waiting.pop(key, None)
         lg = _task_lang(store, tid) or "ko"
+        again = {RETRY: True} if folder else {}  # 폴더에서 무엇을 받았는지 모르면(기록한 뒤 끊김) 곧바로 다시 본다 — 이미 넣은 파일은 이름으로 걸러진다
         if act["kind"] == "new_task":
             st["issues"][key] = {"task": tid, "kind": "thread", "closed": False, "notified": [], "lang": lg}
             tf = folder or thread_folder(it["number"])
             if cfg.get("files") is not False:
-                st["folders"][tf] = {"task": tid, "issue": it["number"], "seen": seen or {}}
+                st["folders"][tf] = {"task": tid, "issue": it["number"], "seen": seen or again}
+            _save(store, st)
             _say(gh, st, it["number"], "{}\n\n{}".format(_linked(msg, _link(cfg, st, tid)), _help(cfg, st, gh, tf, lg)))
         else:
             if act["kind"] == "resume":
                 _mark_resumed(st, tid)
             st["issues"][key] = {"task": tid, "kind": "oneoff", "closed": True}
             if folder and act["kind"] == "comment" and cfg.get("files") is not False:
-                st["folders"][folder] = {"task": tid, "issue": it["number"], "seen": seen or {},
+                st["folders"][folder] = {"task": tid, "issue": it["number"], "seen": seen or again,
                                          "until": time.time() + FOLDER_WAIT}
             thread = next((n for n, v in st["issues"].items() if v.get("task") == tid and v.get("kind") == "thread"
                            and not v.get("closed")), None)
+            _save(store, st)
             more = "\n\n" + _t(lg, "more_in_thread", n=thread) if thread else ""
             _say(gh, st, it["number"], "{}{}".format(_linked(msg, _link(cfg, st, tid)), more))
-            _close(gh, it["number"], "completed")
+            _close(gh, st, it["number"], "completed")
         done.append("#{} → {}".format(it["number"], msg.replace("✅ ", "").replace("**", "")))
+    if hold:  # 미룬 이슈가 다음 목록에도 나오게
+        st["since_issues"] = min(hold + [st["since_issues"]])
     seen = set(st["comments"]) | set(st["posted"])
     for c in sorted(comments, key=lambda c: c.get("created_at") or ""):
         st["since_comments"] = max(st.get("since_comments") or "", c.get("updated_at") or "")
         cid = c.get("id")
         if cid in seen or BOT_MARK in (c.get("body") or ""):
             continue
-        st["comments"].append(cid)
         seen.add(cid)
         num = (c.get("issue_url") or "").rstrip("/").rsplit("/", 1)[-1]
         info = st["issues"].get(num)
-        if not info or info.get("kind") != "thread":
+        if not info:
+            st["comments"].append(cid)
             continue
         if ((c.get("user") or {}).get("login") or "") != login:
+            st["comments"].append(cid)
             done.append("#{} 의 댓글은 다른 계정이 써서 건너뜀".format(num))
             continue
-        act = parse_comment(c.get("body"), info["task"], TASK_TYPES)
+        lg = _task_lang(store, info.get("task")) or info.get("lang") or _lang.detect(c.get("body") or "")
+        if info.get("kind") == "error" or not info.get("task"):  # 작업으로 이어지지 않은 이슈 — 조용히 버리지 않고 알린다
+            st["comments"].append(cid)
+            _say(gh, st, num, _t(lg, "dead_issue"))
+            done.append("#{} 댓글: 처리하지 못한 이슈라 받지 않음".format(num))
+            continue
+        act = {}
         try:
-            tid, msg, _ = _apply_with_files(store, gh, act, num, user, c.get("body"))
+            act = _parsed(lambda: parse_comment(c.get("body"), info["task"], TASK_TYPES))
+            hint = _decision_hint(store, act, lg)
+            mail = "{}/comment/{}".format(gh.repo, cid)
+            tid, msg, _ = _record(store, act, mail, lambda: _apply_with_files(store, gh, act, num, user, c.get("body"), mail))
+            info.pop("unread", None)
+            st["comments"].append(cid)
+            _save(store, st)
         except DevTrackError as e:
-            lg = _task_lang(store, info["task"]) or info.get("lang") or "ko"
+            if _unread(e, info):  # 이어진 작업을 잠깐 못 읽음 — 버리지 않고 다음 확인에서 (목록은 LIST_LAG 만큼 겹쳐 읽는다)
+                continue
+            st["comments"].append(cid)
+            _save(store, st)
             _say(gh, st, num, _t(lg, "fail", e=_err(e, lg)))
             done.append("#{} 댓글 처리 실패: {}".format(num, e))
             continue
@@ -1370,8 +1503,8 @@ def _poll(store, cfg, st, gh, user, done):
             _mark_resumed(st, tid)
         try:
             gh.react(cid, "+1")
-            if "\n" in msg:  # 보낸 파일 결과는 반응만으로는 알 수 없다
-                _say(gh, st, num, msg)
+            if "\n" in msg or hint:  # 보낸 파일 결과 · 안내는 반응만으로는 알 수 없다
+                _say(gh, st, num, "\n\n".join(x for x in (msg, hint) if x))
         except GitHubError:
             _say(gh, st, num, msg)
         done.append("#{} 댓글 → {}".format(num, msg.replace("✅ ", "").replace("**", "")))
@@ -1379,18 +1512,18 @@ def _poll(store, cfg, st, gh, user, done):
     _follow_up(store, cfg, st, gh, done)
 
 
-def _apply_with_files(store, gh, act, number, user, body, branch=None, folder=None):
+def _apply_with_files(store, gh, act, number, user, body, mail, branch=None, folder=None):
     """apply + 보낸 파일 → (작업 ID, 답글, 폴더에서 본 파일 {경로: sha} 또는 None).
     새 작업 · 메시지면 글 속 저장소 파일 링크와 폴더(파일 올리기)의 파일을 내려받아 함께 넘기고, 다른 할 일이면 파일은 받지 않는다고 덧붙인다."""
     text = HTML_COMMENT_RE.sub("", body or "")
     links = file_links(text, gh.repo)
     if act.get("kind") not in ("new_task", "comment"):
-        tid, msg = apply(store, act, number, user)
+        tid, msg = apply(store, act, number, user, mail=mail)
         if folder or any(rest for _, _, _, rest in links):
             msg += "\n" + _t(_task_lang(store, tid) or "ko", "files_only")
         return tid, msg, None
     if not links and not folder:
-        tid, msg = apply(store, act, number, user)
+        tid, msg = apply(store, act, number, user, mail=mail)
         return tid, msg, None
     tmp = tempfile.mkdtemp(prefix="devtrack-mail-")
     try:
@@ -1398,11 +1531,16 @@ def _apply_with_files(store, gh, act, number, user, body, branch=None, folder=No
         seen = None
         if folder:
             try:
-                more, bad, seen = fetch_folder(gh, folder, branch or "main", tmp)
+                more, bad, seen, left = fetch_folder(gh, folder, branch or "main", tmp)
                 got, failed = got + more, failed + bad
+                if left:
+                    seen[RETRY] = True
             except GitHubError as e:
-                failed.append(_failed(None, folder, folder + "/", _file_error(e), _file_error(e, True)))
-        tid, msg = apply(store, act, number, user, got=got, failed=failed)
+                if _transient(e):  # 폴더 지켜보기가 이어서 받는다
+                    seen = {RETRY: True}
+                else:
+                    failed.append(_failed(None, folder, folder + "/", _file_error(e), _file_error(e, True)))
+        tid, msg = apply(store, act, number, user, got=got, failed=failed, mail=mail)
         return tid, msg, seen
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1443,31 +1581,50 @@ def _watch_folders(store, cfg, st, gh, done):
         return
     branch = _branch(cfg, st, gh)
     head = gh.branch_head(branch)
-    if head and head == st.get("head"):
-        return
+    if head and head == st.get("head"):  # 바뀐 것이 없으면 받을 것이 남은 폴더만
+        active = [(k, v) for k, v in active if (v.get("seen") or {}).get(RETRY)]
     for folder, info in active:
         tmp = tempfile.mkdtemp(prefix="devtrack-mail-")
         try:
             try:
-                got, failed, seen = fetch_folder(gh, folder, branch, tmp, info.get("seen"))
+                old = {k: v for k, v in (info.get("seen") or {}).items() if k != RETRY}
+                info["tries"] = info.get("tries", 0) + 1 if len(old) != len(info.get("seen") or {}) else 0
+                got, failed, seen, left = fetch_folder(gh, folder, branch, tmp, old, last=info["tries"] >= FOLDER_TRIES, n=info.get("n", 0))
+                if left:
+                    seen[RETRY] = True
             except GitHubError as e:
-                if e.status not in (401, 403):
+                if e.status not in (401, 403) or _transient(e):
                     raise
                 info["error"] = _file_error(e)
                 lg = _task_lang(store, info["task"]) or "ko"
                 _say(gh, st, info["issue"], _t(lg, "folder_failed", folder=folder, why=_file_error(e, lg == "en")))
                 continue
-            info["seen"] = seen
             if not got and not failed:
+                info["seen"] = seen
                 continue
-            tid = info["task"]
+            tid, arts = info["task"], []
             lg = _task_lang(store, tid) or "ko"
+
+            def linked(task, made):
+                arts.extend(made)
+                return link_files("", tid, got, made, failed, lang=lg)
             try:
-                arts = store.add_sent_files(tid, got, issue=info["issue"]) if got else []
-                store.add_user_comment(tid, link_files("", tid, got, arts, failed, lang=lg),
-                                       attachments=[a["id"] for a in arts])
+                have = store.mailed_files(tid)  # 앞선 확인이 보내 놓고 끊긴 것
+                late = [g for g in got if g["mail"] in have]
+                got = [g for g in got if g["mail"] not in have]
+                if got or failed:
+                    store.add_user_comment(tid, "", sent={"files": got, "issue": info["issue"], "text": linked})
             except DevTrackError as e:  # 작업이 지워진 경우 등
-                info["error"] = str(e)
+                if _unread(e, info):
+                    head = None  # 다음 확인에서 다시 보게
+                else:
+                    info["error"] = str(e)
+                continue
+            info.pop("unread", None)
+            info.update(seen=seen, n=info.get("n", 0) + 1)  # 작업에 넣은 뒤에만 본 것으로 — 먼저 적으면 넣지 못했을 때 그 파일을 다시 보지 않는다
+            _save(store, st)
+            if late and not arts and not failed:
+                _say(gh, st, info["issue"], _t(lg, "recovered", tid=tid))
                 continue
             summary = files_summary(arts, failed, lg)
             _say(gh, st, info["issue"], _t(lg, "files_came", tid=tid, link=_link(cfg, st, tid), summary=summary))
@@ -1477,20 +1634,83 @@ def _watch_folders(store, cfg, st, gh, done):
     st["head"] = head
 
 
+def _parsed(f):
+    """글을 읽다가 나는 뜻밖의 오류(버그)는 그 글 하나의 실패로 — 밖으로 나가면 우편함 전체가 그 글에서 멈춘다."""
+    try:
+        return f()
+    except DevTrackError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise DevTrackError("글을 읽지 못했습니다 ({}: {}) — 다르게 적어 다시 보내 주세요".format(type(e).__name__, e),
+                            en="Could not read this text ({}: {}) — write it differently and send it again".format(type(e).__name__, e))
+
+
+UNREAD_WAIT = 3600  # 초: 작업을 읽지 못할 때 이만큼은 다시 해 본다 (그 뒤에는 없는 작업으로 보고 알린다)
+
+
+def _unread(e, info):
+    """작업이 지워진 것이 아니라 기록 폴더가 잠깐 답하지 않은 것인지. info(그 이슈 · 폴더의 상태)에 처음 못 읽은 때를 적어 둔다."""
+    return isinstance(e, TaskMissing) and not e.deleted and time.time() - info.setdefault("unread", time.time()) < UNREAD_WAIT
+
+
+def _decision_hint(store, act, lg):
+    """'승인합니다' 처럼 번호 없이 쓴 결정은 메시지로만 들어간다 — 결정을 기다리는 요청이 있으면 쓰는 법을 답글로."""
+    if act.get("kind") != "comment" or not VERDICT_LIKE_RE.match(act.get("message") or ""):
+        return ""
+    wait = [a["id"] for a in store.load(act["task"]).get("approvals", []) if a.get("status") == "pending"]
+    return _t(lg, "decision_hint", aid=wait[-1]) if wait else ""
+
+
+def _transient(e):
+    """잠시 뒤 다시 하면 될 수 있는 GitHub 오류 — 연결 실패 · 서버 오류 · 호출 한도(429, 한도로 거절한 403)."""
+    return e.status is None or e.status >= 500 or e.status == 429 or e.status == 403 and "rate limit" in str(e).lower()
+
+
+def _send(gh, st, item):
+    if item.get("close"):
+        gh.close(item["n"], item["close"])
+        return
+    c = gh.comment(item["n"], item["text"])
+    if c and c.get("id"):
+        st["posted"].append(c["id"])
+
+
+def _try(gh, st, item):
+    """답글 · 닫기를 보낸다. 잠깐의 오류면 적어 두었다가 다음 확인 때 다시 (같은 이슈의 앞 것이 밀려 있으면 차례를 지켜 뒤에)."""
+    if not any(str(x.get("n")) == str(item["n"]) for x in st["unsent"]):
+        try:
+            return _send(gh, st, item)
+        except GitHubError as e:
+            if not _transient(e):
+                st["unsent_lost"] = {"n": item["n"], "error": str(e), "at": time.time()}  # devtrack doctor 가 보여 준다
+                return None
+            item["error"] = str(e)
+    st["unsent"].append(dict(item, at=time.time()))
+    return None
+
+
+def _resend(gh, st):
+    left, stuck = [], set()
+    for item in st["unsent"]:
+        if str(item["n"]) not in stuck:
+            try:
+                _send(gh, st, item)
+                continue
+            except GitHubError as e:
+                if not _transient(e) or time.time() - item.get("at", 0) > RESEND_FOR:
+                    continue
+                item["error"] = str(e)
+                stuck.add(str(item["n"]))
+        left.append(item)
+    st["unsent"] = left
+
+
 def _say(gh, st, number, text):
-    try:
-        c = gh.comment(number, text)
-        if c and c.get("id"):
-            st["posted"].append(c["id"])
-    except GitHubError as e:
-        st["last_error"] = str(e)
+    _try(gh, st, {"n": number, "text": text})
 
 
-def _close(gh, number, reason):
-    try:
-        gh.close(number, reason)
-    except GitHubError:
-        pass
+def _close(gh, st, number, reason):
+    _try(gh, st, {"n": number, "close": reason})
 
 
 def _mark_resumed(st, tid):
@@ -1504,7 +1724,9 @@ def _reopen_if_resumed(store, cfg, st, gh, num, info, done):
     """취소로 닫았던 대화 이슈: 그 작업을 재개했으면 이슈를 다시 열고 대화를 잇는다. 삭제됐거나 아직 취소 상태면 그대로."""
     try:
         t = store.load(info["task"])
-    except DevTrackError:
+    except TaskMissing as e:
+        if not e.deleted:  # 기록 폴더가 잠깐 답하지 않음 — 다음 확인에서
+            return
         info.pop("closed_for", None)
         info.pop("folders", None)
         return
@@ -1537,9 +1759,11 @@ def _follow_up(store, cfg, st, gh, done):
         tid = info["task"]
         try:
             t = store.load(tid)
-        except DevTrackError:
+        except TaskMissing as e:
+            if not e.deleted:  # 기록 폴더가 잠깐 답하지 않은 것을 지워진 것으로 보고 이슈를 닫지 않는다
+                continue
             _say(gh, st, num, _t(info.get("lang") or "ko", "deleted", tid=tid))
-            _close(gh, num, "not_planned")
+            _close(gh, st, num, "not_planned")
             info["closed"] = True
             _drop_folders(st, num)
             continue
@@ -1561,7 +1785,7 @@ def _follow_up(store, cfg, st, gh, done):
         if t.get("status") in ("done", "cancelled"):
             _say(gh, st, num, _t(lg, "done" if t["status"] == "done" else "cancel_closed", tid=tid,
                                  link=_link(cfg, st, tid)))
-            _close(gh, num, "completed" if t["status"] == "done" else "not_planned")
+            _close(gh, st, num, "completed" if t["status"] == "done" else "not_planned")
             info["closed"] = True
             if t["status"] == "cancelled":  # 재개하면 다시 연다 — 지켜보던 폴더도 그때 되살린다
                 info["closed_for"] = "cancelled"

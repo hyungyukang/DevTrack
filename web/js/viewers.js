@@ -27,11 +27,15 @@ export function artifactUrl(taskId, art) {
   return null;
 }
 
+/** 리포트 · 노트북의 HTML 을 앱 화면에 넣기 전에: 스크립트뿐 아니라, 누르면 앱의 버튼(data-action — 승인 등)이 되는 속성과
+ *  앱의 모양을 바꾸는 <style> · 입력 폼도 뺀다 (체크 목록의 체크 칸은 둔다) */
+const clean = (markup) => window.DOMPurify.sanitize(markup, { ALLOW_DATA_ATTR: false, FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select'] });
+
 /** opts.resolveFile(ref, { image }) — 리포트 안의 상대 경로(그림 · 링크)를 올라온 결과물과 연결 ({ url, href, title } 또는 null) */
 export function renderMarkdown(text, { breaks = true, resolveFile = null } = {}) {
   if (!text) return '';
   if (!window.marked || !window.DOMPurify) return `<pre>${esc(text)}</pre>`;
-  const out = window.DOMPurify.sanitize(window.marked.parse(String(text), { gfm: true, breaks }));
+  const out = clean(window.marked.parse(String(text), { gfm: true, breaks }));
   return resolveFile ? linkLocalFiles(out, resolveFile) : out;
 }
 
@@ -386,7 +390,7 @@ function renderOutput(o) {
   if (d['image/png']) return `<img src="data:image/png;base64,${joinSrc(d['image/png']).replace(/[^A-Za-z0-9+/=]/g, '')}" alt="">`;
   if (d['image/jpeg']) return `<img src="data:image/jpeg;base64,${joinSrc(d['image/jpeg']).replace(/[^A-Za-z0-9+/=]/g, '')}" alt="">`;
   if (d['image/svg+xml']) return `<img src="data:image/svg+xml;charset=utf-8,${encodeURIComponent(joinSrc(d['image/svg+xml']))}" alt="">`;
-  if (d['text/html'] && window.DOMPurify) return `<div class="nb-out">${window.DOMPurify.sanitize(joinSrc(d['text/html']))}</div>`;
+  if (d['text/html'] && window.DOMPurify) return `<div class="nb-out">${clean(joinSrc(d['text/html']))}</div>`;
   if (d['text/markdown']) return `<div class="nb-out markdown-body">${renderMarkdown(joinSrc(d['text/markdown']))}</div>`;
   if (d['text/plain']) return `<pre class="nb-out">${esc(joinSrc(d['text/plain']))}</pre>`;
   return '';

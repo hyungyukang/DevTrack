@@ -330,10 +330,18 @@ def terminate(proc, grace=10, leftovers=False):
     proc.wait()
 
 
-def _read(path, limit=8 * 1024 * 1024):
+def _read(path, limit=32 * 1024 * 1024):
+    """출력 파일. 아주 크면 앞부분(대화 ID)과 뒷부분(답 · 사용량)만 — 줄 단위 JSON 이라 가운데 줄이 빠져도 읽을 수 있다."""
     try:
+        size = os.path.getsize(path)
         with open(path, "rb") as fh:
-            return fh.read(limit).decode("utf-8", "replace")
+            if size <= limit:
+                data = fh.read()
+            else:
+                head = fh.read(1 << 20)
+                fh.seek(size - limit)
+                data = head[:head.rfind(b"\n") + 1] + fh.read().partition(b"\n")[2]
+        return data.decode("utf-8", "replace")
     except OSError:
         return ""
 

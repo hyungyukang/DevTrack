@@ -99,6 +99,7 @@ Claude · Codex 등 AI 에이전트가 수행하는 작업(코드 개발, 코드
 | `devtrack publish` | 웹 + 데이터를 정적 디렉토리(예: 웹 서버의 공개 폴더)로 배포 |
 | `devtrack password` | 웹에 비밀번호 걸기. 비밀번호를 넣은 브라우저만 기록을 읽음 (Apache `.htaccess` 와 `devtrack serve` 가 막음) |
 | `devtrack mailbox` | GitHub 비공개 저장소의 이슈를 우편함으로: 정적 웹에서 이슈로 보낸 지시 · 메시지 · 승인을 기다리던 `watch` · 대기 모드가 받아 기록. 그 저장소에 올린 파일의 링크는 작업의 보낸 파일로 함께 받음 |
+| `devtrack doctor` | 설치 · 실행 상태 점검 (저장 공간 · 권한 · 공개한 화면 · 실행기 · 우편함 · 훅 · 스킬). 읽기만 하고 고치는 방법을 알려 줌 |
 | `devtrack config` | 기록 폴더 · 웹 공개 폴더 확인 · 설정. `devtrack config data <폴더>` 로 정하면 어느 터미널 · 프로그램에서 실행하든 같은 곳에 기록 |
 | `devtrack pptx` | 설명 JSON 으로 편집 가능한 PowerPoint(발표 자료 · 포스터)를 표준 라이브러리만으로 만들고 글자 넘침 점검 · 미리보기 PDF/PNG — `/make-slides` · `/make-poster` 가 씀 |
 | `devtrack doc` · `devtrack svgcheck` | 작업이 다루는 문서 파일 경로 · SVG 도식 점검(실행 코드, 넘치거나 겹친 글자) + PNG 미리보기 — `/visualize-doc` 이 씀 |
@@ -201,7 +202,7 @@ devtrack inbox                              # 웹에서 온 새 지시 · 메시
 | `new` / `start` / `done` | 작업 생성 / 대기 작업 시작 / 완료 (`--by-user`: 사용자가 끝나지 않은 작업을 완료로 넘긴 것을 기록 — 웹의 **완료로 처리** 와 같음) |
 | `cancel` / `delete` | 작업 취소 (기록 유지, 대기 중인 승인 요청 철회) / 작업 삭제 (되돌릴 수 없음, 작업 ID 를 다시 입력해 확인 — 웹에서도 가능) |
 | `resume` | 취소한 작업 재개 — '대기'로 돌아가 담당 AI 가 지난 기록에 이어서 함 (웹의 **작업 재개** 도 같음) |
-| `step` / `status` / `log` | 현재 단계 / 상태·진행률 변경 / 기록 남기기 |
+| `step` / `status` / `log` | 현재 단계 / 상태·진행률 변경 (`status --repo` 대상 저장소 · `--lang` 작업 언어 정하기) / 기록 남기기 |
 | `plan` / `check` | 작업 계획 설정 / 단계 완료 표시 |
 | `link` | 작업 연결 (예: 데이터 분석 → 논문). `new --related T-ID` 로 생성 시 연결도 가능 |
 | `assign` | 담당 AI 바꾸기 (이름 직접 지정, 예: `Claude-long`) · 전용 대화로 정하기: `devtrack assign T-0090 Claude-long --dedicated --by-user` (작업 화면의 담당 AI 표시도 같음) |
@@ -227,7 +228,7 @@ devtrack inbox                              # 웹에서 온 새 지시 · 메시
 | `run` / `runs` | 오래 걸리는 명령(빌드 · 시뮬레이션 · 학습)을 백그라운드로 실행 — `--every` 분마다 진행을 확인해 기록하고, `--stall` 분 동안 새 출력 · CPU 사용 · 파일 변화가 없으면 '멈춤 의심' 문제를 열며, 끝나거나 멈추면 AI 에게 알림. `--slurm 작업번호` · `--pid` 는 이미 돌고 있는 작업 · 프로세스를 따라감 / 실행 목록 · `--log` 마지막 출력 · `--wait` · `--stop` (웹의 **중지** 단추도) |
 | `rules` | 에이전트 규칙: 짧은 규칙(`docs/AGENT_QUICK.md`), 주제를 주면 `docs/AGENT_PROTOCOL.md` 의 그 절만 |
 | `decide` / `comment` | 사용자 결정(`--select R1 R3`) · 메시지 기록 (`--artifact F-ID` 는 결과물 하나에 대한 메시지, 정적 모드에서 에이전트가 대신 기록) |
-| `inbox` | 처리할 사용자 입력 — 내게 배정된 작업만 (`--ack` 로 처리 완료 표시, `--wait` 로 새 입력이 올 때까지 대기 — 에이전트가 백그라운드로 실행해 두면 웹 지시에 바로 반응, `--all-agents` 모든 AI, `--task` 한 작업만, `--any-model` 다른 모델로 정한 작업까지) |
+| `inbox` | 처리할 사용자 입력 — 내게 배정된 작업만 (`--ack` 는 이 대화가 읽은 것을 처리 완료로 표시, `--wait` 로 새 입력이 올 때까지 대기 — 에이전트가 백그라운드로 실행해 두면 웹 지시에 바로 반응, `--all-agents` 모든 AI, `--task` 한 작업만, `--any-model` 다른 모델로 정한 작업까지) |
 | `hook` | Claude Code · Codex 의 PreToolUse 훅 — 그 세션이 맡은 작업을 사용자가 완료로 처리 · 취소 · 삭제했으면 다음 도구 실행을 막고 멈추게 함. 훅에는 항상 0 으로 끝나는 `bin/devtrack-hook` 을 건다 (설정: 웹의 사용 방법 5-4 · 11단계 ⑤) |
 | `watch` | AI 실행기: 웹에서 그 AI 에게 온 입력마다 AI 를 실행해 처리 (`--claude` = `claude -p`, `--codex` = `codex exec`, `--muse` = `muse exec`, 또는 `-- 명령`). `--claude` · `--codex` · `--muse` 는 작업마다 정한 모델 · 강도로 실행하고, 같은 작업은 같은 대화로 이어 감 — Codex 처럼 대기 모드가 없는 AI 용, 작업을 정한 모델로 지킬 때. `--fresh T` 는 그 작업의 다음 입력을 인계 메모부터 읽는 새 대화로 (긴 작업의 토큰 절약, 메모가 최신이 아니면 이전 대화가 먼저 정리). `--claude` 실행이 토큰(사용량) 한도로 끝나면 리셋 시각까지 기다렸다가 같은 대화로 자동으로 이어 감 (`--no-limit-wait` 로 끔) |
 | `show` / `list` | 작업 상세 / 목록 |
@@ -244,7 +245,11 @@ devtrack inbox                              # 웹에서 온 새 지시 · 메시
 
 - `request --commit` 시점의 변경사항 지문(fingerprint)을 저장하고, `apply` 할 때 다시 계산해 **승인한 diff 와 다르면 실행을 거부**합니다 (`--force` 로 무시 가능).
 - 승인되지 않은 요청, 이미 적용된 요청, 승인된 브랜치와 현재 브랜치가 다른 경우에도 실행하지 않습니다.
-- 커밋은 성공하고 푸시만 실패하면 그 사실이 기록되고 웹에 오류로 표시됩니다.
+- 커밋은 성공하고 푸시만 실패하면 그 사실이 기록되고 웹에 오류로 표시됩니다. 같은 `apply` 를 다시 부르면 올리기만 다시 합니다.
+- push 하면 함께 올라갈 다른 커밋은 승인 요청에 보이고, 승인 뒤 다른 커밋이 더해지면 실행하지 않습니다.
+- git 훅이 커밋할 파일이나 메시지의 제목 · 본문을 바꾸면 커밋하지 않고 올리지도 않습니다. `Change-Id` 처럼 꼬리말만 더하는 훅은 괜찮습니다.
+- 비밀번호 · 키가 들었을 수 있는 새 파일(`.env` · `*.pem` 등)은 이름을 직접 적지 않으면 diff 와 커밋에서 뺍니다.
+- `apply -m` 으로 커밋 메시지를 바꾸는 것은 사용자가 승인 코멘트에 `커밋 메시지: …` 로 적은 메시지 그대로일 때만 됩니다.
 
 ## 데이터 구조
 
@@ -261,7 +266,8 @@ data/
 
 ## 개발
 
+- 시험: `python3 tests/run.py` (1–2분, 표준 라이브러리만 — 실제 AI · GitHub · 기록은 건드리지 않음). 고르기: `python3 tests/run.py watch cards`
 - 프런트엔드: `web/js/app.js`(화면 · 라우팅 · 폴링), `web/js/viewers.js`(결과물 뷰어), `web/js/latex.js`(LaTeX → 문서 미리보기), `web/js/util.js`, `web/js/i18n.js`(화면 틀 영어/한국어), `web/css/app.css`
-- 백엔드: `devtrack/store.py`(데이터), `devtrack/cli.py`, `devtrack/server.py`, `devtrack/gitops.py`, `devtrack/demo.py`, `devtrack/latex.py`, `devtrack/pdf.py`(Markdown → PDF), `devtrack/docx.py`(Word → Markdown), `devtrack/models.py`(작업별 모델 · 추론 강도), `devtrack/manuscript.py`(논문 심사용 원고 · 그림 떠 두기)
+- 백엔드: `devtrack/store.py`(데이터), `devtrack/cli.py`, `devtrack/runner.py`(`watch` 의 부품), `devtrack/runs.py`(오래 걸리는 실행), `devtrack/doctor.py`(점검), `devtrack/server.py`, `devtrack/gitops.py`, `devtrack/demo.py`, `devtrack/latex.py`, `devtrack/pdf.py`(Markdown → PDF), `devtrack/docx.py`(Word → Markdown), `devtrack/models.py`(작업별 모델 · 추론 강도), `devtrack/manuscript.py`(논문 심사용 원고 · 그림 떠 두기)
 - 외부 라이브러리는 `web/vendor/` 에 고정 버전으로 포함 (marked 12.0.2, DOMPurify 3.1.6, highlight.js 11.9.0, KaTeX 0.16.11)
 - 문서는 짝으로 함께 고친다: `README.md`(영어) / `README.ko.md`(한국어), `web/guide.en.md` / `web/guide.md`

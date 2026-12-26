@@ -23,8 +23,8 @@ from . import DevTrackError
 # ~/.claude/cache/model-catalog/*-cc.json 에서 읽고 (claude_models), 읽지 못할 때만 이 목록을 쓴다
 CLAUDE_MODELS = (
     ("claude-fable-5-2", "Fable 5.2"),
-    ("claude-opus-5-5", "Opus 5.5"),
-    ("claude-sonnet-5-5", "Sonnet 5.5"),
+    ("claude-opus-5-6", "Opus 5.6"),
+    ("claude-sonnet-5-6", "Sonnet 5.6"),
     ("claude-haiku-5-5", "Haiku 5.5"),
 )
 CLAUDE_FAMILIES = ("fable", "opus", "sonnet", "haiku")
@@ -161,8 +161,25 @@ def allowed_efforts(agent=None, model=None):
     return known_efforts()
 
 
+def maker(model):
+    """모델 이름으로 아는 담당 AI ('claude' · 'codex' · 'muse'). 모르는 이름이면 None."""
+    m = (model or "").lower()
+    if _is_claude_model(m):
+        return "claude"
+    return "muse" if m.startswith("muse") else "codex" if re.match(r"gpt-|codex|o\d", m) else None
+
+
+def fits(agent, model):
+    """이 AI 가 쓸 수 있는 모델인지 — 다른 AI 의 모델이라고 분명히 아는 것만 False."""
+    a, m = (agent or "").strip().lower(), maker(model)
+    return a not in ("claude", "codex", "muse") or m is None or a == m
+
+
 def check_effort(agent, model, effort):
-    """고른 강도를 그 모델 · 담당 AI 가 받지 않으면 오류 (실행기가 AI 를 띄우다 실패하지 않게)."""
+    """고른 모델이 다른 AI 의 것이거나 강도를 그 모델 · 담당 AI 가 받지 않으면 오류 (실행기가 AI 를 띄우다 실패하지 않게)."""
+    if model and not fits(agent, model):
+        raise DevTrackError("{} 은(는) {} 의 모델이 아닙니다 — 담당 AI 에 맞는 모델을 고르세요".format(model_label(model), agent),
+                            en="{} is not one of {}'s models — choose a model that fits the AI".format(model_label(model), agent))
     if not effort:
         return
     allowed = allowed_efforts(agent, model)

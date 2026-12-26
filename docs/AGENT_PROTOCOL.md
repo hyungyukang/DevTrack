@@ -64,7 +64,7 @@ devtrack artifact $TID --url https://github.com/org/repo/pull/12 -n "PR"
 devtrack latex    $TID paper/main.tex                 # 논문: 컴파일 → PDF/오류 기록 (TeX 없으면 --pdf 로 기록)
 devtrack paper    $TID                                # 논문: 원고 폴더(tasks/<TID>/paper) 상태 · 빠진 그림 확인
 
-# 5. 커밋 승인 요청 (diff 자동 첨부) → 웹 알림
+# 5. 커밋 승인 요청 (diff 자동 첨부) → 웹 알림 (저장소 경로 없이 받은 작업이면 먼저 devtrack status $TID --repo ~/cfd-solver)
 AID=$(devtrack request $TID "HIP 포팅 커밋" --commit -m "Port solver to HIP" \
       -d "검증: CPU 대비 상대오차 3e-13" -a F-1)
 
@@ -73,6 +73,10 @@ devtrack wait $TID $AID --timeout 1800
 #   승인 → 커밋/푸시 실행
 devtrack apply $TID $AID
 #   수정 요청 → 코멘트대로 고친 뒤 새 승인 요청 (같은 요청은 재사용 불가)
+#   승인 코멘트에 '커밋 메시지: …' 로 다른 메시지가 적혀 있으면 → devtrack apply $TID $AID -m "그 메시지" (적힌 그대로만 — 일부만 쓰거나 고쳐 쓰면 거절.
+#   제목만 바꾸라는 것이면 본문과 Co-Authored-By 줄은 그대로 둬도 됨)
+#   '승인 요청에 없던 커밋' · 'git 훅이 바꿈' 으로 거절되면 → --force 로 밀지 말고 까닭을 사용자에게 알리고 새로 요청
+#   커밋은 됐는데 push 만 실패 · 도중에 끊김 → 까닭을 고친 뒤 같은 apply 를 다시 (다시 커밋하지 않고 이어서 마무리)
 #   결정 전에 변경을 더해야 하면 → 요청을 거두고 새로 요청 (사용자가 옛 diff 를 승인하지 않도록)
 devtrack withdraw $TID $AID -m "변경을 더해 다시 요청"
 
@@ -410,6 +414,10 @@ devtrack run $TID --pid 4321 --log out.log
 - 기다리는 동안 짧은 간격으로 `runs` · `tail` 을 되풀이해 부르지 않는다 — 부를 때마다 대화 전체를 다시 읽는다. 끝 · 멈춤 알림을 기다린다.
 - 사용자가 웹에서 **중지** 하거나 작업을 취소하면 실행기가 명령을 멈춘다 (중지는 [실행 알림] 으로 옴). `--pid` · `--slurm` 으로 따라가기만 한 것은
   작업을 취소해도 그대로 두고 따라가기만 그만둔다 (명시적인 중지에만 멈춤 — Slurm 은 `scancel`).
+- **감시 끊김**: 실행기가 죽었거나(컴퓨터 재부팅 등) 다른 컴퓨터의 실행기가 오래 소식이 없는 것. 명령이 끝났는지는 출력 파일로 확인하고, 필요하면 다시 실행한다. **실행 결과를 모름** 은 Slurm 이 결과를 알려 주지
+  않은 것 — 성공으로 보지 말고 출력 파일 · `sacct` 로 확인한다.
+- Codex 의 샌드박스 안에서는 실행기를 떼어 낼 수 없어 `--no-wait` 가 거절된다. 짧으면 `--no-wait` 없이 기다리고, 길면 Slurm 으로 내고 다음 차례에 `squeue` · 출력 파일로 확인하거나 사용자에게 터미널에서 실행해 달라고 한다.
+- 출력이 큰 명령은 `> 파일` 로 기록 폴더 밖에 쓰게 한다 (기록 폴더의 용량이 차면 DevTrack 전체가 기록하지 못한다 — 200 MB 를 넘으면 알린다).
 - `--fg`: 떼어 내지 않고 이 프로세스에서 실행 · 감시 (Slurm 배치 스크립트 안: `devtrack run $TID --fg -- srun ./model`).
 - 확인 · 목록: `devtrack runs` (실행 중인 것 모두) · `devtrack runs <T>` · `devtrack runs <T> <R>` (요약 · 마지막 출력). 마지막 출력 몇 줄은 웹에 보이므로
   비밀 값을 출력하는 명령은 조심한다.
@@ -472,7 +480,8 @@ devtrack inbox --wait          # 2. 백그라운드로 실행 → 아직 보지 
 - **내 이름**: `--as 이름` > `$DEVTRACK_AGENT` > `Claude`. Codex 는 `DEVTRACK_AGENT=Codex` 로 실행합니다
   (`~/.codex/config.toml` 의 `[shell_environment_policy.set]` 아래에 `DEVTRACK_AGENT = "Codex"`).
 - **받은 편지함**: `devtrack inbox` · `inbox --wait` 는 내게 배정된 작업과 담당 미정(`누구나`) 작업의 입력만 보여 줍니다.
-  `--all-agents` 는 전부, `--task T-0007` 은 그 작업만. `--ack` 는 보여 준 항목만 처리됨으로 표시합니다.
+  `--all-agents` 는 전부, `--task T-0007` 은 그 작업만. `--ack` 는 이 대화가 읽은(또는 실행기가 지시문에 넣어 준) 항목만 처리됨으로 표시합니다.
+  일하는 사이에 새로 온 것은 남기고 `📬 … 아직 읽지 않은 입력` 으로 알리므로, 그 줄이 보이면 `devtrack inbox --task <TID>` 로 읽고 처리한 뒤 다시 `--ack` 합니다.
 - **시작할 때 확인**: `devtrack start` (그리고 대기 작업에 대한 첫 `step`)는 담당이 다른 AI 면 거부합니다.
   담당 미정 작업은 먼저 시작한 AI 가 맡습니다 (동시에 시작하면 한쪽만 성공). 대신 맡기: `devtrack start <TID> --take`.
 - **완료 처리 · 취소 · 삭제 알림**도 그 작업의 담당 AI 에게만 갑니다.
@@ -553,7 +562,9 @@ devtrack watch --agent Gemini -- <AI 명령> [옵션…]    # 다른 AI: 프롬�
 - **watch 가 실행한 세션의 규칙**: 그 작업만 처리하고, 사용자 결정이 필요하면 `devtrack request` 를 남기고 끝낸다.
   `devtrack wait` · `inbox --wait` 로 기다리지 않는다 — 결정이 오면 watch 가 다시 실행한다.
 - 성공(exit 0)하면 넘긴 입력을 처리됨으로 표시하고, AI 의 마지막 메시지를 "실행 요약" 으로 기록합니다.
-  실패하면 경고를 남기고 입력은 그대로 둡니다 (watch 를 다시 켜면 다시 처리).
+  실패하면 1 · 5 · 15분 뒤 같은 대화로 다시 하고, 그래도 안 되면 까닭을 기록에 남기고 멈춥니다 (입력은 그대로 — 새 입력이 오거나 watch 를 다시 켜면 이어서).
+  그래서 다시 실행된 대화는 앞 실행이 어디까지 했는지 기록과 파일을 먼저 확인합니다 (같은 커밋 요청 · 결과물을 두 번 만들지 않게).
+- DevTrack 의 코드가 바뀌면 쉬는 동안 스스로 새 코드로 다시 켜집니다 (`--no-reload` 로 끔).
 - 실행 중에 사용자가 그 작업을 완료로 처리 · 취소 · 삭제하면 실행을 멈춥니다. 같은 AI 의 watch 는 하나만 실행됩니다.
 
 ## 다른 AI 에게 짧게 묻기 (`devtrack ask` · `council`)
@@ -715,7 +726,8 @@ devtrack cards $TID C2 --stop                         # 멈추기
 - diff 는 늘 바뀐 코드만: 빌드 결과물(CMake 빌드 폴더 = `CMakeCache.txt` 가 있고 커밋된 파일이 없는 폴더, `CMakeFiles/`, `cmake_install.cmake` 등 CMake 가 만든 파일,
   `build/` · `cmake-build-*/` 같은 빌드 폴더의 새 파일, `.o` · `.a` · `.so` · `.dylib` · `.mod` · `.pyc` 등, 실행 파일 · 라이브러리 바이너리, `__pycache__/`)는
   `.gitignore` 에 없어도 리뷰 diff · 커밋 승인 diff · 커밋에서 빠지고, 뺀 것은 출력과 승인 요청에 표시된다. 꼭 넣어야 하면 `--files <파일 이름>` 으로 이름을 그대로 적는다.
-- 커밋은 diff 에 넣은 파일만 스테이징해서 만든다 — 그 밖에 스테이징되어 있던 파일은 스테이징만 풀린다 (파일 내용은 그대로).
+- 커밋에는 diff 에 넣은 파일만 들어간다 — 그 밖에 스테이징되어 있던 것은 스테이징된 그대로 남는다. 저장소의 git 훅이 파일이나 메시지의 제목 · 본문을 바꾸면 커밋하지 않고 오류를 낸다 (꼬리말만 더하는 훅은 괜찮다).
+  병합하던 중이면 충돌을 모두 풀고(`git add`) 합치는 파일을 빠짐없이 넣어 요청한다 — 빠지면 요청이 거절된다.
 - 커밋이 반영되면 그 작업의 다음 변경은 다시 리뷰받고, 횟수도 새로 센다.
 - 두 AI 가 모두 켜져 있어야 저절로 이어진다 (`devtrack watch --claude` · `--codex`, 또는 대기 모드 대화). 같은 AI 의 다른 모델이 리뷰한다면 리뷰 쪽은 실행기로.
 

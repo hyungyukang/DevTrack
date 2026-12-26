@@ -326,7 +326,7 @@ const MUSE_ALL = ['minimal', ...CLAUDE_EFFORTS]; // models.MUSE_MODELS 와 함�
 /** 모델 선택 목록. index.json 의 models (devtrack/models.py 의 catalog() — 그 컴퓨터의 Claude Code · Codex 가 받아 둔 목록)를 받으면
  *  setModelCatalog 로 바꾼다. 아래는 index.json 에 목록이 없을 때 쓰는 기본값 */
 export const MODELS = {
-  claude: [['claude-fable-5-2', 'Fable 5.2'], ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'],
+  claude: [['claude-fable-5-2', 'Fable 5.2'], ['claude-opus-5-6', 'Opus 5.6'], ['claude-sonnet-5-6', 'Sonnet 5.6'],
     ['claude-haiku-5-5', 'Haiku 5.5']].map(([id, label]) => ({ id, label, efforts: CLAUDE_EFFORTS, family: id.split('-')[1] })),
   codex: [['gpt-6.3-astra', 'GPT-6.3-Astra', CODEX_PERSISTENT], ['gpt-6.2-sol', 'GPT-6.2-Sol', CODEX_ALL], ['gpt-6.2-astra', 'GPT-6.2-Astra', CODEX_ALL],
     ['gpt-6.1-terra', 'GPT-6.1 Terra', CODEX_ALL], ['gpt-6.1-sol', 'GPT-6.1-Sol', CODEX_ALL], ['gpt-6-astra', 'GPT-6-Astra', CODEX_ALL],

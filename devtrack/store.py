@@ -34,12 +34,13 @@ try:
 except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
-from . import DevTrackError, lang as _lang, access, gitops, live, mailbox, manuscript, models, svgcheck, usage as _usage
+from . import DevTrackError, TaskMissing, lang as _lang, access, gitops, live, mailbox, manuscript, models, svgcheck, usage as _usage
 
 # 다른 프로세스가 잠금을 쥐고 있을 때 다시 시도하는 간격 (초, 처음 → 최대)과, 그렇게 기다릴 최대 시간 (초 — 넘으면 블로킹 대기).
 # 최대 시간은 길게 둔다: 15초였을 때 OLCF ~/www 에서 기다리던 프로세스들이 모두 블로킹 줄로 넘어가 줄서기가 끝나지 않았다 (T-0086)
 _LOCK_RETRY = (0.01, 0.25)
 _LOCK_SPIN = 600
+_NO_FLOCK = (errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EINVAL)  # 이 파일시스템은 flock 을 지원하지 않는다
 REBUT_RENEW = 30   # 초: 토론 반박의 예약을 갱신하는 간격 (Store.rebut_lease)
 REBUT_LEASE = 300  # 초: 갱신이 이만큼 끊긴 다른 컴퓨터의 예약은 무시
 
@@ -66,14 +67,17 @@ def _flock(fh):
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
         except OSError as e:
-            if e.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+            if e.errno in _NO_FLOCK:
                 return False  # 일부 병렬 파일시스템(Lustre 등)은 flock 미지원 — 잠금 없이 진행
+            # EAGAIN · EACCES 는 누가 쥐고 있음. 그 밖(ENOLCK · EIO — NFS 잠금 서버가 잠깐 거절)도 잠기지 않은 것이므로 다시 시도한다
         time.sleep(delay)
         delay = min(delay * 1.5, most)
     try:
         fcntl.flock(fh, fcntl.LOCK_EX)
         return True
-    except OSError:
+    except OSError as e:
+        if e.errno not in _NO_FLOCK:
+            sys.stderr.write("[devtrack] ⚠ 기록 잠금을 얻지 못해 잠금 없이 저장합니다 ({}) — 여러 AI 가 함께 기록하는 중이면 확인하세요\n".format(e))
         return False
 
 
@@ -182,6 +186,18 @@ def is_unassigned(name):
 def agent_matches(task_agent, agent):
     """agent 가 None 이면 모든 작업. 담당 AI 가 정해지지 않은 작업은 모든 AI 에게 해당한다."""
     return agent is None or is_unassigned(task_agent) or agent_key(task_agent) == agent_key(agent)
+
+
+class MailRecorded(Exception):
+    """우편함의 그 지시는 이미 기록됐다 — 잠금 안에서 본 것 (args[0]: 작업). 부른 우편함은 다시 기록하지 않고 처리한 것으로 적는다."""
+
+
+class MailUnsure(Exception):
+    """우편함의 이 지시로 만든 작업이 이미 있는지 지금은 알 수 없다 — 읽지 못한 작업(args[0])이 있다. 만들지 않고 다음 확인에서 다시 본다."""
+
+
+def _has_mail(t, mail):
+    return any((e.get("meta") or {}).get("mail") == mail for e in t.get("log", [])) or any(a.get("mail") == mail for a in t.get("approvals", []))
 
 
 AGENT_NAME_RE = re.compile(r"^[^\s\"'`$\\;|&<>(){}\[\]*?!#](?:[^\"'`$\\;|&<>(){}\[\]*?!#\n\r\t]{0,38}[^\s\"'`$\\;|&<>(){}\[\]*?!#])?$")
@@ -760,8 +776,20 @@ def mirror_tree(src, dst):
                     continue
             except FileNotFoundError:
                 pass
-            shutil.copy2(s, d)
-            _chmod(d, 0o644)
+            _copy_over(s, d)
+
+
+def _copy_over(src, dst):
+    """src 를 dst 자리에 — 다 복사한 뒤 이름을 바꾼다. 저장 공간이 차거나 읽는 중에 바뀌어도 반쯤 쓴 파일이 보이지 않게."""
+    tmp = os.path.join(os.path.dirname(dst), ".tmp-" + uuid.uuid4().hex)
+    try:
+        shutil.copy2(src, tmp)
+        _chmod(tmp, 0o644)
+        os.replace(tmp, dst)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
 
 
 _WEB_REF = re.compile(r'((?:src|href)=")((?:js|css|vendor)/[^"?#]+)(")')
@@ -898,14 +926,28 @@ class Store:
         self.tasks_dir = os.path.join(self.root, "tasks")
         self.index_path = os.path.join(self.root, "index.json")
         self.publish_dir = os.path.abspath(os.path.expanduser(publish_dir)) if publish_dir else None
+        self._undo = []            # 저장하지 못하면 되돌릴 파일 일 (_put_file · _new_version → edit)
         self._paper_dirty = set()  # 원고 · 그림 결과물이 바뀐 작업 — 저장할 때 원고 폴더를 다시 만든다
         self.paper_status = {}     # 이번 실행에서 다시 만든 원고 폴더의 상태 (paper_folder 의 반환값)
 
     # ------------------------------------------------------------------ 기본 I/O
     def ensure(self):
         os.makedirs(self.tasks_dir, exist_ok=True)
+        self._private_dir()
         if not os.path.exists(self.index_path):
             self.rebuild_index()
+
+    def _private_dir(self):
+        """.agent (대화 ID · 실행 출력 · 자문 전문)는 나만 — 기록 폴더가 곧 공개 폴더(data/)이고 여럿이 쓰는 컴퓨터일 때가 있다."""
+        d = os.path.join(self.root, ".agent")
+        try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            if os.stat(d).st_mode & 0o077:
+                os.chmod(d, 0o700)
+            if os.path.exists(self.deleted_path) and os.stat(self.deleted_path).st_mode & 0o077:
+                os.chmod(self.deleted_path, 0o600)
+        except OSError:
+            pass
 
     @contextlib.contextmanager
     def locked(self):
@@ -918,13 +960,13 @@ class Store:
                 if got:
                     fcntl.flock(fh, fcntl.LOCK_UN)
 
-    def _write_json(self, path, obj, mode=0o644):
+    def _write_json(self, path, obj, mode=0o644, compact=False):
         d = os.path.dirname(path)
         os.makedirs(d, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(obj, fh, ensure_ascii=False, indent=2)
+                json.dump(obj, fh, ensure_ascii=False, indent=None if compact else 2, separators=(",", ":") if compact else None)
                 fh.write("\n")
             _chmod(tmp, mode)
             os.replace(tmp, path)
@@ -937,51 +979,124 @@ class Store:
         return os.path.join(self.tasks_dir, normalize_task_id(tid))
 
     def task_ids(self):
-        if not os.path.isdir(self.tasks_dir):
+        try:
+            names = os.listdir(self.tasks_dir)
+        except FileNotFoundError:
             return []
-        ids = [n for n in os.listdir(self.tasks_dir)
-               if re.match(r"^T-\d{4,}$", n) and os.path.exists(os.path.join(self.tasks_dir, n, "task.json"))]
+        ids = [n for n in names if re.match(r"^T-\d{4,}$", n) and self.has_task(n)]
         return sorted(ids, key=lambda x: int(x[2:]))
+
+    def has_task(self, tid):
+        """작업 파일이 있는가. '없다' 는 확실할 때만 — 잠깐의 읽기 오류(NFS)는 있는 것으로 본다 (읽을 때 그 오류가 드러난다)."""
+        try:
+            os.stat(os.path.join(self.tasks_dir, tid, "task.json"))
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError:
+            pass
+        return True
 
     def load(self, tid):
         tid = normalize_task_id(tid)
         path = os.path.join(self.tasks_dir, tid, "task.json")
-        if not os.path.exists(path):
-            gone = next((d for d in self.deleted_tasks() if d.get("id") == tid), None)
-            if gone:
-                raise DevTrackError("{} ({}) 은(는) 삭제된 작업입니다".format(tid, gone.get("title") or ""),
-                                    en="{} ({}) was deleted".format(tid, gone.get("title") or ""))
-            raise DevTrackError("작업을 찾을 수 없습니다: {}".format(tid), en="Task not found: {}".format(tid))
-        with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+        try:  # exists() 로 먼저 보지 않는다 — NFS 가 잠깐 답하지 않아도 False 라서, 도는 일이 '삭제됨' 으로 멈췄다
+            with open(path, encoding="utf-8") as fh:
+                return json.load(fh)
+        except FileNotFoundError:
+            pass
+        gone = next((d for d in self.deleted_tasks() if d.get("id") == tid), None)
+        if gone:
+            raise TaskMissing("{} ({}) 은(는) 삭제된 작업입니다".format(tid, gone.get("title") or ""),
+                              en="{} ({}) was deleted".format(tid, gone.get("title") or ""), deleted=True)
+        raise TaskMissing("작업을 찾을 수 없습니다: {}".format(tid), en="Task not found: {}".format(tid))
 
-    def all_tasks(self):
+    def all_tasks(self, strict=False):
+        """작업 전부. 읽지 못한 작업은 알리고 뺀다 — strict 면 잠깐의 읽기 오류(OSError)는 올린다 (빠진 채로 색인을 쓰지 않게)."""
         out = []
         for tid in self.task_ids():
             try:
                 out.append(self.load(tid))
+            except TaskMissing:  # 목록을 읽은 뒤 지워짐
+                continue
             except (ValueError, OSError) as e:
+                if strict and isinstance(e, OSError):
+                    raise
                 sys.stderr.write("[devtrack] {} 읽기 실패: {}\n".format(tid, e))
         return out
 
     def _save(self, task):
         task["updated_at"] = now()
         self._write_json(os.path.join(self.tasks_dir, task["id"], "task.json"), task)
-        self.rebuild_index()
-        if task["id"] in self._paper_dirty:
-            self._paper_dirty.discard(task["id"])
-            self._refresh_papers(task)
-        self._sync_publish(task["id"])
+        self._undo = []  # 여기부터는 기록된 것 — 아래가 실패해도 되돌리지 않는다
+        self._after_save(task)
+
+    def _after_save(self, task=None):
+        """기록한 뒤의 일 — 색인(index.json) · 원고 폴더 · 공개 사본. 기록은 이미 저장됐으므로 실패해도 오류로 올리지 않는다:
+        부른 쪽(AI · 우편함)이 실패로 알고 같은 것을 다시 기록하면 둘이 된다 (할당량이 찬 2026-12-21 에 겪음)."""
+        try:
+            self.rebuild_index()
+            if task and task["id"] in self._paper_dirty:
+                self._paper_dirty.discard(task["id"])
+                self._refresh_papers(task)
+        except OSError as e:
+            sys.stderr.write("[devtrack] ⚠ 기록은 저장했지만 웹 요약(index.json)을 고치지 못했습니다: {} — 다시 기록하지 마세요. "
+                             "저장 공간 확인: devtrack doctor\n".format(e.strerror or e))
+            try:
+                os.utime(self.index_path)  # 공간이 없어도 됨 — 기다리는 프로세스(change_token)는 새 입력을 알아챈다
+            except OSError:
+                pass
+        self._sync_publish(task["id"] if task else None)
 
     @contextlib.contextmanager
     def edit(self, tid):
         tid = normalize_task_id(tid)
         with self.locked():
             task = self.load(tid)
-            yield task
-            self._save(task)
+            was = task.get("status")
+            self._undo = []
+            try:
+                yield task
+                self._save(task)
+            except BaseException:
+                self._roll_back()
+                raise
         if task.get("card_of") and task["status"] in ("done", "cancelled"):  # 다른 작업이 카드로 맡긴 작업 — 그쪽에 알린다
             self.settle_card_task(task["card_of"]["task"], task["card_of"]["card"])
+        if task["status"] != was and task["status"] in ("done", "cancelled"):
+            self._review_pair_ended(task)
+
+    def _roll_back(self):
+        """저장하지 못한 변경이 결과물 폴더에 한 일(새 파일 · 버전 이름 바꾸기)을 거꾸로 되돌린다."""
+        undo, self._undo = self._undo, []
+        for f in reversed(undo):
+            try:
+                f()
+            except OSError:
+                pass
+
+    def _put_file(self, dest, src=None, text=None, old=None):
+        """src(또는 글)를 dest 에 — 임시 파일에 다 쓴 뒤 이름을 바꾼다. old: 지금 dest 를 옮겨 둘 이름(이전 버전).
+        반쯤 쓴 파일이 남지 않고, 기록을 저장하지 못하면 edit 이 전 상태로 되돌린다."""
+        d = os.path.dirname(dest)
+        os.makedirs(d, exist_ok=True)
+        tmp = os.path.join(d, ".tmp-" + uuid.uuid4().hex)
+        try:
+            if src:
+                shutil.copyfile(src, tmp)
+            else:
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            _chmod(tmp, 0o644)
+            if old and os.path.exists(dest):
+                os.replace(dest, old)
+                self._undo.append(lambda: os.replace(old, dest))
+            os.replace(tmp, dest)
+            if not old:
+                self._undo.append(lambda: os.unlink(dest))
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
 
     @staticmethod
     def _next(task, prefix):
@@ -1024,13 +1139,16 @@ class Store:
     def create_task(self, title, instruction="", type="code", agent="Claude", repo=None, branch=None,
                     repo_url=None, tags=None, priority="normal", status="in_progress", created_by=None,
                     plan=None, related=None, model=None, effort=None, review=None, lang=None, dedicated=False, card=None,
-                    orchestrate=False):
+                    orchestrate=False, sent=None, mail=None, blind=False):
         """orchestrate: 감독 모드 — 담당 AI 가 감독이 되어 일을 나눌지 정하고 카드로 맡긴다 (규칙: devtrack rules orchestrate).
         card: 다른 작업의 카드로 맡기는 작업 {"task": 맡기는 작업, "spec": start_card 의 spec} (devtrack delegate --as-task). 카드 번호 배정 ·
         카드 추가 · 이 작업 만들기를 한 잠금에서 하고 지시는 카드에서 만든다. 작업의 card_of 가 카드를 가리키고, 끝나면 그 카드도 끝난다.
         review: 끝나면 다른 AI 에게 리뷰받기 {"reviewer", "rounds", "model", "effort"} (review_request 가 쓴다).
         lang: 작업 언어 ko · en — 없으면 제목 · 지시의 언어 (AI 의 기록 · 결과물과 자동 기록 문구가 따른다).
-        dedicated: 전용 대화로 진행 (맡을 대화는 그 대화가 devtrack start --dedicated 로 정함)."""
+        dedicated: 전용 대화로 진행 (맡을 대화는 그 대화가 devtrack start --dedicated 로 정함).
+        sent: 지시와 함께 보낸 파일 {"files", "issue", "text": (작업, 결과물 목록 → 링크를 결과물 번호로 바꾼 지시)} (GitHub 우편함) — 작업과 같은 저장으로
+        올린다. 그래서 파일이 빠진 작업이 남거나 AI 가 링크만 있는 지시를 먼저 보는 일이 없다. mail: 우편함이 이 지시에 붙인 이름 (mail_done).
+        blind: 읽지 못한 작업이 있어도 만든다 (오래 읽지 못해 망가진 것으로 볼 때 — 아니면 MailUnsure)."""
         agent = check_agent_name(agent or "Claude")
         if type not in TASK_TYPES:
             raise DevTrackError("알 수 없는 작업 유형: {} ({})".format(type, ", ".join(TASK_TYPES)),
@@ -1047,18 +1165,11 @@ class Store:
         review_plan = None
         if review and review.get("reviewer"):
             review_plan = _norm_review_plan(review, type)
-        repo_info = {}
-        if repo:
-            repo_info["path"] = os.path.abspath(os.path.expanduser(repo))
-            if gitops.is_repo(repo_info["path"]):
-                branch = branch or gitops.current_branch(repo_info["path"])
-                repo_url = repo_url or gitops.remote_url(repo_info["path"])
-        if branch:
-            repo_info["branch"] = branch
-        if repo_url:
-            repo_info["url"] = repo_url
+        repo_info = _repo_info(repo, branch, repo_url)
         self.ensure()
         with self.locked():
+            if mail:
+                self._check_new_mail(mail, blind)
             used = [int(i[2:]) for i in self.task_ids()]
             used += [int(d["id"][2:]) for d in self.deleted_tasks() if re.match(r"^T-\d+$", d.get("id", ""))]
             tid = "T-{:04d}".format(max(used, default=0) + 1)
@@ -1125,11 +1236,50 @@ class Store:
                 self._log(task, "전용 대화로 진행하기로 함", kind="info", author=created_by or task["agent"])
             if orchestrate:
                 self._log(task, "감독 모드로 진행하기로 함", kind="info", author=created_by or task["agent"])
+            if mail:
+                task["mail"] = mail
             if card:
                 self._save_card_task(parent, task, spec, created_by)
-            else:
+                return task
+            self._undo = []
+            try:
+                if sent:
+                    arts = self._take_sent(task, sent["files"], sent.get("issue"))
+                    task["instruction"] = sent["text"](task, arts)
+                    if arts:
+                        task["sent_files"] = [a["id"] for a in arts]
                 self._save(task)
+            except BaseException:
+                self._roll_back()
+                raise
         return task
+
+    def _check_new_mail(self, mail, blind):
+        """이 지시로 만든 작업이 이미 있으면 MailRecorded. 읽지 못한 작업이 바로 그 작업일 수 있으므로 건너뛰지 않는다 (건너뛰었더니 이슈 하나가 작업 둘이 됐다)."""
+        lost = []
+        for tid in self.task_ids():
+            try:
+                if self.load(tid).get("mail") == mail:
+                    raise MailRecorded(tid)
+            except TaskMissing as e:
+                lost += [] if e.deleted else [tid]
+            except (ValueError, OSError):
+                lost.append(tid)
+        if lost and not blind:
+            raise MailUnsure(", ".join(lost[:5]))
+
+    def mail_done(self, tid, mail):
+        """작업 tid 에 우편함의 지시 mail(이슈 · 댓글마다 다른 이름)이 이미 기록됐는지. 기록과 같은 저장에 이름을 적으므로 이것만 보면 된다."""
+        try:
+            return _has_mail(self.load(tid), mail)
+        except TaskMissing as e:
+            if e.deleted:
+                return False
+            raise
+
+    def mailed_files(self, tid):
+        """우편함의 폴더에서 이 작업에 이미 넣은 파일의 이름들 (fetch_folder 가 붙인 mail)."""
+        return {m for a in self.load(tid).get("artifacts", []) for m in a.get("mail") or []}
 
     def _save_card_task(self, parent, task, spec, author):
         """카드를 먼저, 그 카드로 맡기는 작업을 나중에 저장한다 — 카드 없는 작업이 상대 AI 에게 가지 않게. 실패하면 둘 다 되돌리고,
@@ -1156,7 +1306,7 @@ class Store:
             if rid == self_id:
                 raise DevTrackError("작업을 자기 자신과 연결할 수 없습니다: {}".format(rid),
                                     en="A task cannot be linked to itself: {}".format(rid))
-            if not os.path.exists(os.path.join(self.tasks_dir, rid, "task.json")):
+            if not self.has_task(rid):
                 raise DevTrackError("연결할 작업을 찾을 수 없습니다: {}".format(rid), en="Task to link not found: {}".format(rid))
             if rid not in out:
                 out.append(rid)
@@ -1232,10 +1382,11 @@ class Store:
                 elif old != status:
                     self._set_status(t, status, author, detail=message)
                     message = None
-            if progress is not None:
+            if progress is not None and not (step and t["status"] == "done"):  # 끝난 작업에 남긴 단계는 기록만 — '완료 · 40%' 가 되지 않게
                 t["progress"] = max(0, min(100, int(progress)))
             if step:
-                t["current_step"] = step
+                if t["status"] != "done":
+                    t["current_step"] = step
                 self._log(t, step, kind="step", author=author, meta={"progress": t.get("progress")})
             if message:
                 self._log(t, message, kind=kind, author=author)
@@ -1255,6 +1406,28 @@ class Store:
                                                "from": {"model": old[0], "effort": old[1]}})
             return t
 
+    def set_lang(self, tid, lang, author=None):
+        """작업 언어(기록 · 화면에 남는 글)를 바꾼다."""
+        code = _lang.norm(lang)
+        if not code:
+            raise DevTrackError("알 수 없는 언어: {} (ko · en)".format(lang), en="Unknown language: {} (ko, en)".format(lang))
+        with self.edit(tid) as t:
+            if _lang.task_lang(t) != code or not t.get("lang"):
+                t["lang"] = code
+                self._log(t, "작업 언어: " + _lang.LANGS[code], kind="info", author=author, meta={"lang": code})
+            return t
+
+    def set_repo(self, tid, path, author=None):
+        """작업의 대상 저장소를 정한다 (웹 · 우편함에서 경로 없이 지시한 작업 — 없으면 리뷰 · 커밋을 요청할 수 없다)."""
+        info = _repo_info(path)
+        if not os.path.isdir(info["path"]):
+            raise DevTrackError("폴더가 없습니다: {}".format(info["path"]), en="No such folder: {}".format(info["path"]))
+        with self.edit(tid) as t:
+            if t.get("repo") != info:
+                t["repo"] = info
+                self._log(t, "대상 저장소: " + info["path"], kind="info", author=author)
+            return t
+
     def _claim(self, t, agent, take=False):
         cur = t.get("agent")
         if agent_key(cur) == agent_key(agent):
@@ -1269,9 +1442,7 @@ class Store:
         if not take:
             raise DevTrackError("{0} 은(는) {1} 에게 배정된 작업입니다 — {1} 이(가) 처리합니다. "
                                 "대신 맡으려면: devtrack start {0} --take".format(t["id"], cur))
-        t["agent"] = agent
-        self._log(t, "담당 AI 변경: {} → {}".format(cur, agent), kind="info", author=agent,
-                  meta={"agent": agent, "from": cur})
+        self._hand_over(t, agent, agent)
 
     # ------------------------------------------------------------------ 담당 AI 바꾸기 · 전용 대화
     def set_agent(self, tid, agent, author=None):
@@ -1284,15 +1455,26 @@ class Store:
                 return t
             if t.get("orchestrate"):
                 check_supervisor(agent)
-            models.check_effort(agent, t.get("model"), t.get("effort"))
-            t["agent"] = agent
-            self._log(t, "담당 AI 변경: {} → {}".format(cur, agent), kind="info", author=author,
-                      meta={"agent": agent, "from": cur})
-            d = t.get("dedicated") or {}
-            if d.get("key"):
-                t["dedicated"] = {"wanted": True, "at": now(), "by": author}
-                self._log(t, "전용 대화 묶임 해제 (담당 AI 변경) — 새 담당 AI 의 대화가 맡습니다", kind="info", author=author)
+            if models.fits(agent, t.get("model")):
+                models.check_effort(agent, t.get("model"), t.get("effort"))
+            self._hand_over(t, agent, author)
             return t
+
+    def _hand_over(self, t, agent, author):
+        """담당 AI 를 바꾸고, 앞 담당의 것(그 AI 만 아는 모델 · 전용으로 맡은 대화)을 뗀다."""
+        cur = t.get("agent") or "누구나"
+        t["agent"] = agent
+        self._log(t, "담당 AI 변경: {} → {}".format(cur, agent), kind="info", author=author,
+                  meta={"agent": agent, "from": cur})
+        if t.get("model") and not models.fits(agent, t["model"]):
+            old = models.task_spec(t)
+            t["model"] = t["effort"] = None
+            self._log(t, "모델 지정 해제 — 어떤 모델이든 처리", kind="info", author=author,
+                      meta={"model": None, "effort": None, "from": {"model": old[0], "effort": old[1]}})
+        d = t.get("dedicated") or {}
+        if d.get("key"):
+            t["dedicated"] = {"wanted": True, "at": now(), "by": author}
+            self._log(t, "전용 대화 묶임 해제 (담당 AI 변경) — 새 담당 AI 의 대화가 맡습니다", kind="info", author=author)
 
     def set_dedicated(self, tid, on=True, key=None, agent=None, take=False, author=None):
         """전용 대화 켜기 · 끄기.
@@ -1456,17 +1638,26 @@ class Store:
                     touched.append(other["id"])
             items = [d for d in self.deleted_tasks() if d.get("id") != tid]
             items.append({"id": tid, "title": t["title"], "type": t["type"], "agent": t.get("agent"),
-                          "status": t["status"], "at": now(), "by": author, "ack": author != USER})
+                          "status": t["status"], "at": now(), "by": author, "ack": author != USER,
+                          "dedicated": _dedicated_brief(t, keep_done=True)})  # 맡고 있던 대화가 알림을 받게
             left = record.left_behind(t)
             if left:
                 items[-1]["routing"] = left
-            self._write_json(self.deleted_path, {"deleted": items})  # 지우기 전에 — 도중에 끊겨도 결정과 쓴 번호가 남게
-            shutil.rmtree(self.task_dir(tid))
+            self._write_json(self.deleted_path, {"deleted": items}, mode=0o600)  # 지우기 전에 — 도중에 끊겨도 결정과 쓴 번호가 남게
+            # NFS 는 누가 열어 둔 파일을 .nfs… 로 남겨 폴더를 못 지울 때가 있다 — task.json 만 없으면 지운 것이다 (남은 폴더는 다음 삭제 때 치움)
+            try:
+                os.unlink(os.path.join(self.task_dir(tid), "task.json"))
+            except FileNotFoundError:
+                pass
+            shutil.rmtree(self.task_dir(tid), ignore_errors=True)
+            for d in items:  # 전에 다 지우지 못한 폴더
+                if not self.has_task(d["id"]):
+                    shutil.rmtree(self.task_dir(d["id"]), ignore_errors=True)
             # 실행 출력(devtrack run) — 아직 돌던 실행기는 작업이 없어진 것을 보고 명령을 멈춘 뒤 끝난다
             shutil.rmtree(os.path.join(self.root, ".agent", "runs", tid), ignore_errors=True)
             shutil.rmtree(os.path.join(self.root, ".agent", "asks", tid), ignore_errors=True)
             shutil.rmtree(os.path.join(self.root, ".agent", "cards", tid), ignore_errors=True)
-            self.rebuild_index()
+            self._after_save()
         if self.publish_dir and not self.publish_is_root():
             shutil.rmtree(os.path.join(self.publish_dir, "data", "tasks", tid), ignore_errors=True)
             for oid in touched:
@@ -1474,6 +1665,7 @@ class Store:
             self._sync_publish()
         if t.get("card_of"):
             self.settle_card_task(t["card_of"]["task"], t["card_of"]["card"])
+        self._review_pair_ended(t, deleted=True, author=author)
         return {"id": tid, "title": t["title"], "artifacts": len(t.get("artifacts", [])), "unlinked": touched}
 
     def add_log(self, tid, message, kind="info", detail=None, author=None, meta=None):
@@ -1612,48 +1804,53 @@ class Store:
             return None
         return sum(1 for e in self._after_note(t) if not (e.get("meta") or {}).get("note_version"))
 
-    def add_user_comment(self, tid, message, artifact=None, attachments=None):
+    def add_user_comment(self, tid, message, artifact=None, sent=None, mail=None):
         """사용자 메시지 (사용자 → 담당 AI). artifact: 이 메시지가 가리키는 결과물 (결과물 화면의 수정 요청 · 추가 지시) —
         결과물은 새 버전이 올라와도 ID 가 같으므로 ref 로 남겨 두면 그 결과물의 기록으로 이어진다.
-        attachments: 이 메시지와 함께 보낸 파일의 결과물 ID (add_sent_files) — 받은 편지함에 파일 경로가 붙는다."""
-        if not message or not message.strip():
+        sent: 함께 보낸 파일 {"files", "issue", "text": (작업, 결과물 목록 → 링크를 결과물 번호로 바꾼 글)} (GitHub 우편함) — 메시지와 같은 저장으로 올리고,
+        받은 편지함에 파일 경로가 붙는다. mail: 우편함이 이 메시지에 붙인 이름 (mail_done)."""
+        if not sent and not (message or "").strip():
             raise DevTrackError("메시지가 비어 있습니다", en="The message is empty")
-        sent = {"attachments": list(attachments)} if attachments else {}
         with self.edit(tid) as t:
-            if not artifact:
-                return self._log(t, message.strip(), kind="user", author=USER, meta=sent or None)
-            fid = normalize_item_id(artifact, "F")
-            art = self._find(t.get("artifacts", []), fid, "결과물")
-            return self._log(t, message.strip(), kind="user", author=USER, ref=fid,
-                             meta=dict(sent, artifact=fid, artifact_title=art.get("title"),
-                                       version=art.get("version", 1)))
-
-    def add_sent_files(self, tid, files, issue=None, rewrite=None, author=USER):
-        """사용자가 보낸 파일(GitHub 우편함)을 '보낸 파일' 결과물(분류 source, sent)로 올린다 → 결과물 목록.
-        files: [{"path": 내려받은 파일, "filename": 이름}]. rewrite: 새 작업이면 (결과물 목록 → 링크를 결과물 번호로 바꾼 지시) —
-        같은 저장에서 지시를 바꿔, AI 가 링크만 있는 지시를 먼저 보는 일이 없게 한다."""
-        with self.edit(tid) as t:
-            arts = []
-            for f in files:
-                old = next((a for a in reversed(t.get("artifacts", []))
-                            if a.get("sent") and a.get("filename") == f["filename"] and a.get("path")), None)
-                if old:  # 같은 이름을 다시 보내면 그 보낸 파일의 새 버전 (고친 원고를 다시 올린 경우)
-                    a = self._new_version(t, old, f["path"], author=author, log=False)
-                    if a.get("unchanged"):
-                        continue
-                    self._log(t, "보낸 파일 새 버전 (v{}): {}".format(a["version"], a["title"]), kind="artifact", author=author,
-                              ref=a["id"], meta={"category": "source", "kind": a["kind"], "sent": True, "version": a["version"]})
-                else:
-                    a = self._add_artifact(t, path=f["path"], filename=f["filename"], category="source", author=author,
-                                           extra={"sent": {"via": "github", "issue": issue}}, log=False)
-                    self._log(t, "보낸 파일: {}".format(a["title"]), kind="artifact", author=author, ref=a["id"],
-                              meta={"category": "source", "kind": a["kind"], "sent": True})
-                arts.append(a)
-            if rewrite:
-                t["instruction"] = rewrite(arts)
+            if mail and _has_mail(t, mail):
+                raise MailRecorded(t["id"])
+            art = self._find(t.get("artifacts", []), normalize_item_id(artifact, "F"), "결과물") if artifact else None
+            meta = {"mail": mail} if mail else {}
+            if sent:
+                arts = self._take_sent(t, sent["files"], sent.get("issue"))
+                message = sent["text"](t, arts)
                 if arts:
-                    t["sent_files"] = [a["id"] for a in arts]
-            return arts
+                    meta["attachments"] = [a["id"] for a in arts]
+            if art:
+                meta.update(artifact=art["id"], artifact_title=art.get("title"), version=art.get("version", 1))
+            return self._log(t, message.strip(), kind="user", author=USER, ref=art["id"] if art else None, meta=meta or None)
+
+    def _take_sent(self, t, files, issue=None, author=USER):
+        """사용자가 보낸 파일(GitHub 우편함)을 '보낸 파일' 결과물(분류 source, sent)로 작업 t 에 넣는다 (저장은 부른 쪽) → 결과물 목록 —
+        files([{"path": 내려받은 파일, "filename": 이름}])와 같은 차례 · 같은 수: 부른 쪽이 짝을 지어 글 속 링크를 바꾼다."""
+        arts = []
+        for f in files:
+            used = {a["id"] for a in arts}  # 한 번에 보낸 이름이 같은 두 파일(a/plot.png · b/plot.png)은 서로 다른 결과물로
+            old = next((a for a in reversed(t.get("artifacts", []))
+                        if a.get("sent") and a.get("filename") == f["filename"] and a.get("path") and a["id"] not in used), None)
+            if old:  # 같은 이름을 다시 보내면 그 보낸 파일의 새 버전 (고친 원고를 다시 올린 경우)
+                a = self._new_version(t, old, f["path"], author=author, log=False)
+                if a.get("unchanged"):
+                    arts.append(old)
+                    if f.get("mail"):
+                        old.setdefault("mail", []).append(f["mail"])
+                    continue
+                self._log(t, "보낸 파일 새 버전 (v{}): {}".format(a["version"], a["title"]), kind="artifact", author=author,
+                          ref=a["id"], meta={"category": "source", "kind": a["kind"], "sent": True, "version": a["version"]})
+            else:
+                a = self._add_artifact(t, path=f["path"], filename=f["filename"], category="source", author=author,
+                                       extra={"sent": {"via": "github", "issue": issue}}, log=False)
+                self._log(t, "보낸 파일: {}".format(a["title"]), kind="artifact", author=author, ref=a["id"],
+                          meta={"category": "source", "kind": a["kind"], "sent": True})
+            arts.append(a)
+            if f.get("mail"):  # 폴더에서 온 파일의 이름 (mailed_files)
+                a.setdefault("mail", []).append(f["mail"])
+        return arts
 
     def _sent_list(self, t, ids):
         """받은 편지함에 붙일 보낸 파일 (ID · 이름 · 파일 경로 · 종류)."""
@@ -1696,6 +1893,8 @@ class Store:
         t = self.load(tid)
         loop = dict(t.get("review_loop") or {})
         plan = {k: loop.get(k) for k in ("reviewer", "rounds", "model", "effort", "doc", "venue")}
+        if reviewer and plan["reviewer"] and agent_key(reviewer) != agent_key(plan["reviewer"]):
+            plan["model"] = plan["effort"] = None  # 앞 리뷰어에게 고른 모델 — 새 리뷰어의 것이 아니다
         for k, v in (("reviewer", reviewer), ("rounds", rounds), ("model", model), ("effort", effort), ("doc", doc),
                      ("venue", venue)):
             if v not in (None, ""):
@@ -1706,8 +1905,10 @@ class Store:
         same_session = bool(same_session or loop.get("same_session"))
         history = list(loop.get("history") or [])
         if history and not history[-1].get("verdict"):
-            raise DevTrackError("{}차 리뷰를 기다리는 중입니다 ({}) — 결과는 [AI 메시지] 로 옵니다".format(
-                history[-1]["round"], history[-1].get("task")))
+            if self._review_open(history[-1].get("task")):
+                raise DevTrackError("{}차 리뷰를 기다리는 중입니다 ({}) — 결과는 [AI 메시지] 로 옵니다".format(
+                    history[-1]["round"], history[-1].get("task")))
+            history.pop()  # 리뷰 작업이 취소 · 삭제되어 결과가 올 수 없다 — 그 차례를 다시 요청한다
         used = len(history) - int(loop.get("cycle_start") or 0)  # 커밋이 반영되면 횟수를 새로 센다
         if used >= plan["rounds"]:
             raise DevTrackError("리뷰를 {}번 모두 받았습니다 — 남은 지적과 함께 사용자에게 결정을 요청하세요 "
@@ -1718,29 +1919,23 @@ class Store:
         repo = (t.get("repo") or {}).get("path")
         if not repo:
             raise DevTrackError("{} 에 저장소 경로가 없습니다 — 코드 리뷰는 저장소가 있는 작업만 받을 수 있습니다 "
-                                "(논문 · 문서는 --doc <원고 파일>)".format(tid))
+                                "(정하기: devtrack status {} --repo <경로> · 논문 · 문서는 --doc <원고 파일>)".format(tid, tid))
         repo = gitops.require_repo(repo)
         files = list(files or loop.get("files") or [])
         changes = gitops.capture_changes(repo, files)
         if not changes["diff"].strip():
-            raise DevTrackError("리뷰할 변경이 없습니다: {}{}".format(repo, " (빌드 결과물만 바뀜: {})".format(
+            raise DevTrackError("리뷰할 변경이 없습니다: {}{}".format(repo, " (모두 뺀 파일: {})".format(
                 gitops.excluded_text(changes["excluded"])) if changes["excluded"] else ""))
         tree = gitops.snapshot_tree(repo, changes["paths"])
         prev = history[-1] if history else None
         if prev and prev.get("tree") == tree:
             raise DevTrackError("{}차 리뷰 이후 바뀐 코드가 없습니다 — 지적을 고친 뒤 다시 요청하세요".format(prev["round"]))
-        since = gitops.diff_trees(repo, prev["tree"], tree) if prev and prev.get("tree") else None
+        since = gitops.diff_trees(repo, prev["tree"], tree) if prev and gitops.has_object(repo, prev.get("tree")) else None
         n = len(history) + 1
         stat = gitops.diffstat(changes["diff"])
         who = author or t.get("agent")
         rtid = loop.get("task")
-        alive = False
-        if rtid:
-            try:
-                alive = self.load(rtid).get("status") != "cancelled"
-            except DevTrackError:
-                alive = False
-        created = not alive
+        created = not self._review_alive(rtid)
         en = _lang.task_lang(t) == "en"
         if created:
             rt = self.create_task(("{} review: {}" if en else "{} 리뷰: {}").format(tid, t["title"]), type="review",
@@ -1753,12 +1948,11 @@ class Store:
         with self.edit(rtid) as r:
             r["review_of"] = {"task": tid, "title": t["title"], "agent": t.get("agent"), "model": t.get("model"),
                               "effort": t.get("effort"), "same_session": same_session}
-            r["model"], r["effort"] = plan["model"], plan["effort"]
-            r["review_round"] = n
+            self._reopen_review(r, plan, n, who)
             art = self._add_artifact(r, text=changes["diff"], filename="round{}.diff".format(n), kind="diff",
                                      title=("Round {} changes to review ({})" if en else "{}차 리뷰할 변경 ({})").format(n, tid),
                                      category="source", author=who,
-                                     description=("Build outputs left out: " if en else "빌드 결과물 제외: ")
+                                     description=("Left out of the diff: " if en else "diff 에서 뺀 파일: ")
                                      + gitops.excluded_text(changes["excluded"], en=en) if changes["excluded"] else None)
             since_art = None
             if since and since.strip():
@@ -1769,11 +1963,6 @@ class Store:
             if created:  # 지시에 리뷰 작업 ID 를 넣는다 (아직 아무도 시작하지 않은 대기 작업)
                 r["instruction"] = _review_instruction(t, plan, n, note, rtid)
             if not created:
-                if r["status"] in ("done", "blocked", "changes_requested"):
-                    old = r["status"]
-                    r["status"] = "in_progress"
-                    self._log(r, "상태 변경: {} → {}".format(STATUSES.get(old, old), STATUSES["in_progress"]),
-                              kind="status", author=who, meta={"from": old, "to": "in_progress"})
                 msg = ("Review round {} requested ({} — {}): revised changes {}{} · {} file(s) +{} −{}{}" if en else
                        "{}차 리뷰 요청 ({} — {}): 수정한 변경 {}{} · 파일 {}개 +{} −{}{}").format(
                     n, tid, t.get("agent"), art["id"],
@@ -1796,23 +1985,91 @@ class Store:
                 n, plan["reviewer"], " · " + models.spec_label(plan["model"], plan["effort"])
                 if plan["model"] or plan["effort"] else "", rtid, stat["files"], stat["additions"], stat["deletions"]),
                 kind="info", author=who, ref=rtid,
-                detail=("Build outputs left out: " if en else "빌드 결과물 제외: ")
+                detail=("Left out of the diff: " if en else "diff 에서 뺀 파일: ")
                 + gitops.excluded_text(changes["excluded"], limit=20, en=en) if changes["excluded"] else None)
         return dict(entry, rounds=plan["rounds"], reviewer=plan["reviewer"], created=created)
 
     def _review_task(self, t, plan, n, who, rtype, title, instruction, repo=None):
         """이 개발 작업의 리뷰 작업 — 살아 있으면 그대로, 없거나 취소됐으면 새로 만든다 → (ID, 새로 만들었는지)."""
         rtid = (t.get("review_loop") or {}).get("task")
-        if rtid:
-            try:
-                if self.load(rtid).get("status") != "cancelled":
-                    return rtid, False
-            except DevTrackError:
-                pass
+        if self._review_alive(rtid):
+            return rtid, False
         rt = self.create_task(title, type=rtype, agent=plan["reviewer"], repo=repo, status="queued", related=[t["id"]],
                               lang=_lang.task_lang(t),
                               model=plan["model"], effort=plan["effort"], created_by=who, instruction=instruction)
         return rt["id"], True
+
+    def _review_alive(self, rtid):
+        """다음 차례를 같은 리뷰 작업에 이어 요청할 수 있는지 (지웠거나 취소했으면 새로 만든다)."""
+        try:
+            return bool(rtid) and self.load(rtid).get("status") != "cancelled"
+        except TaskMissing:
+            return False
+
+    def _review_open(self, rtid):
+        """이 리뷰 작업에서 아직 결과가 올 수 있는지."""
+        try:
+            return bool(rtid) and self.load(rtid).get("status") not in ("cancelled", "done")
+        except TaskMissing:
+            return False
+
+    def _reopen_review(self, r, plan, n, who):
+        """리뷰 작업 r 을 이번 차례에 맞춘다: 리뷰어가 바뀌었으면 담당도, 모델 · 차례 번호, 끝나 있었으면 다시 진행 중으로."""
+        if agent_key(r.get("agent")) != agent_key(plan["reviewer"]):
+            self._hand_over(r, plan["reviewer"], who)
+        r["model"], r["effort"] = plan["model"], plan["effort"]
+        r["review_round"] = n
+        if r["status"] in ("done", "blocked", "changes_requested"):
+            old = r["status"]
+            r["status"] = "in_progress"
+            self._log(r, "상태 변경: {} → {}".format(STATUSES.get(old, old), STATUSES["in_progress"]),
+                      kind="status", author=who, meta={"from": old, "to": "in_progress"})
+
+    def _review_pair_ended(self, t, deleted=False, author=None):
+        """작업 t 가 끝나거나 지워진 뒤 — 리뷰로 이어진 짝도 정리한다. 하나만 남으면 AI 가 오지 않을 것을 기다린다.
+        개발 작업이 끝남: 리뷰 작업도 마친다 (리뷰하던 중이면 취소 — 리뷰어 AI 가 멈춘다).
+        리뷰 작업이 판정 없이 끝남: 그 차례를 거두고 개발 AI 에게 알린다."""
+        author = author or (t.get("cancelled") or t.get("completed") or {}).get("by") or t.get("agent")
+        loop, dev = t.get("review_loop") or {}, (t.get("review_of") or {}).get("task")
+        waiting = lambda h: bool(h) and not h[-1].get("verdict")
+        try:
+            if loop.get("task") and self._review_open(loop["task"]):
+                why = ("{} was {}" if _lang.task_lang(t) == "en" else "개발 작업 {} 이(가) {}").format(
+                    t["id"], {"en": ("deleted", "cancelled", "completed"), "ko": ("삭제됨", "취소됨", "완료됨")}[
+                        "en" if _lang.task_lang(t) == "en" else "ko"][0 if deleted else 1 if t["status"] == "cancelled" else 2])
+                with self.edit(loop["task"]) as r:
+                    if waiting(loop.get("history")):
+                        self._apply_cancel(r, why, author)
+                        r["cancelled"]["agent_ack"] = False  # 리뷰하던 AI 가 멈추게
+                    else:
+                        old = r["status"]
+                        r.update(status="done", progress=100, current_step="", completed_at=now())
+                        self._log(r, "상태 변경: {} → {}".format(STATUSES.get(old, old), STATUSES["done"]), kind="status",
+                                  author=author, detail=why, meta={"from": old, "to": "done"})
+            if dev:
+                d = self.load(dev)
+                last = ((d.get("review_loop") or {}).get("history") or [{}])[-1]
+                sent = any(x.get("round") == last.get("round") for x in t.get("review_rounds") or [])  # review-done 이 마치는 중
+                if d["status"] in ("done", "cancelled") or last.get("task") != t["id"] or last.get("verdict") or sent:
+                    return
+                with self.edit(dev) as d:
+                    loop = d["review_loop"]
+                    if not waiting(loop.get("history")):
+                        return
+                    n = loop["history"].pop()["round"]
+                    loop["state"] = "changes" if loop["history"] else "planned"
+                    en = _lang.task_lang(d) == "en"
+                    how = (("deleted", "cancelled", "closed") if en else ("삭제됨", "취소됨", "판정 없이 끝남"))[
+                        0 if deleted else 1 if t["status"] == "cancelled" else 2]
+                    self._agent_message(d, (
+                        "Review round {0} will not arrive: review task {1} was {2}. If the review is still needed, run devtrack "
+                        "review-request {3} again; if the user stopped it on purpose, ask the user how to go on (devtrack request)."
+                        if en else
+                        "{0}차 리뷰 결과는 오지 않습니다: 리뷰 작업 {1} 이(가) {2}. 리뷰가 아직 필요하면 devtrack review-request {3} 로 "
+                        "다시 요청하고, 사용자가 일부러 멈춘 것이면 어떻게 할지 사용자에게 물으세요 (devtrack request).").format(
+                            n, t["id"], how, d["id"]), author)
+        except TaskMissing:  # 짝도 이미 지워짐
+            pass
 
     def _snapshot_path(self, rtid, n):
         # 점(.)으로 시작하는 폴더는 publish · 웹에서 빠진다 — 차례 사이 diff 를 만드는 데만 쓴다
@@ -1872,8 +2129,7 @@ class Store:
             r["review_of"] = {"task": tid, "title": t["title"], "agent": t.get("agent"), "model": t.get("model"),
                               "effort": t.get("effort"), "same_session": same_session, "kind": "doc",
                               "venue": plan.get("venue"), "doc": path}
-            r["model"], r["effort"] = plan["model"], plan["effort"]
-            r["review_round"] = n
+            self._reopen_review(r, plan, n, who)
             ids = {}
             if snap["kind"] in ("word", "pdf") or snap["pdf"]:
                 src = snap["pdf"] if snap["kind"] != "word" else snap["source"]
@@ -1911,11 +2167,6 @@ class Store:
                 r["instruction"] = _doc_review_instruction(t, plan, n, note, path, rtid, figures=len(figs),
                                                            art_dir=os.path.join(self.tasks_dir, rtid, "artifacts"))
             else:
-                if r["status"] in ("done", "blocked", "changes_requested"):
-                    old = r["status"]
-                    r["status"] = "in_progress"
-                    self._log(r, "상태 변경: {} → {}".format(STATUSES.get(old, old), STATUSES["in_progress"]),
-                              kind="status", author=who, meta={"from": old, "to": "in_progress"})
                 parts = [("revised manuscript " if en else "고친 원고 ") + (ids.get("file") or ids.get("text"))]
                 if ids.get("since"):
                     parts.append(("changes since the last review {} (+{} −{})" if en else "지난 심사 이후 바뀐 부분 {} (+{} −{})")
@@ -2004,8 +2255,7 @@ class Store:
             t = self.load(tid)
             self._merge_usage(t, rec)
             self._write_json(os.path.join(self.tasks_dir, tid, "task.json"), t)
-            self.rebuild_index()
-            self._sync_publish(tid)
+            self._after_save(t)
 
     def save_usage(self, by_task, read_keys, only=None):
         """devtrack usage --save: 작업마다 대화별 토큰 사용량(usage.py)을 t["usage"] 에 남긴다 — 웹 작업 화면에 보인다.
@@ -2032,7 +2282,7 @@ class Store:
                 self._write_json(os.path.join(self.tasks_dir, tid, "task.json"), t)
                 saved.append(tid)
             if saved:
-                self.rebuild_index()
+                self._after_save()
                 for tid in saved:
                     self._sync_publish(tid)
         return saved
@@ -3109,16 +3359,17 @@ class Store:
         self._write_card_file(t, card, "card.md", _cards.card_text(t, card))
 
     def _clear_files(self, t, card):
-        """카드의 결과 보고 · 결과 파일을 지운다 (공개 폴더의 것도)."""
+        """카드의 결과 보고 · 결과 파일을 지운다 (공개 폴더의 것도 — mirror_tree 는 없어진 파일을 지우지 않는다. 지시서는 그대로 두어 웹에서 잠깐도 사라지지 않게)."""
         from . import cards as _cards
-        d = self._card_dir(t, card)
-        for old in (os.path.join(d, "files"), _cards.files_dir(self, t["id"], card["id"])):
-            shutil.rmtree(old, ignore_errors=True)
-        for name in ("result.md", "answer.md", "verdict.md"):
-            if os.path.exists(os.path.join(d, name)):
-                os.unlink(os.path.join(d, name))
-        if self.publish_dir and not self.publish_is_root():  # mirror_tree 는 없어진 파일을 지우지 않는다
-            shutil.rmtree(os.path.join(self.publish_dir, "data", "tasks", t["id"], "cards", card["id"]), ignore_errors=True)
+        dirs = [self._card_dir(t, card)]
+        if self.publish_dir and not self.publish_is_root():
+            dirs.append(os.path.join(self.publish_dir, "data", "tasks", t["id"], "cards", card["id"]))
+        shutil.rmtree(_cards.files_dir(self, t["id"], card["id"]), ignore_errors=True)
+        for d in dirs:
+            shutil.rmtree(os.path.join(d, "files"), ignore_errors=True)
+            for name in ("result.md", "answer.md", "verdict.md"):
+                if os.path.exists(os.path.join(d, name)):
+                    os.unlink(os.path.join(d, name))
 
     def _publish_card(self, t, card, out, stage):
         """결과 보고 · 결과 파일을 카드 폴더에 놓는다."""
@@ -3167,9 +3418,7 @@ class Store:
             if copy:
                 rel = "artifacts/{}_{}".format(fid, _safe_name(name))
                 dest = os.path.join(self.tasks_dir, t["id"], rel)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                shutil.copyfile(src, dest)
-                _chmod(dest, 0o644)
+                self._put_file(dest, src=src)
                 art["path"] = rel
                 art["size"] = os.path.getsize(dest)
             else:
@@ -3178,10 +3427,7 @@ class Store:
         elif text is not None:
             rel = "artifacts/{}_{}".format(fid, _safe_name(name or "output.txt"))
             dest = os.path.join(self.tasks_dir, t["id"], rel)
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, "w", encoding="utf-8") as fh:
-                fh.write(text)
-            _chmod(dest, 0o644)
+            self._put_file(dest, text=text)
             art["path"] = rel
             art["size"] = os.path.getsize(dest)
         elif url:
@@ -3778,14 +4024,13 @@ class Store:
         n = art.get("version", 1)
         stem = os.path.basename(art["path"])
         old_rel = "artifacts/{}_v{}_{}".format(art["id"], n, stem[len(art["id"]) + 1:] if stem.startswith(art["id"] + "_") else stem)
-        if os.path.exists(cur):
-            os.replace(cur, os.path.join(self.tasks_dir, t["id"], old_rel))
+        had = os.path.exists(cur)
+        self._put_file(cur, src=src, old=os.path.join(self.tasks_dir, t["id"], old_rel) if had else None)
+        if had:
             art.setdefault("versions", []).append({
                 "version": n, "path": old_rel, "size": art.get("size"),
                 "created_at": art.get("updated_at") or art.get("created_at"),
                 "author": art.get("updated_by") or art.get("author")})
-        shutil.copyfile(src, cur)
-        _chmod(cur, 0o644)
         art.update({"version": n + 1, "size": os.path.getsize(cur), "updated_at": now(),
                     "updated_by": author or t.get("agent")})
         if title:
@@ -3890,8 +4135,9 @@ class Store:
                 label = None
                 if "=" in cid:
                     cid, label = (x.strip() for x in cid.split("=", 1))
-                fid = _norm_finding_id(cid, cid)
-                hit = findings.get(fid) or findings.get(cid)
+                hit = findings.get(cid)
+                if not hit and not (label and not re.match(r"^[Rr]?-?\d+$", cid)):  # 'E3=실험 3' 은 검토 항목 R3 이 아니라 새 선택지다
+                    hit = findings.get(_norm_finding_id(cid, cid))
                 if label:
                     src.append(dict(hit or {}, id=hit["id"] if hit else cid, label=label))
                 else:
@@ -3943,32 +4189,46 @@ class Store:
             if not message:
                 raise DevTrackError("커밋 승인 요청에는 커밋 메시지(-m)가 필요합니다")
             files = list(commit.get("files") or [])
+            push, remote = bool(commit.get("push", True)), commit.get("remote") or "origin"
+            branch = _check_commit_target(repo, files, commit.get("branch"), push, remote)  # 승인받은 뒤에야 틀린 것이 드러나지 않게
             changes = gitops.capture_changes(repo, files)
             diff_text = changes["diff"]
             if not diff_text.strip():
                 raise DevTrackError("커밋할 변경 사항이 없습니다: {}{}".format(
-                    repo, " (빌드 결과물만 바뀜: {})".format(gitops.excluded_text(changes["excluded"]))
+                    repo, " (모두 뺀 파일: {})".format(gitops.excluded_text(changes["excluded"]))
                     if changes["excluded"] else ""))
             action = {
                 "type": "git_commit_push",
                 "repo": repo,
-                "branch": commit.get("branch") or gitops.current_branch(repo),
-                "remote": commit.get("remote") or "origin",
-                "remote_url": gitops.remote_url(repo, commit.get("remote") or "origin"),
+                "branch": branch,
+                "remote": remote,
+                "remote_url": gitops.remote_url(repo, remote),
                 "message": message,
                 "files": files,
-                "push": bool(commit.get("push", True)),
+                "push": push,
                 "fingerprint": gitops.fingerprint(diff_text),
+                "fp": 2,  # 지문 계산법 (없으면 gitops.old_fingerprint)
                 "stat": gitops.diffstat(diff_text),
                 "paths": changes["paths"],
-                "excluded": changes["excluded"],  # diff · 커밋에서 뺀 빌드 결과물
+                "excluded": changes["excluded"],  # diff · 커밋에서 뺀 빌드 결과물 · 비밀일 수 있는 파일
             }
+            action["merge"] = gitops.merge_heads(repo)  # 병합하던 중이면 함께 들어가는 부모
+            gitops.check_merge(repo, gitops.next_parents(repo), gitops.snapshot_tree(repo, changes["paths"]))
+            if push:  # 아직 올리지 않은 앞선 커밋 — push 하면 함께 올라가므로 사용자가 보고 정한다. 이름은 앞의 몇 개만, 견주는 것은 모두(ahead_from)
+                ahead = gitops.unpushed(repo, remote)
+                action.update(ahead=[{"commit": c, "subject": s} for c, s in gitops.subjects(repo, ahead["ids"][:gitops.AHEAD_SHOWN])],
+                              ahead_count=len(ahead["ids"]), ahead_from={"tips": ahead["tips"], "base": ahead["base"]})
+                if not ahead["known"]:  # 원격을 가져온 적이 없어 무엇이 이미 올라갔는지 모른다
+                    action["ahead_unknown"] = True
             review_note = self._commit_review_check(task, repo, changes, skip_review)
             kind = kind or "commit"
         kind = kind or "general"
         if kind not in APPROVAL_KINDS:
             raise DevTrackError("승인 유형은 {} 중 하나여야 합니다".format(", ".join(APPROVAL_KINDS)))
         with self.edit(tid) as t:
+            if t["status"] == "cancelled":
+                raise DevTrackError("취소된 작업입니다: {} — 다시 하려면 사용자가 재개해야 합니다 (devtrack resume)".format(tid),
+                                    en="{} is cancelled — the user has to resume it first (devtrack resume)".format(tid))
             ids = []
             for a in artifact_ids or []:
                 fid = normalize_item_id(a, "F")
@@ -4008,7 +4268,7 @@ class Store:
                   meta={"kind": approval["kind"]})
         return approval
 
-    def decide(self, tid, aid, decision, comment="", by=USER, selected=None):
+    def decide(self, tid, aid, decision, comment="", by=USER, selected=None, mail=None):
         status = DECISIONS.get(str(decision).lower())
         if not status:
             raise DevTrackError("결정은 approve / changes / reject 중 하나여야 합니다",
@@ -4017,6 +4277,8 @@ class Store:
         if isinstance(selected, str):
             selected = [s for s in re.split(r"[\s,]+", selected) if s]
         with self.edit(tid) as t:
+            if mail and _has_mail(t, mail):
+                raise MailRecorded(t["id"])
             ap = self._find(t.get("approvals", []), aid, "승인 요청")
             if ap["status"] != "pending":
                 raise DevTrackError("이미 처리된 승인 요청입니다 ({}: {})".format(aid, ap["status"]),
@@ -4032,6 +4294,8 @@ class Store:
                 raise DevTrackError("이 승인 요청에는 선택할 항목이 없습니다", en="This approval request has no items to choose")
             ap.update({"status": status, "decided_at": now(), "decided_by": by,
                        "comment": (comment or "").strip(), "agent_ack": False})
+            if mail:  # 우편함으로 온 결정 (mail_done)
+                ap["mail"] = mail
             msg = "{}: {}".format(DECISION_LABEL[status], ap["title"])
             if picked is not None:
                 ap["selected"] = picked
@@ -4052,7 +4316,8 @@ class Store:
             ap.update({"status": "withdrawn", "decided_at": now(), "decided_by": author or t.get("agent"),
                        "comment": (reason or "").strip()})
             if t.get("status") == "awaiting_approval" and not any(a["status"] == "pending" for a in t["approvals"]):
-                t["status"] = "in_progress"
+                before = t.pop("status_before_approval", None)
+                t["status"] = before if before in ("done", "blocked", "changes_requested") else "in_progress"
             self._log(t, "승인 요청 철회: " + ap["title"], kind="approval", author=author, ref=ap["id"],
                       detail=(reason or "").strip() or None, meta={"withdrawn": True})
             return ap
@@ -4087,55 +4352,135 @@ class Store:
         raise DevTrackError("아직 리뷰를 통과하지 않았습니다 ({}) — devtrack review-request {} 로 {} 의 리뷰를 "
                             "받으세요{}".format(REVIEW_STATES.get(state, state), task["id"], loop["reviewer"], hint))
 
-    def apply_approval(self, tid, aid, force=False, dry_run=False, author=None):
+    def apply_approval(self, tid, aid, force=False, dry_run=False, author=None, message=None):
+        """승인된 요청을 반영한다. message: 사용자가 승인하며 고쳐 쓴 커밋 메시지 (결정 코멘트에 있는 글이어야 한다)."""
         tid = normalize_task_id(tid)
         aid = normalize_item_id(aid, "A")
         t = self.load(tid)
+        if t["status"] == "cancelled":
+            raise DevTrackError("취소된 작업입니다: {} — 다시 하려면 사용자가 재개해야 합니다 (devtrack resume)".format(tid),
+                                en="{} is cancelled — the user has to resume it first (devtrack resume)".format(tid))
         ap = self._find(t.get("approvals", []), aid, "승인 요청")
         if ap["status"] != "approved":
             raise DevTrackError("승인되지 않은 요청입니다 ({}: {})".format(aid, ap["status"]))
-        if ap.get("applied"):
-            raise DevTrackError("이미 적용된 요청입니다 (commit {})".format(ap["applied"].get("commit", "")[:10]))
         if ap.get("routing"):
             return self._apply_routing(tid, aid, force, dry_run, author)
         action = ap.get("action") or {}
         if action.get("type") != "git_commit_push":
             raise DevTrackError("실행할 작업(commit/push)이 연결되지 않은 승인 요청입니다")
         repo = gitops.require_repo(action["repo"])
-        changes = gitops.capture_changes(repo, action.get("files"))
-        current = gitops.fingerprint(changes["diff"])
-        if current != action.get("fingerprint") and not force:
+        push, remote, branch = action.get("push", True), action.get("remote") or "origin", action.get("branch")
+        if ap.get("applied"):  # 커밋은 됐는데 올리지 못한 것 → 올리기만 다시
+            return self._push_again(tid, aid, repo, action, ap["applied"], dry_run, author)
+        message = _approved_message(ap, message)
+        # 앞서 적용하다 끊김: 그때 만든 커밋이 브랜치에 놓였으면 다시 커밋하지 않고 마무리한다
+        half = ap.get("applying") or {}
+        sha = half["commit"] if gitops.landed(repo, half.get("commit"), branch) else None
+        if sha:
+            parents, forced = half["parents"], bool(half.get("forced"))
+        else:
+            parents = gitops.next_parents(repo)
+            changes = gitops.capture_changes(repo, action.get("files"))
+            same = action.get("fingerprint") == (gitops.fingerprint(changes["diff"]) if action.get("fp") else
+                                                 gitops.old_fingerprint(repo, action.get("files")))
+            forced = not same or action.get("merge", parents[1:]) != parents[1:]
+        if forced and not sha and not force:
+            stray = gitops.subjects(repo, parents[:1]) if half.get("parents") and half["parents"][:1] != parents[:1] else []
             raise DevTrackError(
                 "승인 요청 이후 변경 사항이 달라졌습니다. 새 승인 요청을 만들거나, "
-                "달라진 내용을 확인했다면 --force 로 실행하세요."
-            )
+                "달라진 내용을 확인했다면 --force 로 실행하세요." + "".join(
+                    " (앞서 적용하다 끊긴 뒤 생긴 커밋 {} {} 은(는) 승인한 것과 다릅니다)".format(c[:8], x) for c, x in stray),
+                en="The changes are not the ones that were approved. Make a new approval request, or use --force once the user has checked the difference." + "".join(
+                    " (Commit {} {}, made after an earlier apply was cut off, is not what was approved)".format(c[:8], x) for c, x in stray))
+        if push and not branch:
+            raise DevTrackError("브랜치 없이(detached HEAD) 요청한 커밋이라 올릴 곳이 없습니다 — 브랜치를 만든 뒤 새로 요청하세요",
+                                en="This commit was requested without a branch (detached HEAD), so there is nowhere to push it — create a branch and request again")
+        if push and not force:  # push 하면 앞선 커밋도 함께 올라간다 — 사용자가 본 것만
+            self._check_ahead(repo, remote, action, parents)
         if dry_run:
-            return {"dry_run": True, "repo": repo, "branch": action.get("branch"), "message": action["message"],
-                    "files": action.get("files") or [], "push": action.get("push", True)}
-        # 커밋은 diff 에 넣은 파일만 (빌드 결과물은 빼고, 다른 스테이징은 풀어 둔다)
-        result = gitops.commit_and_push(repo, action["message"], files=action.get("files"),
-                                        branch=action.get("branch"), push=action.get("push", True),
-                                        remote=action.get("remote", "origin"), paths=changes["paths"])
+            return {"dry_run": True, "repo": repo, "branch": branch, "message": message,
+                    "files": action.get("files") or [], "push": push}
+        if not sha:
+            if not changes["paths"]:
+                raise DevTrackError("커밋할 변경 사항이 없습니다.", en="There is nothing to commit.")
+            tree = gitops.snapshot_tree(repo, changes["paths"])
+            if not gitops.holds(repo, parents[0] if parents else None, tree, changes):
+                raise DevTrackError("적용하는 사이 파일이 바뀌었습니다 — 커밋하지 않았습니다. 파일을 고치는 일이 끝난 뒤 다시 실행하세요",
+                                    en="The files changed while this was being applied — nothing was committed. Run it again once nothing is editing them")
+            sha = gitops.make_commit(repo, message, tree, parents, branch)  # diff 에 넣은 파일만. 아직 브랜치는 그대로
+            with self.edit(tid) as t:  # 브랜치에 놓기 전에 커밋 ID 를 — 그 뒤 언제 끊겨도 바로 이 커밋을 찾아 마무리한다
+                self._find(t["approvals"], aid, "승인 요청")["applying"] = {"at": now(), "by": author, "branch": branch, "parents": parents, "commit": sha, "forced": forced}
+            try:
+                gitops.land(repo, sha, branch)
+            except (DevTrackError, OSError):
+                if not gitops.landed(repo, sha, branch):  # 놓인 뒤에 난 오류면 커밋은 된 것 — 이어서 마무리한다
+                    with self.edit(tid) as t:
+                        self._find(t["approvals"], aid, "승인 요청").pop("applying", None)
+                    raise
+        try:
+            gitops.settle(repo, sha, branch)  # 놓은 뒤 스테이징을 바꾸지 못하고 끊겼으면 마저 (push · 성공 기록보다 먼저)
+        except OSError as e:
+            raise DevTrackError("커밋 {} 은(는) 됐지만 스테이징을 마무리하지 못했습니다 ({}) — 까닭을 고친 뒤 같은 명령을 다시 실행하세요".format(sha[:8], e),
+                                en="Commit {} was made, but the staging area could not be updated ({}) — fix the cause and run the same command again".format(sha[:8], e))
+        message = gitops.head_commit(repo, sha)["message"]  # 기록에는 실제로 커밋된 메시지를 (훅이 꼬리말을 더했을 수 있음)
+        error = gitops.push(repo, branch, sha, remote) if push else None
+        result = {"commit": sha, "branch": branch or gitops.current_branch(repo), "pushed": push and not error, "push_error": error}
         with self.edit(tid) as t:
             loop = t.get("review_loop")
-            if loop and loop.get("reviewer") and loop.get("history"):
-                # 리뷰받은 코드가 커밋됨 — 이 작업의 다음 변경은 다시 리뷰받고, 횟수도 새로 센다
+            if loop and loop.get("reviewer") and loop.get("history") and loop.get("kind") != "doc":
+                # 리뷰받은 코드가 커밋됨 — 이 작업의 다음 변경은 다시 리뷰받고, 횟수도 새로 센다 (논문 심사는 원고가 기준이라 그대로 이어진다)
                 loop.update(state="planned", cycle_start=len(loop["history"]))
             ap = self._find(t["approvals"], aid, "승인 요청")
-            ap["applied"] = {"at": now(), "commit": result["commit"], "branch": result["branch"],
-                             "pushed": result["pushed"], "push_error": result["push_error"], "by": author}
+            ap.pop("applying", None)
+            ap["applied"] = {"at": now(), "commit": sha, "branch": result["branch"],
+                             "pushed": result["pushed"], "push_error": error, "by": author}
             ap["agent_ack"] = True
-            short = result["commit"][:8]
-            subject = action["message"].splitlines()[0]
-            if result["push_error"]:
+            short, subject = sha[:8], message.splitlines()[0]
+            if not gitops.same_message(message, action["message"]):
+                ap["applied"]["message"] = message
+            if forced:  # --force: 승인한 diff 와 다른 것이 커밋됐다 — 무엇이 커밋됐는지 남긴다 (끊겼다 이어 해도 같게 그 커밋에서)
+                art = self._add_artifact(t, text=gitops.tree_diff(repo, parents[0] if parents else None, sha), filename="{}_applied.diff".format(aid), kind="diff", author=author,
+                                         title=("What was committed ({})" if _lang.task_lang(t) == "en" else "실제로 커밋한 변경 ({})").format(aid))
+                ap["applied"].update(forced=True, diff=art["id"])
+                self._log(t, "승인한 변경과 다른 내용을 커밋함 (--force) — 실제 변경 {}".format(art["id"]), kind="warning", author=author, ref=aid)
+            if error:
                 self._log(t, "커밋 완료, 푸시 실패: {} ({})".format(subject, short), kind="error",
-                          author=author, ref=aid, detail=result["push_error"])
+                          author=author, ref=aid, detail=error)
             else:
                 self._log(t, "커밋{} 완료: {} ({})".format(" 및 푸시" if result["pushed"] else "", subject, short),
                           kind="commit", author=author, ref=aid,
-                          meta={"commit": result["commit"], "branch": result["branch"],
-                                "remote_url": action.get("remote_url")})
+                          meta={"commit": sha, "branch": result["branch"], "remote_url": action.get("remote_url")})
         return result
+
+    @staticmethod
+    def _check_ahead(repo, remote, action, tips):
+        """tips 를 push 하면 함께 올라가는데 승인 요청에 없던 커밋이 있으면 거절한다."""
+        src = action.get("ahead_from")
+        seen = gitops.reachable(repo, src["tips"], src["base"]) if src else {c["commit"] for c in action.get("ahead") or []}
+        more = [c for c in gitops.unpushed(repo, remote, tips)["ids"] if c not in seen]
+        if more:
+            names = " · ".join("{} {}".format(c[:8], x) for c, x in gitops.subjects(repo, more[:5])) + (" …" if len(more) > 5 else "")
+            raise DevTrackError("승인 요청에 없던 커밋 {}개가 함께 올라갑니다: {} — 먼저 따로 올리거나 새로 승인받으세요 (사용자가 확인했으면 --force)".format(len(more), names),
+                                en="Pushing would also publish {} commit(s) the approval did not list: {} — push them separately or ask for a new approval (--force once the user has confirmed)".format(len(more), names))
+
+    def _push_again(self, tid, aid, repo, action, applied, dry_run, author):
+        """커밋한 뒤 올리지 못한 승인 요청을 다시 올린다 — 승인받은 그 커밋까지만."""
+        sha, branch = applied.get("commit") or "", applied.get("branch")
+        if applied.get("pushed") or not applied.get("push_error") or not branch:
+            raise DevTrackError("이미 적용된 요청입니다 (commit {})".format(sha[:10]), en="Already applied (commit {})".format(sha[:10]))
+        if dry_run:
+            return {"dry_run": True, "repo": repo, "branch": branch, "message": action["message"], "files": [], "push": True}
+        error = gitops.push(repo, branch, sha, action.get("remote") or "origin")
+        with self.edit(tid) as t:
+            done = self._find(t["approvals"], aid, "승인 요청")["applied"]
+            done.update(pushed=not error, push_error=error)
+            subject = (done.get("message") or action["message"]).splitlines()[0]
+            if error:
+                self._log(t, "커밋 완료, 푸시 실패: {} ({})".format(subject, sha[:8]), kind="error", author=author, ref=aid, detail=error)
+            else:
+                self._log(t, "커밋 및 푸시 완료: {} ({})".format(subject, sha[:8]), kind="commit", author=author, ref=aid,
+                          meta={"commit": sha, "branch": branch, "remote_url": action.get("remote_url")})
+        return {"commit": sha, "branch": branch, "pushed": not error, "push_error": error}
 
     def request_routing(self, tid, table, changes, patch, again=False, author=None):
         """실적표의 선택표 변경 제안 한 묶음(record.by_slot)을 승인 요청으로 올린다 → 승인 요청. 표는 아직 그대로다. table: 제안을 계산할 때 읽은 표 —
@@ -4234,6 +4579,16 @@ class Store:
             out["artifact_missing"] = True
         return out
 
+    def _one(self, tid):
+        """작업 하나만 (목록으로, 없으면 빈 목록) — 전용 실행기마다 입력을 볼 때 작업 전부를 읽지 않게."""
+        try:
+            return [self.load(tid)]
+        except TaskMissing:
+            return []
+        except ValueError as e:
+            sys.stderr.write("[devtrack] {} 읽기 실패: {}\n".format(tid, e))
+            return []
+
     def inbox(self, ack=False, agent=None, task=None):
         """에이전트가 처리해야 할 사용자 입력: 새 작업 지시, 사용자 메시지, 승인/수정 결정, 취소/삭제/완료 처리 알림.
 
@@ -4242,8 +4597,8 @@ class Store:
         ack: 돌려준 항목을 처리됨으로 표시 (다른 AI · 다른 작업의 항목은 건드리지 않음)"""
         task = normalize_task_id(task) if task else None
         items = []
-        for t in self.all_tasks():
-            if (task and t["id"] != task) or not agent_matches(t.get("agent"), agent):
+        for t in self._one(task) if task else self.all_tasks():
+            if not agent_matches(t.get("agent"), agent):
                 continue
             of = t.get("review_of") or {}
             base = {"task_id": t["id"], "title": t["title"], "agent": t.get("agent"), "task_type": t["type"],
@@ -4286,7 +4641,7 @@ class Store:
         for d in self.deleted_tasks():
             if d.get("ack") is False and (not task or d.get("id") == task) and agent_matches(d.get("agent"), agent):
                 items.append({"type": "deleted", "task_id": d["id"], "title": d.get("title", ""),
-                              "agent": d.get("agent"), "ts": d.get("at")})
+                              "agent": d.get("agent"), "ts": d.get("at"), "dedicated": d.get("dedicated")})
         if ack:
             self.ack_inbox(items)
         items.sort(key=lambda x: x.get("ts") or "")
@@ -4319,7 +4674,7 @@ class Store:
             elif it["type"] != "new_task":
                 by_task.setdefault(it["task_id"], []).append(it)
         for tid, its in by_task.items():
-            if not os.path.exists(os.path.join(self.tasks_dir, tid, "task.json")):
+            if not self.has_task(tid):
                 continue  # 그사이 삭제됨
             with self.edit(tid) as t:
                 self._ack_items(t, its)
@@ -4329,7 +4684,7 @@ class Store:
                 for d in rest:
                     if d.get("id") in deleted:
                         d["ack"] = True
-                self._write_json(self.deleted_path, {"deleted": rest})
+                self._write_json(self.deleted_path, {"deleted": rest}, mode=0o600)
 
     # ------------------------------------------------------------------ 받은 편지함 대기 (inbox --wait)
     @staticmethod
@@ -4365,7 +4720,7 @@ class Store:
         limit = time.time() - days * 86400
         for p in glob.glob(os.path.join(self.root, ".agent", "inbox-seen-*@*.json")):
             try:
-                if os.path.getmtime(p) < limit:
+                if "@watch" not in os.path.basename(p) and os.path.getmtime(p) < limit:  # 실행기 것은 지우면 예전 입력을 다시 처리한다
                     os.remove(p)
             except OSError:
                 pass
@@ -4468,7 +4823,7 @@ class Store:
                 data[tid] = dict(info, updated_at=now())
             else:
                 data.pop(tid, None)
-            data = {k: v for k, v in data.items() if os.path.exists(os.path.join(self.tasks_dir, k, "task.json"))}
+            data = {k: v for k, v in data.items() if self.has_task(k)}
             self._write_json(self._runner_path(agent), {"agent": agent, "tasks": data})
 
     # ------------------------------------------------------------------ 실행기가 기록을 대신 하는 AI (watch --muse)
@@ -4577,7 +4932,7 @@ class Store:
         seen 은 이 프로세스가 '이미 본 입력' 기록 이름 — 본 입력으로는 다시 깨어나지 않으므로 웹이 구분한다.
         model · effort: 대기 중인 대화의 모델 · 강도 (모르면 None). 실행기가 작업마다 지정 모델로 띄우면 model 이 '*'.
         state_at: 지금 state 가 된 때. paused_until: running 이지만 토큰 한도로 쉬는 중이면 다시 시작할 때."""
-        data = {"kind": kind, "agent": agent or "", "pid": os.getpid(), "host": socket.gethostname(),
+        data = {"kind": kind, "agent": agent or "", "pid": os.getpid(), "host": socket.gethostname(), "mailbox": mailbox.PROTOCOL,
                 "task": task or None, "state": state, "running": running, "seen": seen,
                 "model": model or None, "effort": effort or None, "state_at": state_at, "paused_until": paused_until,
                 "started_at": started_at or now(), "updated_at": now()}
@@ -4590,8 +4945,8 @@ class Store:
         except OSError:
             pass
 
-    def listeners(self, seen=True):
-        """지금 웹 입력을 기다리는 AI 목록 (seen=False 면 '이미 본 입력' 은 읽지 않는다). 이 컴퓨터의 기록은 프로세스가 살아 있는지로, 다른 컴퓨터의 기록은
+    def listeners(self, seen=True, with_host=False):
+        """지금 웹 입력을 기다리는 AI 목록 (seen=False 면 '이미 본 입력' 은 읽지 않는다. with_host: 컴퓨터 이름도 — 웹에는 내보내지 않는다). 이 컴퓨터의 기록은 프로세스가 살아 있는지로, 다른 컴퓨터의 기록은
         마지막 갱신 시각으로 판단하고, 끝난 기록은 지운다."""
         d = os.path.join(self.root, ".agent", "listeners")
         try:
@@ -4622,7 +4977,9 @@ class Store:
                     pass
                 continue
             item = {k: data.get(k) for k in ("kind", "agent", "task", "state", "running", "model", "effort",
-                                              "state_at", "paused_until", "started_at", "updated_at")}
+                                              "state_at", "paused_until", "started_at", "updated_at", "mailbox")}
+            if with_host:
+                item["host"] = data.get("host")
             if not seen:
                 out.append(item)
                 continue
@@ -4672,7 +5029,7 @@ class Store:
 
     # ------------------------------------------------------------------ 인덱스 / 배포
     def rebuild_index(self):
-        tasks = self.all_tasks()
+        tasks = self.all_tasks(strict=True)
         summaries, notifications, activity, reviews, artifacts, approvals = [], [], [], [], [], []
         for t in tasks:
             for a in t.get("approvals", []):
@@ -4758,7 +5115,7 @@ class Store:
             "mailbox": self.mailbox_info(),  # 정적 웹의 'GitHub 이슈로 보내기' (devtrack mailbox)
         }
         os.makedirs(self.root, exist_ok=True)
-        self._write_json(self.index_path, index)
+        self._write_json(self.index_path, index, compact=True)  # 저장할 때마다 쓰고 웹이 통째로 받는 파일 — 들여쓰기만 25% 였다
         return index
 
     def refresh_models(self):
@@ -4792,8 +5149,7 @@ class Store:
                 mirror_tree(os.path.join(self.tasks_dir, tid), os.path.join(ddata, "tasks", tid))
                 _mirror_paper(os.path.join(self.tasks_dir, tid), os.path.join(ddata, "tasks", tid))
             os.makedirs(ddata, exist_ok=True)
-            shutil.copy2(self.index_path, os.path.join(ddata, "index.json"))
-            _chmod(os.path.join(ddata, "index.json"), 0o644)
+            _copy_over(self.index_path, os.path.join(ddata, "index.json"))
         except OSError as e:
             sys.stderr.write("[devtrack] 배포 디렉토리 동기화 실패 ({}): {}\n".format(self.publish_dir, e))
 
@@ -4868,6 +5224,69 @@ class Store:
         if target:
             changed += access.write_site(target, auth)
         return sorted(set(p for p in changed if p))
+
+
+def _repo_info(path=None, branch=None, url=None):
+    """작업의 repo 칸: 경로와, git 저장소이면 지금 브랜치 · 원격 주소."""
+    info = {}
+    if path:
+        info["path"] = os.path.abspath(os.path.expanduser(path))
+        if gitops.is_repo(info["path"]):
+            branch, url = branch or gitops.current_branch(info["path"]), url or gitops.remote_url(info["path"])
+    info.update({k: v for k, v in (("branch", branch), ("url", url)) if v})
+    return info
+
+
+def _check_commit_target(repo, files, branch, push, remote):
+    """커밋 승인 요청의 브랜치 · 원격 · 파일이 지금 저장소와 맞는지 → 브랜치 이름."""
+    cur = gitops.current_branch(repo)
+    if branch and branch != cur:
+        raise DevTrackError("지금 브랜치는 {} 입니다 — {} 로 바꾼 뒤 요청하세요 (diff 는 지금 브랜치와 비교한 것입니다)".format(cur or "없음 (detached HEAD)", branch),
+                            en="The current branch is {} — switch to {} before asking (the diff is against the current branch)".format(cur or "none (detached HEAD)", branch))
+    if push and not cur:
+        raise DevTrackError("브랜치가 없는 상태(detached HEAD)라 커밋을 올릴 곳이 없습니다 — git switch -c <이름> 으로 브랜치를 만들거나 --no-push",
+                            en="There is no branch (detached HEAD) to push — create one with git switch -c <name>, or use --no-push")
+    if push and not gitops.remote_url(repo, remote) and not re.search(r"[:/]", remote):
+        raise DevTrackError("원격 저장소 {} 이(가) 없습니다: {} — --remote 를 확인하거나, 커밋만 하려면 --no-push".format(remote, repo),
+                            en="There is no remote {} in {} — check --remote, or use --no-push to commit only".format(remote, repo))
+    top, rel = gitops.toplevel(repo, files)
+    for f in rel or []:
+        if not re.search(r"[*?\[]", f) and not os.path.lexists(os.path.join(top, f)) and not gitops.changed_paths(top, [f]):
+            raise DevTrackError("--files 에 적은 파일이 없습니다: {}".format(f), en="No such file in --files: {}".format(f))
+    return cur
+
+
+_MSG_NAME = r"(?:커밋\s*)?(?:메시지|제목)|(?:commit\s+)?(?:message|title|subject)"
+_MSG_QUOTED = re.compile(r"(?:" + _MSG_NAME + r")\s*(?:은|는|을|를|to|is|as)?\s*[:：]?\s*(?:```[^\n`]*\n(.+?)\n?```|`([^`\n]+)`|\"([^\"\n]+)\"|“([^”\n]+)”|'([^'\n]+)'|‘([^’\n]+)’)", re.S | re.I)
+_MSG_LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:" + _MSG_NAME + r")\s*[:：]\s*(\S.*)$", re.M | re.I)
+
+
+def _named_messages(comment):
+    """결정 코멘트에서 사용자가 커밋 메시지라고 밝혀 적은 글들: `커밋 메시지: …` (그 줄, 또는 거기서 끝까지) · 메시지는 `…` 처럼 따옴표 · ``` 로 묶은 것."""
+    out = [next(g for g in m.groups() if g) for m in _MSG_QUOTED.finditer(comment)]
+    for m in _MSG_LINE.finditer(comment):
+        out += [m.group(1), comment[m.start(1):]]
+    return [_same_lines(x) for x in out]
+
+
+def _same_lines(text):
+    return "\n".join(line.rstrip() for line in text.strip().splitlines())
+
+
+def _approved_message(ap, message):
+    """반영할 커밋 메시지. 승인받은 것과 다르면 사용자가 결정 코멘트에 메시지라고 밝혀 적은 글 전체와 같아야 한다 — AI 가 승인 뒤 마음대로 바꾸거나
+    코멘트의 한 토막을 제목으로 쓰지 못하게. 승인받은 메시지의 제목만 바꾸거나, 끝의 꼬리말(Co-Authored-By: …)을 그대로 붙이는 것은 된다."""
+    asked = _same_lines(ap["action"]["message"])
+    message = _same_lines(message or "")
+    if not message or message == asked:
+        return ap["action"]["message"]
+    rest = asked.partition("\n")[2].strip("\n")
+    tail = "\n".join(gitops.split_trailers(asked)[1])
+    for text in _named_messages(ap.get("comment") or ""):
+        if message == text or tail and message == text + "\n\n" + tail or rest and "\n" not in text and message == text + "\n\n" + rest:
+            return message
+    raise DevTrackError("승인받은 커밋 메시지와 다릅니다 — 사용자가 승인하며 코멘트에 '커밋 메시지: …' 로 적은 것만, 적힌 그대로 쓸 수 있습니다. 코멘트: {}".format(ap.get("comment") or "(없음)"),
+                        en="This is not the approved commit message — only a message the user wrote in the approval comment as 'Commit message: …' can be used, exactly as written. Comment: {}".format(ap.get("comment") or "(none)"))
 
 
 def _norm_review_plan(plan, task_type=None):
