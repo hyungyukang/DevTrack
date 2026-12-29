@@ -315,7 +315,8 @@ def _memo_or_fail(path, names=()):
 
 # ---------------------------------------------------------------------------- 저절로 다시 돌지 않는 실행 (devtrack run)
 def _active_runs(store, lost=False):
-    """실행 중으로 적힌 (작업, 실행). lost: 끊김을 알렸지만 담당 AI 가 아직 확인하지 않은 것도.
+    """실행 중으로 적힌 (작업, 실행). lost: 끊겼다고 적혔지만 담당 AI 가 아직 확인하지 않은 것도 — 갑자기 꺼지면 '감시 끊김', 컴퓨터가
+    종료 신호를 보내고 꺼지면(보통의 재부팅) 실행기가 스스로 '중지됨' 으로 적는다. 사용자가 멈춘 것 · Slurm 에서 취소된 것은 끊긴 것이 아니다.
     카드의 실행은 실행기가 스스로 다시 돌리므로(cards.sweep) 뺀다. 기록을 읽지 못하면 OSError · ValueError (아직 기록이 없는 것은 빈 목록)."""
     try:
         with open(store.index_path, encoding="utf-8") as fh:
@@ -333,19 +334,21 @@ def _active_runs(store, lost=False):
         except (TaskMissing, OSError, ValueError):
             continue
         told = {(e.get("meta") or {}).get("run") for e in t.get("log") or []
-                if (e.get("meta") or {}).get("run_event") == "lost" and e.get("ack") is False} if lost else ()
+                if (e.get("meta") or {}).get("run_event") in ("lost", "stopped") and e.get("ack") is False} if lost else ()
+        cut = lambda r: r.get("status") == "lost" or (r.get("status") == "stopped" and not r.get("stop_requested")
+                                                      and not str((r.get("slurm") or {}).get("state") or "").startswith("CANCEL"))
         out += [(t, r) for r in t.get("runs") or [] if not r.get("card") and (r.get("runner") or {}).get("host")
-                and (r.get("status") in runs.ACTIVE or r.get("status") == "lost" and r["id"] in told)]
+                and (r.get("status") in runs.ACTIVE or r["id"] in told and cut(r))]
     return out
 
 
 def broken_runs(store, found, watchers):
-    """→ [{task, run, name, host, state, at, wait, job}]. state: gone(실행 중으로 적혔지만 그 노드에 없음) · told(끊김을 알렸고 AI 가 확인 전) ·
+    """→ [{task, run, name, host, state, at, wait, job}]. state: gone(실행 중으로 적혔지만 그 노드에 없음) · told(끊김이 받은 편지함에 있고 AI 가 확인 전) ·
     unknown(그 노드를 볼 수 없음). wait: 담당 AI 가 알기까지 남은 초 (None = 켜진 watch 가 없음)."""
     out = []
     for t, r in _active_runs(store, lost=True):
         host = short(r["runner"]["host"])
-        if r["status"] == "lost":
+        if r["status"] not in runs.ACTIVE:
             state = "told"
         elif found.get(host) is None:
             state = "unknown"
@@ -379,7 +382,7 @@ def runs_text(rows):
         if i == known:
             lines.append("\n! 도는지 알 수 없는 실행 {}개".format(len(rows) - known))
         if x["state"] == "told":
-            why = "{} 에서 끊김 · 담당 AI 에게 알렸고 아직 확인 전".format(x["host"])
+            why = "{} 에서 끊김 · 담당 AI 의 받은 편지함에 알림이 있고 아직 확인 전".format(x["host"])
         elif x["state"] == "unknown":
             why = "{} 에 접속하지 못함".format(x["host"])
         elif x["wait"] is None:

@@ -80,7 +80,8 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   이미 도는지는 이 컴퓨터 + 메모의 `노드:` 줄 + 기록에 적힌 컴퓨터(실행기 · 도는 실행)를 ssh 로 `tmux --scan` 해서 본다 — 이름 규칙으로 노드를 짐작해 접속하지 말 것. 원격에서는 `python3` 이 3.7 보다 낮을 수 있어 `sys.executable` 을 먼저 쓴다.
   켤 때의 환경은 빈 환경에서 로그인 셸을 한 번 읽은 것(`login_env`): 부른 쪽 AI 의 환경(세션 ID)이 실행기에 섞이지 않게, `TERM` 은 `screen-256color`(모르는 값이면 로그인 설정의 `tset` 이 'Terminal type?' 을 묻고 멈춤). 세션마다 로그인하게 바꾸지 말 것(로그인 설정이 같은 폴더에 쓰는 파일을 서로 덮었다).
   바로 끝난 세션은 까닭을 보여 주고 창을 닫는다(다시 `start` 하면 켜지게), Ctrl-C 로 멈춘 창은 남긴다. `save` 는 꺼진 것을 `--drop` 없이 지우지 않고, 도는 것이 하나도 없으면 거절한다(재부팅 직후 저장해 메모를 잃지 않게).
-  끊긴 실행(`broken_runs`)은 보여 주기만 하고 기록을 바꾸지 않는다 — '감시 끊김' 으로 바꾸고 AI 를 깨우는 것은 `runs.watch_lost`. 점검은 `tmux.check`(doctor)
+  끊긴 실행(`broken_runs`)은 보여 주기만 하고 기록을 바꾸지 않는다 — '감시 끊김' 으로 바꾸고 AI 를 깨우는 것은 `runs.watch_lost`.
+  보통의 재부팅은 종료 신호를 먼저 보내므로 실행기가 스스로 '중지됨'(알림 `stopped`)으로 적는다 — 이것도 AI 가 확인할 때까지 끊긴 실행으로 보여 준다(2026-12-29 재부팅에서 겪음). 점검은 `tmux.check`(doctor)
 - `devtrack/cli.py` argparse CLI, `devtrack/server.py` 로컬 서버(정적 + POST API), `devtrack/gitops.py` diff/commit/push, `devtrack/demo.py` 예시 데이터
 - 담당 AI: 작업의 `agent` (`누구나` = 미정). `Store.inbox(agent=, task=)` 는 그 AI 의 입력만, `update_task(claim=)` 는 시작할 때 담당 확인.
   `devtrack watch` (cli.py) 는 Codex 등 대기 모드가 없는 AI 의 실행기 — 입력마다 `codex exec`/명령을 작업별로 실행

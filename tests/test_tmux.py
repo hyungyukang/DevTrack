@@ -60,6 +60,15 @@ def t_reboot(b):
     again = until(lambda: call(la, 1), 30, "하던 일을 잇지 않음"); eq((again["resume"], again["sid"]), (True, first["sid"])); told = until(lambda: call(lb, 0), 30, "끊긴 실행을 알리지 않음"); assert "[실행 알림]" in told["prompt"] and "긴 계산" in told["prompt"], told["prompt"][:800]
     eq([x["state"] for x in b.see()["runs"]], ["told"])
 
+def t_shutdown(b):
+    """종료 신호를 받고 꺼진 뒤(보통의 재부팅): '중지됨' 으로 적힌 실행도 AI 가 확인할 때까지 알림. 사용자가 멈춘 것은 알리지 않음"""
+    a = b.new("A", "--agent", "Claude"); b.ok("start", a); run = lambda i: [r for r in b.task(a)["runs"] if r["id"] == i][0]; b.write("w | {} | sleep 400".format(b.at("cwd")))
+    for i, name in (("R-1", "긴 계산"), ("R-2", "멈춘 계산")): b.ok("run", a, "--name", name, "--no-wait", "--", "sleep", "400"); until(lambda: run(i)["status"] == "running", 20, "시작")
+    b.ok("runs", a, "R-2", "--stop"); until(lambda: run("R-2")["status"] == "stopped", 20, "중지"); eq(b.see()["runs"], [])
+    os.kill(run("R-1")["runner"]["pid"], signal.SIGTERM); until(lambda: run("R-1")["status"] == "stopped", 20, "종료 신호")
+    eq([(x["run"], x["state"]) for x in b.see()["runs"]], [("R-1", "told")]); o = b.ok("tmux"); assert "실행 1개" in o and "긴 계산" in o and "아직 확인 전" in o and "멈춘 계산" not in o, o
+    b.ok("inbox", "--task", a); b.ok("inbox", "--task", a, "--ack"); eq(b.see()["runs"], [])
+
 def t_nodes(b):
     """다른 노드: 그곳에서 도는 것은 켜지 않음, 접속하지 못한 곳은 알림. 노드 이름 풀기"""
     b.put("ssh/ssh", "#!/bin/bash\nfor a; do last=$a; done\nn=${@: -2:1}; echo \"$n\" >> '%s'\n[ \"$n\" = far1 ] || exit 255\nDEVTRACK_TMUX_SOCKET='%s' exec sh -c \"echo 환영합니다; $last\"\n" % (b.at("asked"), b.at("s2")), exe=True); b.env["PATH"] = b.at("ssh") + ":" + b.env["PATH"]
@@ -77,11 +86,11 @@ def t_runs(b):
     """끊긴 실행 가려내기: 그 노드에 없음 · 이미 알림 · 볼 수 없음. 카드 · AI 가 확인한 것 · 다른 기록 폴더의 같은 번호는 따로"""
     t = b.new("A"); ago = lambda s: (datetime.datetime.now().astimezone() - datetime.timedelta(seconds=s)).isoformat(timespec="seconds")
     R = lambda i, host="n1", **k: dict({"id": i, "status": "running", "every": 600.0, "started_at": ago(9000), "checked_at": ago(300), "runner": {"host": host + ".site", "pid": 1}, "name": i}, **k)
-    p = os.path.join(b.data, "tasks", t, "task.json"); d = json.load(open(p)); d["runs"] = [R("R-1"), R("R-2"), R("R-3", "n9"), R("R-4", card="C1"), R("R-5", mode="slurm", job="77"), R("R-6", status="done"), R("R-7", status="lost"), R("R-8", status="lost"), R("R-9", checked_at=ago(4000)), R("R-10", status="starting", runner=None)]
-    d["log"] += [{"ack": a, "meta": {"run": i, "run_event": "lost"}, "id": "L-9" + i[-1], "ts": ago(1), "message": "x", "kind": "run"} for i, a in (("R-7", False), ("R-8", True))]; json.dump(d, open(p, "w")); b.store.rebuild_index()
+    p = os.path.join(b.data, "tasks", t, "task.json"); d = json.load(open(p)); d["runs"] = [R("R-1"), R("R-2"), R("R-3", "n9"), R("R-4", card="C1"), R("R-5", mode="slurm", job="77"), R("R-6", status="done"), R("R-7", status="lost"), R("R-8", status="lost"), R("R-9", checked_at=ago(4000)), R("R-10", status="starting", runner=None), R("R-11", status="stopped"), R("R-12", status="stopped", stop_requested={"by": "user"}), R("R-13", status="stopped", mode="slurm", job="78", slurm={"state": "CANCELLED by 1"}), R("R-14", status="stopped")]
+    d["log"] += [{"ack": a, "meta": {"run": i, "run_event": ev}, "id": "L-9" + i[2:], "ts": ago(1), "message": "x", "kind": "run"} for i, a, ev in (("R-7", False, "lost"), ("R-8", True, "lost"), ("R-11", False, "stopped"), ("R-12", False, "stopped"), ("R-13", False, "stopped"), ("R-14", True, "stopped"))]; json.dump(d, open(p, "w")); b.store.rebuild_index()
     seen = {"n1": [[t, "R-1", b.data], [t, "R-2", b.at("cwd")]], "n9": None}; got = lambda w: {x["run"]: (x["state"], x["wait"] if x["wait"] is None else round(x["wait"] / 60)) for x in tmux.broken_runs(b.store, seen, w)}
-    eq(got({"n2"}), {"R-2": ("gone", 25), "R-5": ("gone", 25), "R-7": ("told", None), "R-9": ("gone", 0), "R-3": ("unknown", None)}); eq((got({"n1"})["R-2"], got(set())["R-2"]), (("gone", 0), ("gone", None)))
-    o = tmux.runs_text(tmux.broken_runs(b.store, seen, {"n2"})); assert "실행 4개" in o and "알 수 없는 실행 1개" in o and "약 25분 뒤" in o and "Slurm 작업 77" in o, o
+    eq(got({"n2"}), {"R-2": ("gone", 25), "R-5": ("gone", 25), "R-7": ("told", None), "R-11": ("told", None), "R-9": ("gone", 0), "R-3": ("unknown", None)}); eq((got({"n1"})["R-2"], got(set())["R-2"]), (("gone", 0), ("gone", None)))
+    o = tmux.runs_text(tmux.broken_runs(b.store, seen, {"n2"})); assert "실행 5개" in o and "알 수 없는 실행 1개" in o and "약 25분 뒤" in o and "Slurm 작업 77" in o, o
     shutil.move(b.data, b.data + "x"); eq(tmux._broken(b.store, seen, set())[0], []); assert "읽지 못해" in tmux._broken(b.store, seen, set())[1][0]; shutil.move(b.data + "x", b.data)
 
 def t_doctor(b):

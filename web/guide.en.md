@@ -901,6 +901,7 @@ devtrack tmux                                # see which node each one is runnin
 - Run `devtrack tmux save` again after you add or remove a session. Sessions that are off right now stay in the list; add `--drop` to remove them.
 - The list is `~/.config/devtrack/sessions.txt`, one `name | folder | command` per line. You can edit it yourself (the previous one is `sessions.txt.bak`).
 - **You can start them from any node.** The nodes on the `노드:` (nodes) line are checked over ssh, and a session that is already running is not started twice (`ssh login05` must work without a password). Nodes that could not be reached are listed.
+- **Only tmux sessions are written down.** Programs started outside tmux with `&` or `nohup` are not, so run anything that should stay on in a tmux session. Commands started with `devtrack run` are kept in the task record instead.
 - **Work in progress:** what `devtrack watch` was doing continues in the same conversation once it is back. Commands started with `devtrack run` do not start again by themselves — `devtrack tmux` and `start` list the ones that were cut off with 🔔,
   and the assigned AI is notified and decides whether to run them again. If you start from a different node, that notice can be late (three times the check interval, at least 15 minutes).
 - A conversation you opened yourself (`claude`) starts as a new one. To continue the previous one, change its command in the list to `claude --continue`, and say "wait for web instructions" again once it is up.
