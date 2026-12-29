@@ -76,6 +76,11 @@ README 맨 위 그림 `docs/images/dashboard.png`(영어 화면) · `dashboard.k
   push 는 늘 `<커밋 ID>:refs/heads/<브랜치>` 로만(`gitops.push` — 브랜치 이름으로 올리면 그 사이 쌓인 커밋까지 올라간다), 실패했으면 다시 부를 때 올리기만 한다(`_push_again`). 기록에는 훅까지 거친 실제 메시지를 적고, `--force` 로 다른 것이 커밋되면 무엇이 커밋됐는지 남긴다.
   메시지를 바꾸는 `apply -m` 은 사용자가 결정 코멘트에 `커밋 메시지: …` · `제목: …` · 메시지는 `` `…` `` 처럼 밝혀 적은 글 **전체**와 같을 때만 된다 (`_approved_message` · `_named_messages` — 코멘트에 들어 있기만 한 토막은 거절. 승인받은 본문 · 꼬리말을 그대로 붙이는 것은 됨)
 - 설치 점검: `devtrack/doctor.py` (`devtrack doctor`) — 읽기만 하고 고치는 명령을 알려 준다. 항목은 `(상태, 제목, 설명, 고치는 방법)`, ✗ 가 있으면 종료 코드 1. 저장소 밖에 새 설정(훅 · 스킬 · 토큰)을 더하면 여기 점검도 더할 것
+- tmux 세션 다시 켜기: `devtrack/tmux.py` (`devtrack tmux` · `save` · `start`) — 메모는 기록 폴더가 아니라 설정 파일 옆 `sessions.txt`(`cli.sessions_path`, 웹에 공개되지 않게). 도는 명령은 `/proc` 의 터미널 앞 묶음(tpgid)으로 찾는다(`foreground` — `bash -c` 껍데기만 아래를 봄).
+  이미 도는지는 이 컴퓨터 + 메모의 `노드:` 줄 + 기록에 적힌 컴퓨터(실행기 · 도는 실행)를 ssh 로 `tmux --scan` 해서 본다 — 이름 규칙으로 노드를 짐작해 접속하지 말 것. 원격에서는 `python3` 이 3.7 보다 낮을 수 있어 `sys.executable` 을 먼저 쓴다.
+  켤 때의 환경은 빈 환경에서 로그인 셸을 한 번 읽은 것(`login_env`): 부른 쪽 AI 의 환경(세션 ID)이 실행기에 섞이지 않게, `TERM` 은 `screen-256color`(모르는 값이면 로그인 설정의 `tset` 이 'Terminal type?' 을 묻고 멈춤). 세션마다 로그인하게 바꾸지 말 것(로그인 설정이 같은 폴더에 쓰는 파일을 서로 덮었다).
+  바로 끝난 세션은 까닭을 보여 주고 창을 닫는다(다시 `start` 하면 켜지게), Ctrl-C 로 멈춘 창은 남긴다. `save` 는 꺼진 것을 `--drop` 없이 지우지 않고, 도는 것이 하나도 없으면 거절한다(재부팅 직후 저장해 메모를 잃지 않게).
+  끊긴 실행(`broken_runs`)은 보여 주기만 하고 기록을 바꾸지 않는다 — '감시 끊김' 으로 바꾸고 AI 를 깨우는 것은 `runs.watch_lost`. 점검은 `tmux.check`(doctor)
 - `devtrack/cli.py` argparse CLI, `devtrack/server.py` 로컬 서버(정적 + POST API), `devtrack/gitops.py` diff/commit/push, `devtrack/demo.py` 예시 데이터
 - 담당 AI: 작업의 `agent` (`누구나` = 미정). `Store.inbox(agent=, task=)` 는 그 AI 의 입력만, `update_task(claim=)` 는 시작할 때 담당 확인.
   `devtrack watch` (cli.py) 는 Codex 등 대기 모드가 없는 AI 의 실행기 — 입력마다 `codex exec`/명령을 작업별로 실행
@@ -334,7 +339,7 @@ python3 tests/run.py                  # 시험 전부 (1–2분). 묶음만: tes
 bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serve   # http://localhost:8765
 ```
 - 시험 묶음(`tests/test_<이름>.py`): `store` 저장 · 결과물 · 실패 되돌리기, `approve` 승인 · 커밋 · 리뷰 반복, `watch` 실행기 · 재시도 · 한도 · 새 대화, `runs` 실행 감시 · Slurm, `cards` · `verify` · `orch` 카드 · 검증 · 감독,
-  `mailbox` 가짜 GitHub, `server` 로컬 서버 · 비밀번호, `cmd` 명령 · inbox · 작업 언어, `web` 가짜 DOM 으로 app.js (node 가 없으면 건너뜀), `doctor` 점검, `ask` · `muse` · `route` · `budget` · `record` · `strengths` · `dual`.
+  `mailbox` 가짜 GitHub, `server` 로컬 서버 · 비밀번호, `cmd` 명령 · inbox · 작업 언어, `web` 가짜 DOM 으로 app.js (node 가 없으면 건너뜀), `doctor` 점검, `tmux` 세션 메모 · 다시 켜기(tmux 가 없으면 건너뜀), `ask` · `muse` · `route` · `budget` · `record` · `strengths` · `dual`.
   시험마다 임시 폴더와 가짜 AI(`fake_*.py`)를 쓰고, 부른 쪽의 `DEVTRACK_*` · `CLAUDE*` 환경은 `tests/isolate.py` 가 떼어 낸다(새 시험 파일도 가장 먼저 `import isolate` — 빠뜨리면 실제 기록에 시험 작업이 섞인다). 아래 목록은 손으로 볼 것과 시험을 더할 때 볼 경우들이다.
 - Python 코드를 바꾸면 실행 중인 `serve` 를 재시작해야 반영된다 (웹 파일은 새로고침만).
 - 화면 변경 후: 주요 경로(`#/`, `#/tasks`, `#/task/T-0006/approvals`, `#/code`, `#/reviews`, `#/task/T-0004`, `#/papers`, `#/docreview`, `#/analysis`, `#/brainstorm`, `#/artifacts`, `#/activity`, `#/new`, `#/guide`)를 라이트/다크, 390px 폭에서 확인하고 콘솔 오류가 없는지 본다.
@@ -420,6 +425,7 @@ bin/devtrack --data demo-data demo --force && bin/devtrack --data demo-data serv
   실제 AI 로는 작은 연습 작업 하나만 (계획 → 카드 → 새 대화 → 통합 → 보고)
 - 선택표 · 예산(`routing.py`) 변경 후: 가짜 CLI 로 표를 고치면 `delegate` · `ask` 의 모델이 바뀌는지, 잘못된 표는 부르기 전에 오류, `--up` 세 번(등급 위 → 다른 AI → 거절) · 한도 실패(바로 다른 AI),
   `--to auto` 의 순서, `budget` 의 기록만 · `--enforce`(거절되면 카드가 그대로) · CLI 상한 옵션, `usage <작업>` 의 카드별, 웹 게시판의 예산 줄(데모 T-0006)을 본다
+- tmux 다시 켜기(`tmux.py`) 변경 후: 시험은 `DEVTRACK_TMUX_SOCKET` 의 따로 켠 서버만 쓴다. 실제로는 `devtrack tmux` · `devtrack tmux start -n` 을 두 노드에서 돌려 도는 세션이 모두 '그대로' 인지 본다 (읽기만)
 - 실행 감시(`runs.py`) 변경 후: 임시 데이터에서 `DEVTRACK_RUN_POLL=0.2` 로 줄이고 `--every 0.05 --stall 0.1` 같은 짧은 값으로
   성공(`--progress`) · 실패 · 출력 없이 쉬는 명령(멈춤 의심 → 다시 움직임 → 문제 닫힘, `runs --wait` exit 4 → 0) · `--no-wait` + `inbox --wait` 깨어남 ·
   `runs --stop` · 사용자 취소(명령 종료, 알림 없음) · 실행기 `kill -9` 뒤 `runs`(감시 끊김) · `--pid` · `--fg --watch` · 영어 작업 문구,

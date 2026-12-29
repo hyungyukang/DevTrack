@@ -100,6 +100,7 @@ Claude · Codex 등 AI 에이전트가 수행하는 작업(코드 개발, 코드
 | `devtrack password` | 웹에 비밀번호 걸기. 비밀번호를 넣은 브라우저만 기록을 읽음 (Apache `.htaccess` 와 `devtrack serve` 가 막음) |
 | `devtrack mailbox` | GitHub 비공개 저장소의 이슈를 우편함으로: 정적 웹에서 이슈로 보낸 지시 · 메시지 · 승인을 기다리던 `watch` · 대기 모드가 받아 기록. 그 저장소에 올린 파일의 링크는 작업의 보낸 파일로 함께 받음 |
 | `devtrack doctor` | 설치 · 실행 상태 점검 (저장 공간 · 권한 · 공개한 화면 · 실행기 · 우편함 · 훅 · 스킬). 읽기만 하고 고치는 방법을 알려 줌 |
+| `devtrack tmux` | 로그인 노드가 다시 시작된 뒤 tmux 세션(`devtrack watch` 등)을 한 번에 다시 켜기: `save` 는 지금 도는 것을 메모, `start` 는 어느 노드에서도 안 도는 것만 켜고 끊긴 `devtrack run` 을 알려 줌 (리눅스) |
 | `devtrack config` | 기록 폴더 · 웹 공개 폴더 확인 · 설정. `devtrack config data <폴더>` 로 정하면 어느 터미널 · 프로그램에서 실행하든 같은 곳에 기록 |
 | `devtrack pptx` | 설명 JSON 으로 편집 가능한 PowerPoint(발표 자료 · 포스터)를 표준 라이브러리만으로 만들고 글자 넘침 점검 · 미리보기 PDF/PNG — `/make-slides` · `/make-poster` 가 씀 |
 | `devtrack doc` · `devtrack svgcheck` | 작업이 다루는 문서 파일 경로 · SVG 도식 점검(실행 코드, 넘치거나 겹친 글자) + PNG 미리보기 — `/visualize-doc` 이 씀 |

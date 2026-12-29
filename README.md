@@ -108,6 +108,7 @@ as is or upload it to Overleaf, and it moves with the records to another compute
 | `devtrack password` | Puts a password on the web. Only browsers that entered it can read the records (Apache `.htaccess` and `devtrack serve` enforce it) |
 | `devtrack mailbox` | Uses the issues of a private GitHub repository as a mailbox: instructions, messages and approvals sent from the static web as issues are recorded by the waiting `watch` · wait mode. Links to files uploaded to that repository come along as the task's sent files |
 | `devtrack doctor` | Checks the setup and what is running (storage, permissions, published pages, runners, mailbox, hooks, skills). Read-only; it tells you how to fix each item |
+| `devtrack tmux` | Starts every tmux session (such as `devtrack watch`) again after a login node restarts: `save` writes down what is running, `start` starts whatever is not running on any node and lists the `devtrack run` jobs that were cut off (Linux) |
 | `devtrack config` | Shows or sets the records folder and the publish folder. `devtrack config data <dir>` keeps every terminal and program writing to the same place |
 | `devtrack pptx` | Builds an editable PowerPoint (slides or a poster) from a JSON spec with the standard library, checks text overflow, and renders a preview PDF/PNG — used by `/make-slides` and `/make-poster` |
 | `devtrack doc` · `devtrack svgcheck` | Path of the document a task is about · check an SVG diagram (unsafe code, overflowing or overlapping text) with a PNG preview — used by `/visualize-doc` |

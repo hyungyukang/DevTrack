@@ -269,9 +269,34 @@ def cmd_config(store, args):
 def cmd_doctor(store, args):
     """설치 · 실행 상태 점검 (읽기만). 지금 문제(✗)가 있으면 종료 코드 1."""
     from . import doctor
-    rows = doctor.check(store, args.data_from, [o for o in other_data_dirs(args.data) if o["source"] != SRC_CONFIG], REPO_ROOT, publish_location(args.data)[0])
+    rows = doctor.check(store, args.data_from, [o for o in other_data_dirs(args.data) if o["source"] != SRC_CONFIG], REPO_ROOT, publish_location(args.data)[0], sessions_path())
     _out(args, [dict(zip(("state", "title", "text", "fix"), r)) for r in rows], doctor.text(rows))
     return int(any(r[0] == "bad" for r in rows))
+
+
+def sessions_path():
+    """tmux 세션 메모 — 기록 폴더가 아니라 설정 파일 옆 (웹에 공개되지 않고, 홈은 로그인 노드들이 함께 본다)."""
+    return os.path.join(os.path.dirname(config_path()), "sessions.txt")
+
+
+def cmd_tmux(store, args):
+    """tmux 세션 메모 · 다시 켜기. start 는 하나라도 돌지 않으면 종료 코드 1."""
+    from . import tmux
+    if args.scan:  # 다른 노드가 ssh 로 부름
+        print(tmux.scan_text())
+        return 0
+    if args.names and args.action != "start" or args.dry_run and args.action != "start" or (args.drop or args.nodes) and args.action != "save":
+        raise DevTrackError("이름 · -n 은 devtrack tmux start 와, --drop · --nodes 는 devtrack tmux save 와 함께 씁니다")
+    tmux.need_tmux()
+    ok = True
+    if args.action == "save":
+        obj, text = tmux.save(store, sessions_path(), nodes=args.nodes, drop=args.drop)
+    elif args.action == "start":
+        obj, text, ok = tmux.start(store, sessions_path(), args.names, args.dry_run, _info)
+    else:
+        obj, text = tmux.status(store, sessions_path())
+    _out(args, obj, text)
+    return int(not ok)
 
 
 def cmd_new(store, args):
@@ -4829,6 +4854,16 @@ def build_parser():
     sp.add_argument("--unset", action="store_true", help="설정 지우기")
 
     add("doctor", cmd_doctor, "설치 · 실행 상태 점검: 저장 공간 · 폴더 권한 · 웹 화면 · 실행기 · 우편함 · AI 설정 (읽기만)")
+
+    sp = add("tmux", cmd_tmux, "로그인 노드가 다시 시작된 뒤 tmux 세션(devtrack watch 등)을 한 번에 다시 켜기 — 인자 없으면 지금 상태",
+             epilog="예: devtrack tmux save (돌고 있을 때 메모)   ·   devtrack tmux start (꺼진 것 모두 켜기)   ·   devtrack tmux start -n (보기만)   ·   "
+                    "devtrack tmux start T-0034   ·   메모: ~/.config/devtrack/sessions.txt")
+    sp.add_argument("action", nargs="?", choices=("save", "start"), help="save: 지금 도는 세션을 메모 · start: 메모에 있는데 안 도는 것 켜기")
+    sp.add_argument("names", nargs="*", metavar="이름", help="start: 이 세션만")
+    sp.add_argument("-n", "--dry-run", action="store_true", help="start: 켜지 않고 무엇을 켤지만 보기")
+    sp.add_argument("--drop", action="store_true", help="save: 지금 안 돌고 있는 것은 메모에서 지움")
+    sp.add_argument("--nodes", metavar="NODES", help="save: 세션이 있을 수 있는 컴퓨터 (예: login01-login16) — 이미 도는지 ssh 로 봄")
+    sp.add_argument("--scan", action="store_true", help=argparse.SUPPRESS)
 
     sp = add("new", cmd_new, "새 작업 생성 (작업 ID 출력)")
     sp.add_argument("title", help="작업 제목")

@@ -11,7 +11,7 @@ import stat
 import subprocess
 import time
 
-from . import mailbox
+from . import mailbox, tmux
 from .store import TYPE_SKILLS
 
 ICON = {"ok": "✓", "warn": "⚠", "bad": "✗", "info": "·"}
@@ -252,12 +252,12 @@ def check_ai(repo):
     return out
 
 
-def check(store, source, others, repo, dest):
+def check(store, source, others, repo, dest, sessions):
     """모든 점검. 한 점검이 뜻밖의 오류로 죽어도 나머지는 보여 준다."""
     out = []
     for f in (lambda: check_data(store, source, others), lambda: check_space(store.root),
               lambda: check_publish(store, os.path.join(repo, "web"), dest), lambda: check_runners(store, os.path.join(repo, "devtrack")),
-              lambda: check_stuck(store), lambda: check_mailbox(store), lambda: check_ai(repo)):
+              lambda: check_stuck(store), lambda: tmux.check(sessions), lambda: check_mailbox(store), lambda: check_ai(repo)):
         try:
             out += f()
         except Exception as e:  # noqa: BLE001 — 점검 도구가 점검 대상 때문에 멈추면 안 된다

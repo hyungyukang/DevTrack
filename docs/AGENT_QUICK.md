@@ -65,5 +65,6 @@ devtrack done $TID -m "요약"
 | 오래 걸리는 실행이 멈춤 의심 · 실패, Slurm 작업 따라가기, `[실행 알림]` | `runs` |
 
 실행기가 꺼짐 · 웹이 예전 화면 · 우편함이 안 됨처럼 DevTrack 자체가 이상하면 `devtrack doctor` (읽기만) 로 보고 사용자에게 알린다.
+로그인 노드가 다시 시작돼 tmux 의 실행기가 모두 사라졌으면 `devtrack tmux` 로 꺼진 세션 · 끊긴 실행을 보고, 켜기(`devtrack tmux start`)는 사용자에게 권한다.
 
 DevTrack 명령도 필요한 때 안내를 출력한다 (inbox 의 `→ …` 줄, `start` 의 관련 작업 메모, 리뷰 요청 · 판정 메시지의 다음 할 일). 그 안내를 따른다.

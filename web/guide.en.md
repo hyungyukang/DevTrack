@@ -324,7 +324,7 @@ devtrack watch --muse        # Muse: runs muse exec --model … (11-3)
 - The runner's Claude has no chat window to ask for permissions, so it runs in the `auto` permission mode. To change it, put the option after `--`
   (`devtrack watch --claude -- --permission-mode <mode>`).
 - **If a run fails, the runner tries again by itself** — after 1, 5 and 15 minutes, in the same conversation. If it still fails, it stops and records the reason in the task log
-  (the input stays; a new message or restarting the runner picks it up again). Work cut off because the computer or the runner went down also continues when you start the runner again.
+  (the input stays; a new message or restarting the runner picks it up again). Work cut off because the computer or the runner went down also continues when you start the runner again. If you keep several runners in tmux, `devtrack tmux start` starts them all again ([10-4](#/guide/s10-4) ⑤).
 - **After a DevTrack update, runners that are on restart themselves with the new code** (after finishing what they are doing; `--no-reload` turns this off). Runners started before this feature existed need one manual restart — `devtrack doctor` tells you which. If there are several, stop them all before starting them again: while a runner with the old code is on, it stays in charge of the GitHub mailbox.
 - **If Claude or Codex hits a usage limit, the runner continues by itself.** When a run ends because of the 5-hour or weekly usage limit, the runner waits
   until the reset time in the limit message (`resets 3am (America/New_York)`), then runs the same conversation again with an input that says to
@@ -890,8 +890,26 @@ A tmux screen exists only on the login node that opened it. If the login address
 
 **④ Finish** — inside tmux, exit Claude (`/exit`) and type `exit`. To close it from outside, use `tmux kill-session -t claude`.
 
+**⑤ Start everything again after a node restarts** — when a login node restarts (for maintenance, for example), every tmux screen is gone. If you wrote them down while they were running, one command starts them again.
+
+```bash
+devtrack tmux save --nodes login01-login16   # while they run: write down the name, folder and command of each tmux session (node names only the first time)
+devtrack tmux start                          # after the restart: start everything in the list that is not running (-n only shows it)
+devtrack tmux                                # see which node each one is running on
+```
+
+- Run `devtrack tmux save` again after you add or remove a session. Sessions that are off right now stay in the list; add `--drop` to remove them.
+- The list is `~/.config/devtrack/sessions.txt`, one `name | folder | command` per line. You can edit it yourself (the previous one is `sessions.txt.bak`).
+- **You can start them from any node.** The nodes on the `노드:` (nodes) line are checked over ssh, and a session that is already running is not started twice (`ssh login05` must work without a password). Nodes that could not be reached are listed.
+- **Work in progress:** what `devtrack watch` was doing continues in the same conversation once it is back. Commands started with `devtrack run` do not start again by themselves — `devtrack tmux` and `start` list the ones that were cut off with 🔔,
+  and the assigned AI is notified and decides whether to run them again. If you start from a different node, that notice can be late (three times the check interval, at least 15 minutes).
+- A conversation you opened yourself (`claude`) starts as a new one. To continue the previous one, change its command in the list to `claude --continue`, and say "wait for web instructions" again once it is up.
+- New sessions start in your login environment. Put anything you do by hand, such as `module load python`, in your login settings (`~/.bash_profile`). A session that could not start shows why.
+- Nothing starts by itself right after the restart: log in and run `devtrack tmux start` once. Linux only.
+
+**Also**
+
 - If `tmux` is not found, use `screen` — start with `screen -S claude`, step out with `Ctrl+a` then `d`, go back in with `screen -r claude`.
-- If the login node restarts (for maintenance, for example), the tmux screen is gone too. Start again from ①.
 - **Heavy computation on compute nodes:** Claude works on a login node. Login nodes are shared by many people, so work that uses a lot of computation or memory is not allowed there (the policy at most HPC centers).
   For things like large data processing, say in the instruction that it should run on a compute node. An interactive allocation (`salloc` with Slurm) or batch jobs work for this.
   This uses allocation hours, so if you want to approve before submission, add "get my approval before submitting jobs" to the instruction.
@@ -1395,6 +1413,7 @@ Commands you use yourself:
 |---|---|
 | `devtrack serve --open` | Open the web dashboard (local) |
 | `devtrack doctor` | Check the setup and what is running: storage, folder permissions, the published pages, runners, mailbox, hooks, skills. Read-only; it shows how to fix each item |
+| `devtrack tmux` | Start every tmux session again after a login node restarts — `save` writes them down, `start` starts them, no argument shows the current state and runs that were cut off ([10-4](#/guide/s10-4) ⑤) |
 | `devtrack config` | Show the records folder and the publish folder. Set them with `config data <folder>` · `config publish <folder>`, remove a setting with `--unset` (step 3, 10-1) |
 | `devtrack publish` | Publish as a static website (e.g. the HPC system's public web folder) |
 | `devtrack password` | Set or change the web password (`--status` to check, `--off` to remove, 10-7) |
